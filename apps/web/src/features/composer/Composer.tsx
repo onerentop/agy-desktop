@@ -40,11 +40,13 @@ import { useComposerModelState } from "./hooks/useComposerModelState.ts";
 export const Composer = memo(function Composer({
   session,
   projectPath,
+  activeBotName,
   lockedByPendingPlan = false,
   maxWidth = 760,
 }: {
   session: Session;
   projectPath: string | null;
+  activeBotName?: string | null;
   lockedByPendingPlan?: boolean;
   maxWidth?: number;
 }) {
@@ -810,13 +812,20 @@ export const Composer = memo(function Composer({
           }}
           onPaste={(e) => void handlePaste(e)}
           onKeyDown={handleKeyDown}
-          placeholder={lockedByPendingPlan ? t("askPlaceholderLocked") : t("askPlaceholder")}
+          placeholder={
+            lockedByPendingPlan
+              ? t("askPlaceholderLocked")
+              : activeBotName && !projectPath
+                ? t("ltmBotComposerPlaceholder", { name: activeBotName })
+                : t("askPlaceholder")
+          }
           className="min-h-[68px] w-full resize-none overflow-y-auto bg-transparent text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none disabled:cursor-not-allowed"
         />
 
         {/* Control Bar (Custom Anchored Menus, zero native <select>) */}
         <ComposerToolbar
           session={session}
+          isBotOnlySession={Boolean(activeBotName && !projectPath)}
           lockedByPendingPlan={lockedByPendingPlan}
           isRunning={isRunning}
           isBlankSession={isBlankSession}

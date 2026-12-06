@@ -627,5 +627,18 @@ export const zhCNSettings = {
   ltmAttrInvalidate: "作废",
   ltmAttrConfirmInvalidate: "确认作废",
   ltmAttrInvalidatedBadge: "已作废",
+  ltmBotEmptyMemoryOn: "长期记忆已开启",
+  ltmBotEmptyMemoryOff: "长期记忆未开启",
+  ltmBotEmptyMemoryPaused: "本会话已暂停记忆",
+  ltmBotEmptyManageMemory: "管理记忆库",
+  ltmBotEmptyEditPersona: "编辑人设",
+  ltmBotEmptyStartersTitle: "可以这样开始对话",
+  ltmBotEmptyDispFormat: "质疑 {{s}} · 字面 {{l}} · 共情 {{e}}",
+  ltmBotComposerPlaceholder: "和「{{name}}」聊聊，或使用 / 调用命令…",
+  ltmBotShowAdvancedControls: "展开模式与权限选项",
+  ltmBotHideAdvancedControls: "收起模式与权限选项",
+  ltmBotStarterPromptsLabel: "自定义开场白（可选，每行一条，最多 6 条）",
+  ltmBotStarterPromptsPlaceholder:
+    "留空将按角色自动推荐开场白，例如：\n帮我评审一段架构方案的风险\n总结你记住的我的偏好与习惯",
   defaultLabel: "默认",
 };

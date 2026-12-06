@@ -1,4 +1,10 @@
-import type { ModelOption } from "@agy-desktop/shared";
+import {
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_ID,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type MemoryBotProfile,
+  type ModelOption,
+} from "@agy-desktop/shared";
 import {
   AlertTriangle,
   ArrowDown,
@@ -33,6 +39,7 @@ import {
   filterUserBlocks,
   findActiveRunningTurnId,
 } from "./chatPaneUtils.ts";
+import { BotEmptyState } from "./components/BotEmptyState.tsx";
 import { LiveStreamSection } from "./components/LiveStreamSection.tsx";
 import { ProjectHeroSwitcher } from "./components/ProjectHeroSwitcher.tsx";
 import { TranscriptSegmentList } from "./components/TranscriptSegmentList.tsx";
@@ -53,6 +60,7 @@ export function ChatPane() {
   const autoTranslateThinking = useAppStore((s) => s.config.autoTranslateThinking);
   const enableRadialMenu = useAppStore((s) => s.config.enableRadialMenu);
   const defaultModelId = useAppStore((s) => s.config.defaultModelId);
+  const ltmConfig = useAppStore((s) => s.config.longTermMemory);
   const locale = useAppStore((s) => s.config.locale);
   const authStatus = useAppStore((s) => s.authStatus);
   const binaryStatus = useAppStore((s) => s.binaryStatus);
@@ -104,6 +112,7 @@ export function ChatPane() {
   const openProjectDialog = useAppStore((s) => s.openProjectDialog);
   const openFileInWorkPanel = useAppStore((s) => s.openFileInWorkPanel);
   const openSettings = useAppStore((s) => s.openSettings);
+  const openBotMemoryModal = useAppStore((s) => s.openBotMemoryModal);
   const refreshActiveTranscript = useAppStore((s) => s.refreshActiveTranscript);
   const refreshReviewStatus = useAppStore((s) => s.refreshReviewStatus);
   const showToast = useAppStore((s) => s.showToast);
@@ -409,6 +418,15 @@ export function ChatPane() {
     (binaryStatus !== null && !binaryStatus.found) ||
     (authStatus !== null && !authStatus.authenticated);
 
+  const activeBot = useMemo<MemoryBotProfile | null>(() => {
+    const botId = activeSession?.botId?.trim();
+    if (!botId) return null;
+    const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const found = cfg.bots.find((b) => b.id === botId);
+    if (found) return found;
+    return botId === DEFAULT_MEMORY_BOT_ID ? DEFAULT_MEMORY_BOT_PROFILE : null;
+  }, [activeSession?.botId, ltmConfig]);
+
   if (!activeSession) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center">
@@ -617,31 +635,44 @@ export function ChatPane() {
               }}
             />
             {blocks.length === 0 && !showLiveOutput ? (
-              <div className="flex min-h-[46vh] flex-col items-center justify-center py-14 text-center">
-                <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
-                  {t("heroTitle")}
-                </h1>
-                <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm text-[var(--text-secondary)]">
-                  <span>{t("heroWorkingIn")}</span>
-                  <ProjectHeroSwitcher activeProjectName={activeProject?.name ?? null} />
-                </div>
-
-                {needsSetupBanner && (
-                  <div className="mt-6 flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--bg-surface)]/90 px-4 py-2.5 text-left text-xs shadow-xs">
-                    <div className="flex items-center gap-2 text-[var(--text-secondary)]">
-                      <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warning)]" />
-                      <span>{t("heroSetupBanner")}</span>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => openSettings("models-auth")}
-                      className="shrink-0 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
-                    >
-                      {t("heroOpenAuthSettings")}
-                    </button>
+              activeBot ? (
+                <BotEmptyState
+                  bot={activeBot}
+                  ltmConfig={ltmConfig}
+                  memoryPaused={Boolean(activeSession.memoryPaused)}
+                  needsSetupBanner={needsSetupBanner}
+                  onPickStarter={(prompt) => insertComposerText(prompt)}
+                  onOpenBotMemory={() => openBotMemoryModal(activeBot.id)}
+                  onOpenBotSettings={() => openSettings("long-term-memory")}
+                  onOpenAuthSettings={() => openSettings("models-auth")}
+                />
+              ) : (
+                <div className="flex min-h-[46vh] flex-col items-center justify-center py-14 text-center">
+                  <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
+                    {t("heroTitle")}
+                  </h1>
+                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2 text-sm text-[var(--text-secondary)]">
+                    <span>{t("heroWorkingIn")}</span>
+                    <ProjectHeroSwitcher activeProjectName={activeProject?.name ?? null} />
                   </div>
-                )}
-              </div>
+
+                  {needsSetupBanner && (
+                    <div className="mt-6 flex max-w-lg items-center justify-between gap-3 rounded-xl border border-[var(--status-warning)]/35 bg-[var(--bg-surface)]/90 px-4 py-2.5 text-left text-xs shadow-xs">
+                      <div className="flex items-center gap-2 text-[var(--text-secondary)]">
+                        <AlertTriangle className="h-4 w-4 shrink-0 text-[var(--status-warning)]" />
+                        <span>{t("heroSetupBanner")}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openSettings("models-auth")}
+                        className="shrink-0 rounded-lg bg-[var(--accent-neutral)] px-2.5 py-1 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90"
+                      >
+                        {t("heroOpenAuthSettings")}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )
             ) : (
               <div className="flex flex-col gap-4">
                 {(transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks) &&
@@ -800,11 +831,13 @@ export function ChatPane() {
             void respondAsk(activeSession.id, reqId, optionIds, customAnswer)
           }
         />
-        <TaskDock
-          sessionId={activeSession.id}
-          workspacePath={effectiveWorkspacePath}
-          maxWidth={liveChatWidth}
-        />
+        {!(activeBot && !effectiveWorkspacePath && blocks.length === 0 && !showLiveOutput) && (
+          <TaskDock
+            sessionId={activeSession.id}
+            workspacePath={effectiveWorkspacePath}
+            maxWidth={liveChatWidth}
+          />
+        )}
         {compactingNow && (
           <div
             role="status"
@@ -829,6 +862,7 @@ export function ChatPane() {
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}
+          activeBotName={activeBot?.name ?? null}
           lockedByPendingPlan={hasPendingPlan}
           maxWidth={liveChatWidth}
         />

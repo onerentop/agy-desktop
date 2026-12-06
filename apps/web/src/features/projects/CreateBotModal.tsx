@@ -7,6 +7,7 @@ import {
   type MemoryBotDisposition,
   type MemoryBotPersonaTemplate,
   type MemoryBotProfile,
+  parseStarterPromptsDraft,
   resolveBotBankId,
 } from "@agy-desktop/shared";
 import { Bot, Check, Sparkles, X } from "lucide-react";
@@ -48,6 +49,7 @@ export function CreateBotModal() {
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [mission, setMission] = useState("");
+  const [starterPromptsDraft, setStarterPromptsDraft] = useState("");
   const [disposition, setDisposition] = useState<MemoryBotDisposition>({
     ...DEFAULT_MEMORY_BOT_DISPOSITION,
   });
@@ -63,6 +65,7 @@ export function CreateBotModal() {
     setDescription("");
     setSystemPrompt("");
     setMission("");
+    setStarterPromptsDraft("");
     setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
     setMemoryEnabled(true);
     setPinned(false);
@@ -111,6 +114,7 @@ export function CreateBotModal() {
         avatar: "bot",
         systemPrompt: systemPrompt.trim(),
         mission: mission.trim(),
+        starterPrompts: parseStarterPromptsDraft(starterPromptsDraft),
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
@@ -304,6 +308,23 @@ export function CreateBotModal() {
               value={mission}
               onChange={(e) => setMission(e.target.value)}
               placeholder={t("ltmBotMissionPlaceholder")}
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="create-bot-starters"
+              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              {t("ltmBotStarterPromptsLabel")}
+            </label>
+            <textarea
+              id="create-bot-starters"
+              rows={3}
+              value={starterPromptsDraft}
+              onChange={(e) => setStarterPromptsDraft(e.target.value)}
+              placeholder={t("ltmBotStarterPromptsPlaceholder")}
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
             />
           </div>

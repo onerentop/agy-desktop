@@ -11,6 +11,7 @@ import {
   type MemoryBotDisposition,
   type MemoryBotPersonaTemplate,
   type MemoryBotProfile,
+  parseStarterPromptsDraft,
   resolveBotBankId,
 } from "@agy-desktop/shared";
 import {
@@ -69,6 +70,7 @@ export function LongTermMemorySection() {
   const [botDesc, setBotDesc] = useState("");
   const [botPrompt, setBotPrompt] = useState("");
   const [botMission, setBotMission] = useState("");
+  const [botStarterPromptsDraft, setBotStarterPromptsDraft] = useState("");
   const [botBankId, setBotBankId] = useState("");
   const [botDisposition, setBotDisposition] = useState<MemoryBotDisposition>({
     ...DEFAULT_MEMORY_BOT_DISPOSITION,
@@ -211,6 +213,7 @@ export function LongTermMemorySection() {
       setBotDesc("");
       setBotPrompt("");
       setBotMission("");
+      setBotStarterPromptsDraft("");
       setBotBankId("");
       setBotDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setBotMemoryEnabled(true);
@@ -220,6 +223,7 @@ export function LongTermMemorySection() {
       setBotDesc(target.description);
       setBotPrompt(target.systemPrompt);
       setBotMission(target.mission);
+      setBotStarterPromptsDraft((target.starterPrompts ?? []).join("\n"));
       setBotBankId(target.bankId);
       setBotDisposition({
         skepticism: target.disposition?.skepticism ?? DEFAULT_MEMORY_BOT_DISPOSITION.skepticism,
@@ -259,6 +263,7 @@ export function LongTermMemorySection() {
         avatar: "bot",
         systemPrompt: botPrompt.trim(),
         mission: botMission.trim(),
+        starterPrompts: parseStarterPromptsDraft(botStarterPromptsDraft),
         disposition: { ...botDisposition },
         memoryEnabled: botMemoryEnabled,
         bankId: botBankId.trim(),
@@ -279,6 +284,7 @@ export function LongTermMemorySection() {
               description: botDesc.trim(),
               systemPrompt: botPrompt.trim(),
               mission: botMission.trim(),
+              starterPrompts: parseStarterPromptsDraft(botStarterPromptsDraft),
               disposition: { ...botDisposition },
               bankId: botBankId.trim(),
               memoryEnabled: botMemoryEnabled,
@@ -854,6 +860,22 @@ export function LongTermMemorySection() {
                 value={botMission}
                 onChange={(e) => setBotMission(e.target.value)}
                 placeholder={t("ltmBotMissionPlaceholder")}
+                className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
+              />
+            </div>
+            <div className="mt-2.5">
+              <label
+                htmlFor="ltm-bot-starters"
+                className="mb-1 block text-[11px] text-[var(--text-secondary)]"
+              >
+                {t("ltmBotStarterPromptsLabel")}
+              </label>
+              <textarea
+                id="ltm-bot-starters"
+                rows={3}
+                value={botStarterPromptsDraft}
+                onChange={(e) => setBotStarterPromptsDraft(e.target.value)}
+                placeholder={t("ltmBotStarterPromptsPlaceholder")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>

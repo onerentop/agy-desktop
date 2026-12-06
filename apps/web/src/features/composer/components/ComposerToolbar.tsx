@@ -19,11 +19,12 @@ import {
   Search,
   Settings,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Zap,
 } from "lucide-react";
-import { memo } from "react";
+import { memo, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { getProviderShortBadge } from "../../settings/index.ts";
 import { ContextUsagePopover } from "../ContextUsagePopover.tsx";
@@ -39,6 +40,7 @@ import { SessionMemoryPill } from "./SessionMemoryPill.tsx";
 
 export interface ComposerToolbarProps {
   session: Session;
+  isBotOnlySession?: boolean;
   lockedByPendingPlan: boolean;
   isRunning: boolean;
   isBlankSession: boolean;
@@ -99,6 +101,7 @@ export interface ComposerToolbarProps {
 
 export const ComposerToolbar = memo(function ComposerToolbar({
   session,
+  isBotOnlySession = false,
   lockedByPendingPlan,
   isRunning,
   isBlankSession,
@@ -155,6 +158,18 @@ export const ComposerToolbar = memo(function ComposerToolbar({
   onSend,
 }: ComposerToolbarProps) {
   const { t } = useTranslation();
+  const [showBotAgentControls, setShowBotAgentControls] = useState(false);
+
+  useEffect(() => {
+    void session.id;
+    setShowBotAgentControls(false);
+  }, [session.id]);
+
+  const showAgentControls =
+    !isBotOnlySession ||
+    showBotAgentControls ||
+    session.mode !== "agent" ||
+    Boolean(session.customModeId);
 
   return (
     <div className="mt-2 flex items-center justify-between gap-1.5 border-t border-[var(--border-subtle)]/80 pt-2">
@@ -283,140 +298,165 @@ export const ComposerToolbar = memo(function ComposerToolbar({
           onFillPrompt={onFillImageGenPrompt}
         />
 
-        <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
-
-        {/* Mode Chip (Built-in + Custom Modes) */}
-        <div className="relative shrink-0" data-composer-popover>
+        {isBotOnlySession && (
           <button
             type="button"
-            disabled={lockedByPendingPlan}
-            aria-haspopup="menu"
-            aria-expanded={openPopover === "mode"}
-            onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
-            className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
-              openPopover === "mode"
+            aria-expanded={showAgentControls}
+            onClick={() => setShowBotAgentControls((prev) => !prev)}
+            title={
+              showAgentControls ? t("ltmBotHideAdvancedControls") : t("ltmBotShowAdvancedControls")
+            }
+            aria-label={
+              showAgentControls ? t("ltmBotHideAdvancedControls") : t("ltmBotShowAdvancedControls")
+            }
+            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              showAgentControls
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                : activeCustomMode || session.mode !== "agent"
-                  ? "bg-[var(--prism-chip-bg)] text-[var(--prism-1)] hover:bg-[var(--prism-1)]/20"
-                  : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                : "text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            <span className="max-w-[88px] truncate">{modeLabel}</span>
-            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+            <SlidersHorizontal className="h-3.5 w-3.5" />
           </button>
-          {openPopover === "mode" && (
-            <div
-              role="menu"
-              className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-            >
-              {BUILTIN_MODE_OPTIONS.map(([mode, titleKey, descKey]) => (
-                <button
-                  key={mode}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenPopover(null);
-                    onSelectBuiltinMode(mode);
-                  }}
-                  className={`flex w-full flex-col items-start rounded-lg px-2.5 py-2 text-left transition-colors ${
-                    !session.customModeId && session.mode === mode
-                      ? "bg-[var(--bg-active)]"
-                      : "hover:bg-[var(--bg-hover)]"
-                  }`}
+        )}
+
+        {showAgentControls && (
+          <>
+            <div className="mx-1 h-3.5 w-px shrink-0 bg-[var(--border-subtle)]" />
+
+            {/* Mode Chip (Built-in + Custom Modes) */}
+            <div className="relative shrink-0" data-composer-popover>
+              <button
+                type="button"
+                disabled={lockedByPendingPlan}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "mode"}
+                onClick={() => setOpenPopover(openPopover === "mode" ? null : "mode")}
+                className={`inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs font-medium transition-colors disabled:opacity-40 ${
+                  openPopover === "mode"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : activeCustomMode || session.mode !== "agent"
+                      ? "bg-[var(--prism-chip-bg)] text-[var(--prism-1)] hover:bg-[var(--prism-1)]/20"
+                      : "text-[var(--text-primary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                <span className="max-w-[88px] truncate">{modeLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+              </button>
+              {openPopover === "mode" && (
+                <div
+                  role="menu"
+                  className="absolute bottom-full left-0 z-40 mb-2 max-h-80 w-64 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
-                  <span className="text-xs font-medium text-[var(--text-primary)]">
-                    {t(titleKey)}
-                  </span>
-                  <span className="text-[11px] text-[var(--text-secondary)]">{t(descKey)}</span>
-                </button>
-              ))}
-              {customModes.length > 0 && (
-                <>
-                  <div className="my-1 h-px bg-[var(--border-subtle)]" />
-                  <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    {t("modesCustomGroup")}
-                  </div>
-                  {customModes.map((cm) => (
+                  {BUILTIN_MODE_OPTIONS.map(([mode, titleKey, descKey]) => (
                     <button
-                      key={cm.id}
+                      key={mode}
                       type="button"
                       role="menuitem"
                       onClick={() => {
                         setOpenPopover(null);
-                        onSelectCustomMode(cm);
+                        onSelectBuiltinMode(mode);
                       }}
-                      className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-                        session.customModeId === cm.id
+                      className={`flex w-full flex-col items-start rounded-lg px-2.5 py-2 text-left transition-colors ${
+                        !session.customModeId && session.mode === mode
                           ? "bg-[var(--bg-active)]"
                           : "hover:bg-[var(--bg-hover)]"
                       }`}
                     >
                       <span className="text-xs font-medium text-[var(--text-primary)]">
-                        {cm.name}
+                        {t(titleKey)}
                       </span>
-                      {cm.description && (
-                        <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
-                          {cm.description}
-                        </span>
-                      )}
+                      <span className="text-[11px] text-[var(--text-secondary)]">{t(descKey)}</span>
                     </button>
                   ))}
-                </>
-              )}
-            </div>
-          )}
-        </div>
-
-        {/* Permission Chip */}
-        <div className="relative min-w-0 shrink" data-composer-popover>
-          <button
-            type="button"
-            disabled={lockedByPendingPlan}
-            aria-haspopup="menu"
-            aria-expanded={openPopover === "perm"}
-            title={session.mode === "goal" ? t("permGoalHint") : permLabel}
-            onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
-            className={`inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
-              openPopover === "perm"
-                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            }`}
-          >
-            <Shield className="h-3 w-3 shrink-0 opacity-75" />
-            <span className="truncate">{permLabel}</span>
-            <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
-          </button>
-          {openPopover === "perm" && (
-            <div
-              role="menu"
-              className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
-            >
-              {session.mode === "goal" && (
-                <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
-                  {t("permGoalHint")}
+                  {customModes.length > 0 && (
+                    <>
+                      <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                      <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        {t("modesCustomGroup")}
+                      </div>
+                      {customModes.map((cm) => (
+                        <button
+                          key={cm.id}
+                          type="button"
+                          role="menuitem"
+                          onClick={() => {
+                            setOpenPopover(null);
+                            onSelectCustomMode(cm);
+                          }}
+                          className={`flex w-full flex-col items-start rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                            session.customModeId === cm.id
+                              ? "bg-[var(--bg-active)]"
+                              : "hover:bg-[var(--bg-hover)]"
+                          }`}
+                        >
+                          <span className="text-xs font-medium text-[var(--text-primary)]">
+                            {cm.name}
+                          </span>
+                          {cm.description && (
+                            <span className="line-clamp-1 text-[11px] text-[var(--text-secondary)]">
+                              {cm.description}
+                            </span>
+                          )}
+                        </button>
+                      ))}
+                    </>
+                  )}
                 </div>
               )}
-              {PERMISSION_MODE_OPTIONS.map(([perm, labelKey]) => (
-                <button
-                  key={perm}
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenPopover(null);
-                    onSelectPermissionMode(perm);
-                  }}
-                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                    session.permissionMode === perm
-                      ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                      : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  }`}
-                >
-                  <span>{t(labelKey)}</span>
-                </button>
-              ))}
             </div>
-          )}
-        </div>
+
+            {/* Permission Chip */}
+            <div className="relative min-w-0 shrink" data-composer-popover>
+              <button
+                type="button"
+                disabled={lockedByPendingPlan}
+                aria-haspopup="menu"
+                aria-expanded={openPopover === "perm"}
+                title={session.mode === "goal" ? t("permGoalHint") : permLabel}
+                onClick={() => setOpenPopover(openPopover === "perm" ? null : "perm")}
+                className={`inline-flex h-7 max-w-full items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs transition-colors disabled:opacity-40 ${
+                  openPopover === "perm"
+                    ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Shield className="h-3 w-3 shrink-0 opacity-75" />
+                <span className="truncate">{permLabel}</span>
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-60" />
+              </button>
+              {openPopover === "perm" && (
+                <div
+                  role="menu"
+                  className="absolute bottom-full left-0 z-40 mb-2 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+                >
+                  {session.mode === "goal" && (
+                    <div className="mb-1 rounded-lg bg-[var(--status-warning)]/10 px-2.5 py-1.5 text-[10.5px] text-[var(--status-warning)]">
+                      {t("permGoalHint")}
+                    </div>
+                  )}
+                  {PERMISSION_MODE_OPTIONS.map(([perm, labelKey]) => (
+                    <button
+                      key={perm}
+                      type="button"
+                      role="menuitem"
+                      onClick={() => {
+                        setOpenPopover(null);
+                        onSelectPermissionMode(perm);
+                      }}
+                      className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        session.permissionMode === perm
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span>{t(labelKey)}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
+          </>
+        )}
       </div>
 
       <div className="flex min-w-0 shrink items-center gap-1">
