@@ -227,6 +227,61 @@ export class BotGatewayService {
     }
   }
 
+  /**
+   * Push a proactive Routine / Heartbeat alert to the most relevant enabled IM channel
+   * (Telegram / Feishu): prioritizes active chat matching `botId`, then channel `defaultBotId`,
+   * then any enabled channel with an explicit `allowedChatIds` target.
+   */
+  async pushProactiveBotMessage(input: {
+    botId?: string | null;
+    title: string;
+    body: string;
+  }): Promise<{ delivered: number }> {
+    const cleanBody = input.body.trim();
+    if (!cleanBody) return { delivered: 0 };
+    const message = `🔔 ${input.title}\n\n${cleanBody}`;
+    const targets = new Map<string, { channel: BotChannelKind; chatId: string }>();
+    const targetBotId = input.botId?.trim() || null;
+
+    // 1. Recent active chats currently mapped to this Bot
+    if (targetBotId) {
+      for (const [key, overrideBotId] of this.chatBotOverrideMap.entries()) {
+        if (overrideBotId !== targetBotId) continue;
+        const sep = key.indexOf(":");
+        if (sep <= 0) continue;
+        const channel = key.slice(0, sep) as BotChannelKind;
+        const chatId = key.slice(sep + 1);
+        if (chatId && this.config[channel].enabled) {
+          targets.set(key, { channel, chatId });
+        }
+      }
+    }
+
+    // 2. Channels whose defaultBotId matches this Bot (or fallback when no bot-specific chat exists)
+    const channels: BotChannelKind[] = ["feishu", "telegram"];
+    for (const channel of channels) {
+      const cfg = this.config[channel];
+      if (!cfg.enabled) continue;
+      const matchesDefaultBot =
+        !targetBotId || !cfg.defaultBotId || cfg.defaultBotId === targetBotId;
+      if (!matchesDefaultBot && targets.size > 0) continue;
+      const allowed = cfg.allowedChatIds ?? [];
+      if (allowed.length > 0 && matchesDefaultBot) {
+        const chatId = allowed[0]?.trim();
+        if (chatId) {
+          targets.set(`${channel}:${chatId}`, { channel, chatId });
+        }
+      }
+    }
+
+    let delivered = 0;
+    for (const target of targets.values()) {
+      await this.sendChannelReply(target.channel, target.chatId, message);
+      delivered += 1;
+    }
+    return { delivered };
+  }
+
   private async dispatchInboundMessage(
     kind: BotChannelKind,
     msg: BotInboundMessage,

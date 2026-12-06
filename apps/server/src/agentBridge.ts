@@ -992,7 +992,12 @@ export class AgentBridge {
 
   async runTurnAndWait(
     input: SendPromptInput,
-    opts?: { overrideSubagent?: CustomSubagent | null },
+    opts?: {
+      overrideSubagent?: CustomSubagent | null;
+      overrideBotId?: string | null;
+      skipUserMessageBlock?: boolean;
+      extraPromptPrefix?: string;
+    },
   ): Promise<{
     turnId: string;
     status: "completed" | "cancelled" | "error";

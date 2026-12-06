@@ -1,5 +1,6 @@
 import type {
   AppConfig,
+  LongTermMemoryBankHealth,
   LongTermMemoryBudget,
   LongTermMemoryConfig,
   LongTermMemoryListResult,
@@ -19,6 +20,7 @@ import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  isSilentHeartbeatReply,
   resolveBotBankId,
   resolveProjectBankId,
 } from "@agy-desktop/shared";
@@ -124,6 +126,7 @@ export class LongTermMemoryService {
   private readonly logger?: DiagnosticsLogger;
   private readonly client: HindsightClient;
   private readonly mentalModelCache = new Map<string, CachedMentalModelsEntry>();
+  private readonly lastRetainErrorByBank = new Map<string, { error: string; at: number }>();
 
   constructor(deps: LongTermMemoryServiceDeps) {
     this.host = deps.host;
@@ -280,7 +283,8 @@ export class LongTermMemoryService {
           projectId: session.projectId,
           paused,
           autoRecall: active && cfg.autoRecall,
-          autoRetain: active && cfg.autoRetain,
+          autoRetain:
+            active && cfg.autoRetain && (!session.isScheduled || Boolean(cfg.retainScheduledTurns)),
           mcpToolsEnabled: active && cfg.mcpToolsEnabled,
           shareBotMemory: false,
           reason: !cfg.enabled
@@ -340,7 +344,8 @@ export class LongTermMemoryService {
           projectId: session.projectId,
           paused,
           autoRecall: active && cfg.autoRecall,
-          autoRetain: active && cfg.autoRetain,
+          autoRetain:
+            active && cfg.autoRetain && (!session.isScheduled || Boolean(cfg.retainScheduledTurns)),
           mcpToolsEnabled: active && cfg.mcpToolsEnabled,
           shareBotMemory,
           reason: !cfg.enabled
@@ -577,6 +582,8 @@ export class LongTermMemoryService {
           .call("session.get", { id: input.sessionId })
           .catch(() => null);
         if (!session || session.archived) return;
+        // Skip silent heartbeat replies (`NO_REPLY` / `HEARTBEAT_OK`) to prevent memory noise
+        if (isSilentHeartbeatReply(input.assistantText)) return;
         const effectiveSession = input.overrideBotId?.trim()
           ? { ...session, botId: input.overrideBotId.trim() }
           : session;
@@ -590,8 +597,16 @@ export class LongTermMemoryService {
         if (!content) return;
 
         const conn = await this.getConnection();
+        const originTag = session.isScheduled
+          ? "origin:scheduled_routine"
+          : (session.participantBotIds?.length ?? 0) > 1
+            ? "origin:group_relay"
+            : session.title.startsWith("[Telegram]") || session.title.startsWith("[Feishu]")
+              ? "origin:im_channel"
+              : "origin:owner_chat";
         const tags = [
           `scope:${state.scope}`,
+          originTag,
           `session:${session.id}`,
           ...(state.botId ? [`bot:${state.botId}`] : []),
           ...(state.projectId ? [`project:${state.projectId}`] : []),
@@ -614,17 +629,24 @@ export class LongTermMemoryService {
                 sessionId: session.id,
                 turnId: input.turnId,
                 scope: state.scope,
+                origin: originTag.slice("origin:".length),
               },
             },
           ],
           { async: true, timeoutMs: 8000 },
         );
         if (!res.ok && res.error) {
+          this.lastRetainErrorByBank.set(state.primaryBankId, {
+            error: res.error.slice(0, 240),
+            at: Date.now(),
+          });
           this.logger?.log(
             "acp",
             "warn",
             `LongTermMemory auto-retain failed for bank=${state.primaryBankId}: ${res.error}`,
           );
+        } else if (res.ok) {
+          this.lastRetainErrorByBank.delete(state.primaryBankId);
         }
       } catch (err) {
         this.logger?.log(
@@ -634,6 +656,35 @@ export class LongTermMemoryService {
         );
       }
     })();
+  }
+
+  async getBankHealth(bankId: string): Promise<LongTermMemoryBankHealth> {
+    const checkedAt = Date.now();
+    const localErr = this.lastRetainErrorByBank.get(bankId) ?? null;
+    const conn = await this.getConnection();
+    if (!conn.baseUrl) {
+      return {
+        bankId,
+        ok: false,
+        failedCount: 0,
+        pendingCount: 0,
+        recentError: "Hindsight baseUrl is not configured.",
+        lastRetainError: localErr?.error ?? null,
+        lastRetainErrorAt: localErr?.at ?? null,
+        checkedAt,
+      };
+    }
+    const summary = await this.client.getBankOperationsSummary(conn, bankId);
+    return {
+      bankId,
+      ok: summary.ok && summary.failedCount === 0 && !localErr,
+      failedCount: summary.failedCount,
+      pendingCount: summary.pendingCount,
+      recentError: summary.recentError ?? summary.error ?? null,
+      lastRetainError: localErr?.error ?? null,
+      lastRetainErrorAt: localErr?.at ?? null,
+      checkedAt,
+    };
   }
 
   // --- Direct management & MCP operations ---

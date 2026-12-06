@@ -7,8 +7,10 @@ import type {
   TranscriptBlock,
 } from "@agy-desktop/shared";
 import {
+  clampPermissionMode,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  resolveBotPermissionCeiling,
   resolveGroupChatTargetBots,
 } from "@agy-desktop/shared";
 
@@ -68,6 +70,10 @@ export function resolveEffectiveBotSession(
     overrideBotId && activeBot.modelId
       ? activeBot.modelId
       : (session.modelId ?? activeBot.modelId ?? null);
+  const effectivePermissionMode = clampPermissionMode(
+    session.permissionMode,
+    resolveBotPermissionCeiling(activeBot),
+  );
   return {
     activeBot,
     effectiveSession: {
@@ -75,13 +81,15 @@ export function resolveEffectiveBotSession(
       botId: activeBot.id,
       backendId: effectiveBackendId,
       modelId: effectiveModelId,
+      permissionMode: effectivePermissionMode,
     },
   };
 }
 
 /**
  * Filter user-configured MCP servers against a Bot's optional `enabledMcpServers` allowlist.
- * `null` / `undefined` means unrestricted (follow global defaults). Built-in servers are preserved.
+ * `null` / `undefined` means unrestricted (follow global defaults).
+ * Built-in MCP servers (`agy-browser`) are governed independently by `bot.allowBuiltinMcp`.
  */
 export function filterMcpServersForBot(
   userMcpServers: readonly AcpMcpServerInput[],
@@ -91,10 +99,30 @@ export function filterMcpServersForBot(
     return [...userMcpServers];
   }
   const allowed = new Set(bot.enabledMcpServers.map((s) => s.trim().toLowerCase()).filter(Boolean));
+  const allowBuiltin = bot.allowBuiltinMcp !== false;
   return userMcpServers.filter((srv) => {
     const key = srv.name.trim().toLowerCase();
-    return BUILTIN_MCP_SERVER_NAMES.has(key) || allowed.has(key);
+    if (BUILTIN_MCP_SERVER_NAMES.has(key)) {
+      return allowBuiltin;
+    }
+    return allowed.has(key);
   });
+}
+
+/**
+ * Filter built-in MCP servers (such as `agy-browser`) according to `bot.allowBuiltinMcp`.
+ * Setting `allowBuiltinMcp: false` completely isolates pure advisor/text Bots from browser/SSH/Computer Use tools.
+ */
+export function filterBuiltInMcpServersForBot(
+  builtInServers: readonly AcpMcpServerInput[],
+  bot: MemoryBotProfile | null,
+): AcpMcpServerInput[] {
+  if (bot?.allowBuiltinMcp !== false) {
+    return [...builtInServers];
+  }
+  return builtInServers.filter(
+    (srv) => !BUILTIN_MCP_SERVER_NAMES.has(srv.name.trim().toLowerCase()),
+  );
 }
 
 /**

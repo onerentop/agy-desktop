@@ -16,6 +16,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 import {
   dispatchMultiBotGroupPrompt,
+  filterBuiltInMcpServersForBot,
   filterMcpServersForBot,
   filterSkillsForBot,
   resolveEffectiveBotSession,
@@ -444,15 +445,134 @@ describe("Bot P0 & P1 server helpers and scheduler integration", () => {
         expect(hostCalls.some((c) => c.method === "schedule.finishRun")).toBe(true);
       });
 
-      expect(mockAgent.runTurnAndWait).toHaveBeenCalledWith({
-        sessionId: "routine-session-1",
-        text: task.prompt,
-      });
+      expect(mockAgent.runTurnAndWait).toHaveBeenCalledWith(
+        {
+          sessionId: "routine-session-1",
+          text: task.prompt,
+        },
+        expect.objectContaining({
+          extraPromptPrefix: expect.stringContaining("NO_REPLY"),
+        }),
+      );
       const finishCall = hostCalls.find((c) => c.method === "schedule.finishRun");
       expect(finishCall?.params).toEqual({
         runId: "run-1",
         status: "completed",
       });
+    });
+
+    it("suppresses alerts on NO_REPLY heartbeat and dispatches proactive alerts on actionable summaries", async () => {
+      const boundBot = createBot({ id: "bot-ops", name: "巡检官" });
+      const task = createTask({
+        id: "task-hb-1",
+        name: "服务健康巡检",
+        botId: boundBot.id,
+        prompt: "检查服务健康状态",
+      });
+
+      const runWithReply = async (assistantReply: string) => {
+        const hostCalls: Array<{ method: string; params: Record<string, unknown> }> = [];
+        const mockHost = {
+          call: vi.fn(async (method: string, params: Record<string, unknown>) => {
+            hostCalls.push({ method, params });
+            if (method === "schedule.get") return task;
+            if (method === "session.create") {
+              return createSession({ id: "hb-session-1", botId: boundBot.id, isScheduled: true });
+            }
+            if (method === "schedule.createRun") {
+              return {
+                id: "hb-run-1",
+                taskId: task.id,
+                sessionId: "hb-session-1",
+                triggerKind: "schedule",
+                status: "running",
+                errorCode: null,
+                errorMessage: null,
+                startedAt: 1,
+                endedAt: null,
+              } satisfies ScheduledRun;
+            }
+            if (method === "transcript.list") {
+              return [
+                {
+                  id: "blk-hb",
+                  sessionId: "hb-session-1",
+                  turnId: "turn-hb",
+                  role: "assistant",
+                  kind: "text",
+                  payload: { text: assistantReply },
+                  seq: 1,
+                  createdAt: 2,
+                },
+              ];
+            }
+            return {};
+          }),
+        };
+        const mockAgent = {
+          getConfig: vi.fn(async () => createConfig([boundBot])),
+          runTurnAndWait: vi.fn(async () => ({ turnId: "turn-hb", status: "completed" as const })),
+          cancelTurn: vi.fn(async () => {}),
+        };
+        const proactiveSpy = vi.fn();
+        const scheduler = new SchedulerService({
+          host: mockHost as unknown as RustHostClient,
+          agent: mockAgent as unknown as AgentBridge,
+          emitEvent: vi.fn(),
+        });
+        scheduler.setProactiveAlertHandler(proactiveSpy);
+        await scheduler.triggerTask(task.id, "schedule");
+        await vi.waitFor(() => {
+          expect(hostCalls.some((c) => c.method === "schedule.finishRun")).toBe(true);
+        });
+        // Wait one microtask for post-finishRun alert dispatch
+        await new Promise((r) => setTimeout(r, 10));
+        return { hostCalls, proactiveSpy };
+      };
+
+      const silent = await runWithReply("NO_REPLY");
+      expect(silent.hostCalls.some((c) => c.method === "notification.create")).toBe(false);
+      expect(silent.proactiveSpy).not.toHaveBeenCalled();
+
+      const actionable = await runWithReply(
+        "检测到 3 个失败的 Hindsight retain 任务，请检查余额。",
+      );
+      expect(actionable.hostCalls.some((c) => c.method === "notification.create")).toBe(true);
+      expect(actionable.proactiveSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          botId: "bot-ops",
+          botName: "巡检官",
+          summary: expect.stringContaining("3 个失败"),
+        }),
+      );
+    });
+  });
+
+  describe("Bot permission ceiling and built-in MCP isolation", () => {
+    it("clamps session permissionMode down to Bot maxPermissionMode or read-only sandbox", () => {
+      const strictBot = createBot({
+        id: "bot-reader",
+        name: "只读顾问",
+        maxPermissionMode: "accept-edits",
+        sandboxPolicy: "read-only",
+        allowBuiltinMcp: false,
+      });
+      const cfg = createConfig([strictBot]);
+      const session = createSession({
+        botId: strictBot.id,
+        permissionMode: "full-access",
+      });
+      const { effectiveSession } = resolveEffectiveBotSession(session, cfg);
+      expect(effectiveSession.permissionMode).toBe("ask");
+
+      const builtIn: AcpMcpServerInput[] = [{ name: "agy-browser", command: "node", args: [] }];
+      expect(filterBuiltInMcpServersForBot(builtIn, strictBot)).toEqual([]);
+      expect(
+        filterBuiltInMcpServersForBot(
+          builtIn,
+          createBot({ id: "bot-open", name: "开放助手", allowBuiltinMcp: true }),
+        ),
+      ).toHaveLength(1);
     });
   });
 });

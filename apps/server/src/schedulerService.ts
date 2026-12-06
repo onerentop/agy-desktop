@@ -1,12 +1,13 @@
-import type {
-  AcpNormalizedEvent,
-  PermissionMode,
-  ScheduledRun,
-  ScheduledTask,
-  ScheduledTriggerResult,
-  ScheduleKind,
-  SessionMode,
-  SessionStrategy,
+import {
+  type AcpNormalizedEvent,
+  isSilentHeartbeatReply,
+  type PermissionMode,
+  type ScheduledRun,
+  type ScheduledTask,
+  type ScheduledTriggerResult,
+  type ScheduleKind,
+  type SessionMode,
+  type SessionStrategy,
 } from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
@@ -15,11 +16,20 @@ import { computeNextRunAt, parseCronExpr, validateScheduledExecutionMode } from 
 
 const TICK_INTERVAL_MS = 30_000;
 
+export type ScheduledProactiveAlertHandler = (payload: {
+  task: ScheduledTask;
+  sessionId: string;
+  botId: string | null;
+  botName: string | null;
+  summary: string;
+}) => Promise<void> | void;
+
 export class SchedulerService {
   private readonly host: RustHostClient;
   private readonly agent: AgentBridge;
   private readonly emitEvent: (event: AcpNormalizedEvent) => void;
   private readonly logger?: DiagnosticsLogger;
+  private proactiveAlertHandler: ScheduledProactiveAlertHandler | null = null;
   private readonly runningTaskIds = new Set<string>();
   private readonly activeSessionByTaskId = new Map<string, string>();
   private ticking = false;
@@ -35,6 +45,10 @@ export class SchedulerService {
     this.agent = options.agent;
     this.emitEvent = options.emitEvent;
     this.logger = options.logger;
+  }
+
+  setProactiveAlertHandler(handler: ScheduledProactiveAlertHandler | null): void {
+    this.proactiveAlertHandler = handler;
   }
 
   start(): void {
@@ -370,17 +384,79 @@ export class SchedulerService {
 
       // Execute turn in background and record final status in SQLite
       const targetSessionId = sessionId;
+      const boundBotName = boundBot?.name ?? null;
+      const heartbeatPrefix = /\b(?:NO_REPLY|HEARTBEAT_OK)\b/i.test(task.prompt)
+        ? undefined
+        : "[Scheduled Routine · Heartbeat Protocol]\nIf the routine check finds everything healthy and nothing needs the user's attention, reply with exactly `NO_REPLY` to suppress notifications. Otherwise, provide a concise, actionable summary.\n---\n";
       void (async () => {
         try {
-          const result = await this.agent.runTurnAndWait({
-            sessionId: targetSessionId,
-            text: task.prompt,
-          });
+          const result = await this.agent.runTurnAndWait(
+            {
+              sessionId: targetSessionId,
+              text: task.prompt,
+            },
+            heartbeatPrefix ? { extraPromptPrefix: heartbeatPrefix } : undefined,
+          );
           if (result.status === "completed") {
             await this.host.call("schedule.finishRun", {
               runId: run.id,
               status: "completed",
             });
+            // Heartbeat NO_REPLY suppression + proactive notification / IM alert dispatch
+            const blocks = await this.host
+              .call("transcript.list", { sessionId: targetSessionId })
+              .catch(() => []);
+            let finalAssistantText = "";
+            for (let i = blocks.length - 1; i >= 0; i -= 1) {
+              const b = blocks[i];
+              if (b?.role === "assistant" && b.kind === "text" && b.turnId === result.turnId) {
+                const t = typeof b.payload?.text === "string" ? b.payload.text.trim() : "";
+                if (t) {
+                  finalAssistantText = t;
+                  break;
+                }
+              }
+            }
+            if (isSilentHeartbeatReply(finalAssistantText)) {
+              this.logger?.log(
+                "scheduler",
+                "info",
+                `Silent heartbeat suppressed for routine "${task.name}" (run=${run.id})`,
+              );
+            } else {
+              const summary =
+                finalAssistantText.length > 600
+                  ? `${finalAssistantText.slice(0, 599).trimEnd()}…`
+                  : finalAssistantText;
+              const notifTitle = boundBotName
+                ? `${boundBotName} · ${task.name}`
+                : `Routine · ${task.name}`;
+              await this.host
+                .call("notification.create", {
+                  kind: "scheduled",
+                  title: notifTitle,
+                  body: summary,
+                  sessionId: targetSessionId,
+                })
+                .catch(() => {});
+              if (this.proactiveAlertHandler) {
+                await Promise.resolve(
+                  this.proactiveAlertHandler({
+                    task,
+                    sessionId: targetSessionId,
+                    botId: targetBotId,
+                    botName: boundBotName,
+                    summary,
+                  }),
+                ).catch((err) => {
+                  this.logger?.log(
+                    "scheduler",
+                    "warn",
+                    `Proactive alert push failed for routine "${task.name}": ${err instanceof Error ? err.message : String(err)}`,
+                  );
+                });
+              }
+            }
           } else {
             await this.host.call("schedule.finishRun", {
               runId: run.id,

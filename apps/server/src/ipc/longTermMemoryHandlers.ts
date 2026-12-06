@@ -67,6 +67,10 @@ export function registerLongTermMemoryHandlers(ctx: IpcHandlerContext): void {
     longTermMemory.getSessionStateById(clampString(sessionId, 160)),
   );
 
+  handleTrusted("longTermMemory:getBankHealth", (_ev, input: { bankId: string }) =>
+    longTermMemory.getBankHealth(assertBankId(input?.bankId)),
+  );
+
   handleTrusted(
     "longTermMemory:recall",
     (

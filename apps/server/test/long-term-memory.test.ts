@@ -769,4 +769,78 @@ describe("LongTermMemoryService four-tier switches & MCP gating", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(retainPayload).toBeNull();
   });
+
+  it("gates scheduled routine turns from auto-retain by default and reports Bank operation failures via getBankHealth", async () => {
+    const cfg = AppConfigSchema.parse({
+      longTermMemory: {
+        enabled: true,
+        baseUrl: "https://mem.example.com",
+        bankPrefix: "agy",
+        retainScheduledTurns: false,
+      },
+    });
+    const fakeSecrets = {
+      get: () => "hsk_secret",
+      set: async () => {},
+      delete: async () => {},
+    };
+    const fakeHost = {
+      call: async () => [],
+    };
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            operations: [
+              { id: "op-1", status: "failed", error_message: "400 insufficient credits" },
+              { id: "op-2", status: "failed", error_message: "503 upstream unavailable" },
+              { id: "op-3", status: "pending" },
+              { id: "op-4", status: "completed" },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        ),
+    );
+
+    try {
+      const service = new LongTermMemoryService({
+        host: fakeHost as never,
+        secrets: fakeSecrets as never,
+        getAppConfig: async () => cfg,
+        client: new HindsightClient(),
+      });
+
+      // Scheduled turn keeps recall active but disables autoRetain by default
+      const scheduledRes = await service.resolveSessionState(
+        makeSession({ botId: "default-assistant", isScheduled: true }),
+      );
+      expect(scheduledRes.state.active).toBe(true);
+      expect(scheduledRes.state.autoRecall).toBe(true);
+      expect(scheduledRes.state.autoRetain).toBe(false);
+
+      // Explicit opt-in enables scheduled autoRetain
+      const optInCfg = AppConfigSchema.parse({
+        longTermMemory: {
+          enabled: true,
+          baseUrl: "https://mem.example.com",
+          retainScheduledTurns: true,
+        },
+      });
+      const optInRes = await service.resolveSessionState(
+        makeSession({ botId: "default-assistant", isScheduled: true }),
+        null,
+        optInCfg.longTermMemory,
+      );
+      expect(optInRes.state.autoRetain).toBe(true);
+
+      // Bank health exposes failed & pending backlog cleanly
+      const health = await service.getBankHealth("agy-bot-default-assistant");
+      expect(health.ok).toBe(false);
+      expect(health.failedCount).toBe(2);
+      expect(health.pendingCount).toBe(1);
+      expect(health.recentError).toContain("insufficient credits");
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

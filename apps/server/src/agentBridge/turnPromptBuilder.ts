@@ -487,6 +487,10 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
       }) || "Assistant";
     const safePrompt = sanitizePersonaField(botProfile.systemPrompt, { maxChars: 4000 });
     const safeMission = sanitizePersonaField(botProfile.mission, { maxChars: 2000 });
+    const safePinnedNotes = (botProfile.pinnedNotes ?? [])
+      .map((note) => sanitizePersonaField(note, { maxChars: 600 }))
+      .filter(Boolean)
+      .slice(0, 12);
     const parts: string[] = [];
     parts.push(`[BOT PERSONA: ${safeName}]`);
     if (safePrompt) {
@@ -494,6 +498,16 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     }
     if (safeMission) {
       parts.push(`Mission: ${safeMission}`);
+    }
+    if (safePinnedNotes.length > 0) {
+      parts.push(
+        `[BOT PINNED NOTES (L1 · Always-On)]\n${safePinnedNotes.map((n) => `- ${n}`).join("\n")}`,
+      );
+    }
+    if (botProfile.sandboxPolicy === "read-only") {
+      parts.push(
+        "[BOT SANDBOX POLICY: READ-ONLY]\nDo not modify files, run destructive shell commands, or mutate external state without explicit user approval.",
+      );
     }
     const rendered = parts.join("\n");
     const fingerprint = `${botProfile.id}:${botProfile.bankId}:${rendered}`;

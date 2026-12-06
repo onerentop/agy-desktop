@@ -661,4 +661,76 @@ export class HindsightClient {
     }
     return { ok: false, error: res.error };
   }
+
+  /**
+   * Probe async operation backlog & failure status for a Bank (Hindsight `/operations`).
+   * Gracefully degrades to zero backlog when the bank is uninitialized (404) or endpoint unsupported.
+   */
+  async getBankOperationsSummary(
+    conn: HindsightConnectionConfig,
+    bankId: string,
+    timeoutMs = 4500,
+  ): Promise<{
+    ok: boolean;
+    failedCount: number;
+    pendingCount: number;
+    recentError: string | null;
+    error?: string;
+  }> {
+    const encodedBank = encodeURIComponent(bankId);
+    const res = await this.requestJson(
+      conn,
+      "GET",
+      `/v1/default/banks/${encodedBank}/operations?limit=50`,
+      { timeoutMs },
+    );
+    if (!res.ok) {
+      if (isUninitializedBankNotFound(res) || res.status === 404 || res.status === 405) {
+        return { ok: true, failedCount: 0, pendingCount: 0, recentError: null };
+      }
+      return {
+        ok: false,
+        failedCount: 0,
+        pendingCount: 0,
+        recentError: res.error ?? null,
+        error: res.error,
+      };
+    }
+
+    const rec = asRecord(res.data);
+    const rawList = Array.isArray(rec?.operations)
+      ? rec.operations
+      : Array.isArray(rec?.items)
+        ? rec.items
+        : Array.isArray(res.data)
+          ? res.data
+          : [];
+
+    let failedCount = 0;
+    let pendingCount = 0;
+    let recentError: string | null = null;
+    for (const item of rawList) {
+      const entry = asRecord(item);
+      if (!entry) continue;
+      const status = (asString(entry.status) ?? "").toLowerCase();
+      if (status === "failed" || status === "error") {
+        failedCount += 1;
+        if (!recentError) {
+          recentError =
+            asString(entry.error_message) ??
+            asString(entry.error) ??
+            asString(entry.message) ??
+            "Remote extraction operation failed";
+        }
+      } else if (status === "pending" || status === "running" || status === "queued") {
+        pendingCount += 1;
+      }
+    }
+    return {
+      ok: true,
+      failedCount,
+      pendingCount,
+      recentError: recentError ? recentError.slice(0, 240) : null,
+    };
+  }
 }

@@ -107,6 +107,13 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   const botGateway = new BotGatewayService({ activeDataDir, host, agent, secrets });
   botGateway.start();
   lanWebUi.setBotInboundHandler((kind, payload) => botGateway.handleInbound(kind, payload));
+  scheduler.setProactiveAlertHandler(async ({ task, botId, botName, summary }) => {
+    await botGateway.pushProactiveBotMessage({
+      botId,
+      title: botName ? `${botName} · ${task.name}` : `Routine · ${task.name}`,
+      body: summary,
+    });
+  });
 
   const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
     const roots = new Set<string>();

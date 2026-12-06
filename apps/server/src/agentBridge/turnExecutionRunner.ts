@@ -16,9 +16,12 @@ import {
   type AuthProfile,
   type CustomMode,
   type CustomSubagent,
+  clampPermissionMode,
   isCustomOrchestratorModel,
   mergeNormalizedModelCatalog,
+  type PermissionMode,
   type QueuedPromptItem,
+  resolveBotPermissionCeiling,
   type SendPromptInput,
   type Session,
 } from "@agy-desktop/shared";
@@ -43,6 +46,7 @@ import type { SecretStore } from "../secrets.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import {
   dispatchMultiBotGroupPrompt,
+  filterBuiltInMcpServersForBot,
   filterMcpServersForBot,
   filterSkillsForBot,
   resolveEffectiveBotSession,
@@ -500,6 +504,13 @@ export class TurnExecutionRunner {
         }
       }
 
+      const botPermissionCeiling = resolveBotPermissionCeiling(activeBot);
+      const requestedOverridePerm =
+        opts?.overrideSubagent?.permissionMode ?? activeCustomMode?.permissionMode ?? null;
+      const clampedOverridePerm: PermissionMode | null = botPermissionCeiling
+        ? clampPermissionMode(requestedOverridePerm ?? session.permissionMode, botPermissionCeiling)
+        : requestedOverridePerm;
+
       const acc: TurnAccumulator = {
         turnId: turn.id,
         sessionId: input.sessionId,
@@ -513,8 +524,7 @@ export class TurnExecutionRunner {
         isPlanTurn: session.mode === "plan",
         planApprovalId,
         modeRunId,
-        overridePermissionMode:
-          opts?.overrideSubagent?.permissionMode ?? activeCustomMode?.permissionMode ?? null,
+        overridePermissionMode: clampedOverridePerm,
         activeSubagentTools: opts?.overrideSubagent?.tools
           ? [...opts.overrideSubagent.tools]
           : null,
@@ -620,7 +630,10 @@ export class TurnExecutionRunner {
               : Promise.resolve<AuthProfile | null>(null),
           ]);
           const userMcpServers = filterMcpServersForBot(rawUserMcpServers, activeBot);
-          const builtInMcpServers = deps.getBuiltInMcpServers?.(input.sessionId) ?? [];
+          const builtInMcpServers = filterBuiltInMcpServersForBot(
+            deps.getBuiltInMcpServers?.(input.sessionId) ?? [],
+            activeBot,
+          );
           const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
           const mcpServers: AcpMcpServerInput[] = [
             ...userMcpServers,
@@ -931,7 +944,9 @@ export class TurnExecutionRunner {
               cwd,
             );
             if (effectiveSubagentPerm) {
-              acc.overridePermissionMode = effectiveSubagentPerm;
+              acc.overridePermissionMode = botPermissionCeiling
+                ? clampPermissionMode(effectiveSubagentPerm, botPermissionCeiling)
+                : effectiveSubagentPerm;
             }
           }
           if (activeSubagent?.tools && activeSubagent.tools.length > 0) {
