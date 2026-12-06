@@ -24,6 +24,10 @@ export function NotificationAndPushCard({
   const [barkPush, setBarkPush] = useState<RemotePushConfig>({
     barkEnabled: false,
     barkUrl: "",
+    ntfyEnabled: false,
+    ntfyUrl: "",
+    ntfyToken: "",
+    privacySilentMode: false,
     onApproval: true,
     onComplete: true,
     onError: true,
@@ -97,7 +101,13 @@ export function NotificationAndPushCard({
       .getPushSettings()
       .then((res) => {
         if (!cancelled && res?.push) {
-          setBarkPush(res.push);
+          setBarkPush({
+            ...res.push,
+            ntfyEnabled: Boolean(res.push.ntfyEnabled),
+            ntfyUrl: res.push.ntfyUrl ?? "",
+            ntfyToken: "",
+            privacySilentMode: Boolean(res.push.privacySilentMode),
+          });
         }
       })
       .catch(() => {
@@ -359,6 +369,87 @@ export function NotificationAndPushCard({
             className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
           />
 
+          <div className="flex items-center justify-between gap-3 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
+            <div className="min-w-0">
+              <div className="text-[12.5px] font-medium text-[var(--text-primary)]">
+                无内容静默推送（隐私模式）
+              </div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                开启后推送正文仅发固定提醒文案，绝不携带项目名、会话标题或命令内容
+              </div>
+            </div>
+            <button
+              type="button"
+              role="switch"
+              disabled={barkLoading}
+              aria-checked={Boolean(barkPush.privacySilentMode)}
+              aria-label="无内容静默推送（隐私模式）"
+              onClick={() =>
+                setBarkPush((prev) => ({
+                  ...prev,
+                  privacySilentMode: !prev.privacySilentMode,
+                }))
+              }
+              className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                barkPush.privacySilentMode ? "bg-[var(--accent-brand)]" : "bg-[var(--bg-active)]"
+              }`}
+            >
+              <span
+                className={`inline-block h-4.5 w-4.5 transform rounded-full bg-[var(--bg-surface)] shadow transition-transform ${
+                  barkPush.privacySilentMode ? "translate-x-[22px]" : "translate-x-[3px]"
+                }`}
+              />
+            </button>
+          </div>
+
+          <div className="space-y-2 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5">
+            <div className="flex items-center justify-between gap-3">
+              <div className="min-w-0">
+                <div className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  自托管 ntfy 推送
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  通过自建或官方 ntfy 主题推送，访问令牌留空将保留已存令牌
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                disabled={barkLoading}
+                aria-checked={Boolean(barkPush.ntfyEnabled)}
+                aria-label="启用自托管 ntfy 推送"
+                onClick={() => setBarkPush((prev) => ({ ...prev, ntfyEnabled: !prev.ntfyEnabled }))}
+                className={`relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors disabled:opacity-50 ${
+                  barkPush.ntfyEnabled ? "bg-[var(--accent-brand)]" : "bg-[var(--bg-active)]"
+                }`}
+              >
+                <span
+                  className={`inline-block h-4.5 w-4.5 transform rounded-full bg-[var(--bg-surface)] shadow transition-transform ${
+                    barkPush.ntfyEnabled ? "translate-x-[22px]" : "translate-x-[3px]"
+                  }`}
+                />
+              </button>
+            </div>
+
+            <input
+              type="url"
+              value={barkPush.ntfyUrl ?? ""}
+              onChange={(e) => setBarkPush((prev) => ({ ...prev, ntfyUrl: e.target.value }))}
+              placeholder="https://ntfy.example.com/my-secret-topic"
+              aria-label="ntfy 主题地址"
+              className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+            />
+
+            <input
+              type="password"
+              value={barkPush.ntfyToken ?? ""}
+              onChange={(e) => setBarkPush((prev) => ({ ...prev, ntfyToken: e.target.value }))}
+              placeholder="可选访问令牌（留空保留已存令牌）"
+              aria-label="ntfy 访问令牌"
+              className="h-10 w-full rounded-[10px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[16px] text-[var(--text-primary)] placeholder:text-[13px] placeholder:text-[var(--text-muted)] focus:border-[var(--accent-brand)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]"
+            />
+          </div>
+
           <div className="flex items-center justify-between gap-2">
             <label className="inline-flex items-center gap-1.5 text-[11.5px] text-[var(--text-secondary)]">
               <input
@@ -375,7 +466,11 @@ export function NotificationAndPushCard({
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
-                disabled={barkTesting || !barkPush.barkUrl.trim() || !activeHostAuthed}
+                disabled={
+                  barkTesting ||
+                  (!barkPush.barkUrl.trim() && !(barkPush.ntfyUrl ?? "").trim()) ||
+                  !activeHostAuthed
+                }
                 onClick={() => {
                   if (!activeHost?.baseUrl || !activeHostAuthed) return;
                   setBarkTesting(true);
@@ -385,8 +480,23 @@ export function NotificationAndPushCard({
                     e2eeHostPublicKey: activeHost.e2eePublicKey ?? null,
                     relayHostId: activeHost.relayHostId ?? null,
                   });
+                  const trimmedBarkUrl = barkPush.barkUrl.trim();
+                  const trimmedNtfyUrl = (barkPush.ntfyUrl ?? "").trim();
+                  const trimmedNtfyToken = (barkPush.ntfyToken ?? "").trim();
+                  const testPayload: {
+                    barkUrl?: string;
+                    ntfyUrl?: string;
+                    ntfyToken?: string;
+                    privacySilentMode?: boolean;
+                  } = {
+                    ...(trimmedBarkUrl ? { barkUrl: trimmedBarkUrl } : {}),
+                    ...(trimmedNtfyUrl ? { ntfyUrl: trimmedNtfyUrl } : {}),
+                    ...(trimmedNtfyToken ? { ntfyToken: trimmedNtfyToken } : {}),
+                    privacySilentMode: Boolean(barkPush.privacySilentMode),
+                  };
                   void client
-                    .testPushSettings(barkPush.barkUrl)
+                    .callRpc<{ ok: boolean; error?: string }>("lanWebUi:testPush", [testPayload])
+                    .catch(() => client.testPushSettings(trimmedBarkUrl || undefined))
                     .then((res) => {
                       showToast(
                         res.ok ? "测试推送已发送，请留意手机通知" : res.error || "测试推送失败",
@@ -415,18 +525,31 @@ export function NotificationAndPushCard({
                     e2eeHostPublicKey: activeHost.e2eePublicKey ?? null,
                     relayHostId: activeHost.relayHostId ?? null,
                   });
+                  const trimmedNtfyToken = (barkPush.ntfyToken ?? "").trim();
                   void client
                     .updatePushSettings({
                       barkEnabled: barkPush.barkEnabled,
                       barkUrl: barkPush.barkUrl,
+                      ntfyEnabled: Boolean(barkPush.ntfyEnabled),
+                      ntfyUrl: (barkPush.ntfyUrl ?? "").trim(),
+                      ...(trimmedNtfyToken ? { ntfyToken: trimmedNtfyToken } : {}),
+                      privacySilentMode: Boolean(barkPush.privacySilentMode),
                       onlyWhenOffline: barkPush.onlyWhenOffline,
                       onApproval: notificationPrefs.onApproval,
                       onComplete: notificationPrefs.onComplete,
                       onError: notificationPrefs.onError,
                     })
                     .then((res) => {
-                      if (res?.push) setBarkPush(res.push);
-                      showToast("Bark 后台推送已保存", "success");
+                      if (res?.push) {
+                        setBarkPush({
+                          ...res.push,
+                          ntfyEnabled: Boolean(res.push.ntfyEnabled),
+                          ntfyUrl: res.push.ntfyUrl ?? "",
+                          ntfyToken: "",
+                          privacySilentMode: Boolean(res.push.privacySilentMode),
+                        });
+                      }
+                      showToast("远程推送配置已保存", "success");
                     })
                     .catch((err) => {
                       showToast(err instanceof Error ? err.message : "保存失败", "error");
