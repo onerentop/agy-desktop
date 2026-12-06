@@ -28,10 +28,8 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-import {
-  SECURITY_PRESET_PACKS,
-  type SecurityPresetPack,
-} from "./securityRulePresets.ts";
+import { SecurityPrivacyCard } from "./SecurityPrivacyCard.tsx";
+import { SECURITY_PRESET_PACKS, type SecurityPresetPack } from "./securityRulePresets.ts";
 
 const TOOL_KINDS: PermissionRuleToolKind[] = ["*", "read", "edit", "execute", "search", "other"];
 const HOOK_EVENTS: LifecycleHookEvent[] = ["PreToolUse", "PostToolUse", "Stop"];
@@ -314,9 +312,7 @@ export function SecurityRulesSection() {
     setSimRunning(true);
     try {
       const rawInput: Record<string, unknown> =
-        simToolKind === "execute"
-          ? { CommandLine: sample }
-          : { Path: sample };
+        simToolKind === "execute" ? { CommandLine: sample } : { Path: sample };
       const res = await window.agyDesktop.permissions.dryRun({
         projectId: activeProjectId,
         sessionMode: simSessionMode,
@@ -368,7 +364,9 @@ export function SecurityRulesSection() {
   };
 
   const handleUpdateHookRow = (index: number, patch: Partial<LifecycleHookRuleConfig>) => {
-    setHooksDraft((prev) => prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)));
+    setHooksDraft((prev) =>
+      prev.map((item, idx) => (idx === index ? { ...item, ...patch } : item)),
+    );
     setHooksDirty(true);
   };
 
@@ -461,6 +459,8 @@ export function SecurityRulesSection() {
 
   return (
     <div className="flex flex-col gap-4">
+      <SecurityPrivacyCard />
+
       {/* Header */}
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>

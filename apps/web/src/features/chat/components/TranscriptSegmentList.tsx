@@ -20,7 +20,15 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { type Dispatch, Fragment, memo, type RefObject, type SetStateAction } from "react";
+import {
+  type Dispatch,
+  Fragment,
+  memo,
+  type RefObject,
+  type SetStateAction,
+  useCallback,
+  useMemo,
+} from "react";
 import { useTranslation } from "react-i18next";
 import type { anchorResolvedPlansToBlocks } from "../../../lib/planTimeline.ts";
 import { useAppStore } from "../../../stores/appStore.ts";
@@ -36,8 +44,9 @@ import {
   extractInlineSubagentMention,
   parseDelegatedWakeupMessage,
 } from "../SubagentChatCard.tsx";
+import { TurnEditSummaryCard } from "../TurnEditSummaryCard.tsx";
 import { TurnProcessDisclosure } from "../TurnProcessDisclosure.tsx";
-import type { TranscriptSegment } from "../turnProcessModel.ts";
+import { type TranscriptSegment, toProjectRelativePath } from "../turnProcessModel.ts";
 import { VisualRenderCard } from "../VisualRenderCard.tsx";
 import { CopyButton } from "./CopyButton.tsx";
 import { MemoryAttributionBadge } from "./MemoryAttributionBadge.tsx";
@@ -162,6 +171,76 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
   onContinueAfterError,
 }: TranscriptSegmentListProps) {
   const { t } = useTranslation();
+  const setWorkPanelTab = useAppStore((s) => s.setWorkPanelTab);
+  const handleOpenReview = useCallback(() => {
+    setWorkPanelTab("review");
+  }, [setWorkPanelTab]);
+
+  const changedPathsByTurnId = useMemo(() => {
+    const map = new Map<string, string[]>();
+    const seenByTurn = new Map<string, Set<string>>();
+
+    const pushPath = (turnId: string, raw: unknown) => {
+      if (typeof raw !== "string" || !raw.trim()) return;
+      const rel = toProjectRelativePath(raw, effectiveWorkspacePath).replace(/^\.\//, "");
+      if (!rel) return;
+      let seen = seenByTurn.get(turnId);
+      if (!seen) {
+        seen = new Set<string>();
+        seenByTurn.set(turnId, seen);
+      }
+      const key = rel.toLowerCase();
+      if (seen.has(key)) return;
+      seen.add(key);
+      const list = map.get(turnId);
+      if (list) {
+        list.push(rel);
+      } else {
+        map.set(turnId, [rel]);
+      }
+    };
+
+    for (const seg of visibleSegments) {
+      if (seg.type === "process" && seg.turnId) {
+        for (const entry of seg.entries) {
+          if (entry.kind === "tool") {
+            const explicit = entry.item.tool.changedPaths ?? [];
+            if (explicit.length > 0) {
+              for (const p of explicit) pushPath(seg.turnId, p);
+            } else if (entry.item.category === "edit") {
+              for (const p of entry.item.relativePaths) pushPath(seg.turnId, p);
+            }
+          } else if (entry.kind === "tool_batch") {
+            for (const item of entry.items) {
+              for (const p of item.tool.changedPaths ?? []) pushPath(seg.turnId, p);
+            }
+          }
+        }
+      } else if (seg.type === "block" && seg.block.kind === "tool_call" && seg.block.turnId) {
+        const rawChanged = (seg.block.payload as Record<string, unknown>).changedPaths;
+        if (Array.isArray(rawChanged)) {
+          for (const p of rawChanged) pushPath(seg.block.turnId, p);
+        }
+      }
+    }
+
+    return map;
+  }, [effectiveWorkspacePath, visibleSegments]);
+
+  const renderTurnEditSummary = (turnFooter: TurnFooterData | undefined) => {
+    if (!turnFooter || turnFooter.turn.status === "running") return null;
+    const paths = changedPathsByTurnId.get(turnFooter.turn.id);
+    if (!paths || paths.length === 0) return null;
+    return (
+      <TurnEditSummaryCard
+        sessionId={activeSessionId}
+        turnId={turnFooter.turn.id}
+        changedPaths={paths}
+        projectPath={effectiveWorkspacePath}
+        onOpenReview={handleOpenReview}
+      />
+    );
+  };
 
   return (
     <>
@@ -249,6 +328,7 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
                   }
                   onOpenFile={onOpenFile}
                 />
+                {renderTurnEditSummary(turnFooter)}
                 {turnFooter && (
                   <TurnMetaFooter
                     turn={turnFooter.turn}
@@ -322,6 +402,7 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
                   isDark={resolvedIsDark}
                   status={segment.status}
                 />
+                {renderTurnEditSummary(turnFooter)}
                 {turnFooter && (
                   <TurnMetaFooter
                     turn={turnFooter.turn}
@@ -746,6 +827,7 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
                 )}
                 {memoryAttribution && <MemoryAttributionBadge attribution={memoryAttribution} />}
                 <MarkdownRenderer content={text} />
+                {renderTurnEditSummary(turnFooter)}
                 {turnFooter ? (
                   <TurnMetaFooter
                     turn={turnFooter.turn}

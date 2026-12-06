@@ -1,5 +1,5 @@
 import type { LanWebUiStatus, RemotePushConfig } from "@agy-desktop/shared";
-import { Bell, Send } from "lucide-react";
+import { Bell, EyeOff, Send } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
@@ -25,6 +25,10 @@ export function LanPushCard({
     webhookUrl: initialPushConfig?.webhookUrl ?? "",
     webhookType: initialPushConfig?.webhookType ?? "generic",
     webhookSecret: initialPushConfig?.webhookSecret ?? "",
+    ntfyEnabled: Boolean(initialPushConfig?.ntfyEnabled),
+    ntfyUrl: initialPushConfig?.ntfyUrl ?? "",
+    ntfyToken: initialPushConfig?.ntfyToken ?? "",
+    privacySilentMode: Boolean(initialPushConfig?.privacySilentMode),
     onApproval: initialPushConfig?.onApproval ?? true,
     onComplete: initialPushConfig?.onComplete ?? true,
     onError: initialPushConfig?.onError ?? true,
@@ -37,19 +41,49 @@ export function LanPushCard({
   useEffect(() => {
     if (statusPushConfig && !pushInitializedRef.current) {
       pushInitializedRef.current = true;
-      setPushDraft(statusPushConfig);
+      setPushDraft({
+        ...statusPushConfig,
+        ntfyEnabled: Boolean(statusPushConfig.ntfyEnabled),
+        ntfyUrl: statusPushConfig.ntfyUrl ?? "",
+        ntfyToken: "",
+        privacySilentMode: Boolean(statusPushConfig.privacySilentMode),
+      });
     }
   }, [statusPushConfig]);
 
   const handleSavePush = async () => {
     setPushSaving(true);
     try {
+      const trimmedNtfyToken = (pushDraft.ntfyToken ?? "").trim();
+      const trimmedWebhookSecret = (pushDraft.webhookSecret ?? "").trim();
+      const pushPatch: Partial<RemotePushConfig> = {
+        barkEnabled: pushDraft.barkEnabled,
+        barkUrl: pushDraft.barkUrl,
+        webhookEnabled: Boolean(pushDraft.webhookEnabled),
+        webhookUrl: pushDraft.webhookUrl ?? "",
+        webhookType: pushDraft.webhookType ?? "generic",
+        ...(trimmedWebhookSecret ? { webhookSecret: trimmedWebhookSecret } : {}),
+        ntfyEnabled: Boolean(pushDraft.ntfyEnabled),
+        ntfyUrl: (pushDraft.ntfyUrl ?? "").trim(),
+        ...(trimmedNtfyToken ? { ntfyToken: trimmedNtfyToken } : {}),
+        privacySilentMode: Boolean(pushDraft.privacySilentMode),
+        onApproval: pushDraft.onApproval,
+        onComplete: pushDraft.onComplete,
+        onError: pushDraft.onError,
+        onlyWhenOffline: pushDraft.onlyWhenOffline,
+      };
       const next = await window.agyDesktop.lanWebUi.updateSettings({
-        push: pushDraft,
+        push: pushPatch,
       });
       onStatusChange(next);
       if (next.pushConfig) {
-        setPushDraft(next.pushConfig);
+        setPushDraft({
+          ...next.pushConfig,
+          ntfyEnabled: Boolean(next.pushConfig.ntfyEnabled),
+          ntfyUrl: next.pushConfig.ntfyUrl ?? "",
+          ntfyToken: "",
+          privacySilentMode: Boolean(next.pushConfig.privacySilentMode),
+        });
       }
       showToast(t("lanPushSavedToast"), "success");
     } catch (err) {
@@ -59,19 +93,28 @@ export function LanPushCard({
     }
   };
 
-  const handleTestPush = async (channel: "bark" | "webhook" = "bark") => {
+  const handleTestPush = async (channel: "bark" | "webhook" | "ntfy" = "bark") => {
     setPushTesting(true);
     try {
+      const privacySilentMode = Boolean(pushDraft.privacySilentMode);
       const res =
         channel === "webhook"
           ? await window.agyDesktop.lanWebUi.testPush({
               webhookUrl: (pushDraft.webhookUrl ?? "").trim() || undefined,
               webhookType: pushDraft.webhookType ?? "generic",
               webhookSecret: (pushDraft.webhookSecret ?? "").trim() || undefined,
+              privacySilentMode,
             })
-          : await window.agyDesktop.lanWebUi.testPush({
-              barkUrl: pushDraft.barkUrl.trim() || undefined,
-            });
+          : channel === "ntfy"
+            ? await window.agyDesktop.lanWebUi.testPush({
+                ntfyUrl: (pushDraft.ntfyUrl ?? "").trim() || undefined,
+                ntfyToken: (pushDraft.ntfyToken ?? "").trim() || undefined,
+                privacySilentMode,
+              })
+            : await window.agyDesktop.lanWebUi.testPush({
+                barkUrl: pushDraft.barkUrl.trim() || undefined,
+                privacySilentMode,
+              });
       if (res.ok) {
         showToast(t("lanPushTestSuccessToast"), "success");
       } else {
@@ -183,6 +226,90 @@ export function LanPushCard({
             <span>测试 Webhook</span>
           </button>
         </div>
+      </div>
+
+      {/* Self-hosted ntfy Push */}
+      <div className="space-y-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="text-[11.5px] font-medium text-[var(--text-primary)]">
+              自托管 ntfy 推送
+            </div>
+            <div className="text-[10.5px] text-[var(--text-muted)]">
+              支持自建或官方 ntfy 主题推送；留空访问令牌将在保存时保留已存令牌。
+            </div>
+          </div>
+          <input
+            type="checkbox"
+            aria-label="启用自托管 ntfy 推送"
+            checked={Boolean(pushDraft.ntfyEnabled)}
+            onChange={(e) => setPushDraft((prev) => ({ ...prev, ntfyEnabled: e.target.checked }))}
+            className="h-4 w-4 shrink-0 accent-[var(--accent-neutral)]"
+          />
+        </div>
+
+        <input
+          type="url"
+          value={pushDraft.ntfyUrl ?? ""}
+          onChange={(e) => setPushDraft((prev) => ({ ...prev, ntfyUrl: e.target.value }))}
+          placeholder="https://ntfy.example.com/my-secret-topic"
+          aria-label="ntfy 主题地址"
+          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-accent)]"
+        />
+
+        <div className="flex items-center gap-2">
+          <input
+            type="password"
+            value={pushDraft.ntfyToken ?? ""}
+            onChange={(e) => setPushDraft((prev) => ({ ...prev, ntfyToken: e.target.value }))}
+            placeholder="可选访问令牌（Bearer Token，留空保留已存令牌）"
+            aria-label="ntfy 访问令牌"
+            className="h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-[11px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-muted)] focus:border-[var(--border-accent)]"
+          />
+          <button
+            type="button"
+            disabled={pushTesting || !(pushDraft.ntfyUrl ?? "").trim()}
+            onClick={() => void handleTestPush("ntfy")}
+            className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-50"
+          >
+            <Send className="h-3 w-3" />
+            <span>测试 ntfy</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Privacy Silent Mode */}
+      <div className="flex items-start justify-between gap-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 p-3">
+        <div className="min-w-0 flex-1">
+          <div className="flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--text-primary)]">
+            <EyeOff className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+            <span>无内容静默推送（隐私模式）</span>
+          </div>
+          <p className="mt-0.5 text-[10.5px] leading-relaxed text-[var(--text-muted)]">
+            开启后推送正文仅发固定提醒文案，绝不携带项目名、会话标题或命令内容
+          </p>
+        </div>
+        <button
+          type="button"
+          role="switch"
+          aria-checked={Boolean(pushDraft.privacySilentMode)}
+          aria-label="无内容静默推送（隐私模式）"
+          onClick={() =>
+            setPushDraft((prev) => ({
+              ...prev,
+              privacySilentMode: !prev.privacySilentMode,
+            }))
+          }
+          className={`relative mt-0.5 inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
+            pushDraft.privacySilentMode ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
+          }`}
+        >
+          <span
+            className={`inline-block h-3.5 w-3.5 transform rounded-full bg-[var(--accent-contrast)] transition-transform ${
+              pushDraft.privacySilentMode ? "translate-x-4.5" : "translate-x-0.5"
+            }`}
+          />
+        </button>
       </div>
 
       <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">

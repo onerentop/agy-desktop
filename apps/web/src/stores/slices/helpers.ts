@@ -2,6 +2,7 @@ import {
   type AppConfig,
   DEFAULT_FLEET_CONFIG,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_SECURITY_PRIVACY_CONFIG,
   PI_DEFAULT_SYSTEM_PROMPT,
   type PrismPalette,
   type SlashCommand,
@@ -128,6 +129,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   },
   longTermMemory: DEFAULT_LONG_TERM_MEMORY_CONFIG,
   fleet: DEFAULT_FLEET_CONFIG,
+  securityPrivacy: DEFAULT_SECURITY_PRIVACY_CONFIG,
 };
 
 export function pruneRecordBySession<T>(
