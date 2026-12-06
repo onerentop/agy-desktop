@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::params;
 use serde_json::{json, Value};
 
-pub(super) const CURRENT_SCHEMA_VERSION: i32 = 16;
+pub(super) const CURRENT_SCHEMA_VERSION: i32 = 17;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -784,6 +784,26 @@ impl Database {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version = 16;")?;
+        }
+        if version < 17 {
+            add_column_if_missing(
+                &tx,
+                "scheduled_tasks",
+                "bot_id",
+                "ALTER TABLE scheduled_tasks ADD COLUMN bot_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "participant_bot_ids",
+                "ALTER TABLE sessions ADD COLUMN participant_bot_ids TEXT NOT NULL DEFAULT '[]'",
+            )?;
+            if table_exists(&tx, "scheduled_tasks")? {
+                tx.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_scheduled_tasks_bot_id ON scheduled_tasks(bot_id);",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 17;")?;
         }
         tx.commit()?;
         Ok(())

@@ -18,7 +18,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused, participant_bot_ids
              FROM sessions WHERE 1=1",
         );
         if !include_archived {
@@ -171,7 +171,7 @@ impl Database {
                 "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                         is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                         parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
+                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused, participant_bot_ids
                  FROM sessions WHERE id = ?1",
                 params![id],
                 map_session_row,
@@ -282,6 +282,30 @@ impl Database {
         self.session_get(id)?.context("session disappeared")
     }
 
+    pub fn session_update_participant_bots(
+        &self,
+        id: &str,
+        participant_bot_ids: &[String],
+    ) -> Result<SessionRow> {
+        let mut cleaned: Vec<String> = Vec::new();
+        for raw in participant_bot_ids {
+            let trimmed = raw.trim();
+            if !trimmed.is_empty() && !cleaned.iter().any(|x| x == trimmed) {
+                cleaned.push(trimmed.to_string());
+            }
+            if cleaned.len() >= 8 {
+                break;
+            }
+        }
+        let encoded = serde_json::to_string(&cleaned)?;
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE sessions SET participant_bot_ids = ?1, updated_at = ?2 WHERE id = ?3",
+            params![encoded, ts, id],
+        )?;
+        self.session_get(id)?.context("session disappeared")
+    }
+
     pub fn session_set_worktree_status(
         &self,
         id: &str,
@@ -316,9 +340,10 @@ impl Database {
             .map(|t| t.trim().to_string())
             .unwrap_or_else(|| format!("{} (Branch)", source.title));
 
+        let participant_json = serde_json::to_string(&source.participant_bot_ids)?;
         self.conn.execute(
-            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, backend_id, bot_id, memory_paused, created_at, updated_at)
-             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?11)",
+            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, backend_id, bot_id, memory_paused, participant_bot_ids, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?12, ?12)",
             params![
                 new_id,
                 source.project_id,
@@ -330,6 +355,7 @@ impl Database {
                 source.backend_id,
                 source.bot_id,
                 i32::from(source.memory_paused),
+                participant_json,
                 ts
             ],
         )?;
@@ -987,6 +1013,11 @@ pub(super) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sessi
         title_source: row.get(24)?,
         custom_mode_id: row.get(25)?,
         bot_id: row.get(32).unwrap_or(None),
+        participant_bot_ids: row
+            .get::<_, Option<String>>(34)
+            .unwrap_or(None)
+            .and_then(|raw| serde_json::from_str::<Vec<String>>(&raw).ok())
+            .unwrap_or_default(),
         memory_paused: row.get::<_, i32>(33).unwrap_or(0) != 0,
         forked_from_session_id: row.get(26)?,
         forked_from_turn_id: row.get(27)?,

@@ -44,7 +44,7 @@ impl Database {
             "SELECT id, name, project_id, prompt, schedule_kind, interval_minutes, time_of_day,
                     weekdays_json, cron_expr, session_mode, permission_mode, model_id, thought_level,
                     session_strategy, bound_session_id, enabled, next_run_at, last_run_at, last_status,
-                    created_at, updated_at
+                    created_at, updated_at, bot_id
              FROM scheduled_tasks
              ORDER BY created_at DESC",
         )?;
@@ -63,7 +63,7 @@ impl Database {
                 "SELECT id, name, project_id, prompt, schedule_kind, interval_minutes, time_of_day,
                         weekdays_json, cron_expr, session_mode, permission_mode, model_id, thought_level,
                         session_strategy, bound_session_id, enabled, next_run_at, last_run_at, last_status,
-                        created_at, updated_at
+                        created_at, updated_at, bot_id
                  FROM scheduled_tasks WHERE id = ?1",
                 params![id],
                 map_scheduled_task_row,
@@ -231,6 +231,20 @@ impl Database {
             .context("scheduled task disappeared")
     }
 
+    pub fn schedule_set_bot_id(&self, id: &str, bot_id: Option<&str>) -> Result<ScheduledTaskRow> {
+        let cleaned = bot_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToOwned::to_owned);
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE scheduled_tasks SET bot_id = ?1, updated_at = ?2 WHERE id = ?3",
+            params![cleaned, ts, id],
+        )?;
+        self.schedule_get(id)?
+            .context("scheduled task disappeared")
+    }
+
     pub fn schedule_delete(&self, id: &str) -> Result<()> {
         self.conn
             .execute("DELETE FROM scheduled_tasks WHERE id = ?1", params![id])?;
@@ -330,7 +344,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused, participant_bot_ids
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",
@@ -515,6 +529,7 @@ fn map_scheduled_task_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Scheduled
         id: row.get(0)?,
         name: row.get(1)?,
         project_id: row.get(2)?,
+        bot_id: row.get(21).unwrap_or(None),
         prompt: row.get(3)?,
         schedule_kind: row.get(4)?,
         interval_minutes: row.get(5)?,

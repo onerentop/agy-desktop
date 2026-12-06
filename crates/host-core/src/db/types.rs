@@ -166,6 +166,7 @@ pub struct SessionRow {
     pub title_source: String,
     pub custom_mode_id: Option<String>,
     pub bot_id: Option<String>,
+    pub participant_bot_ids: Vec<String>,
     pub memory_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from_session_id: Option<String>,
@@ -453,6 +454,7 @@ pub struct ScheduledTaskRow {
     pub id: String,
     pub name: String,
     pub project_id: Option<String>,
+    pub bot_id: Option<String>,
     pub prompt: String,
     pub schedule_kind: String,
     pub interval_minutes: Option<i64>,

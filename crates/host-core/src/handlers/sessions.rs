@@ -31,6 +31,15 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
             let backend_id = params.get("backendId").and_then(Value::as_str);
             let bot_id = params.get("botId").map(|v| v.as_str());
+            let participant_bot_ids: Option<Vec<String>> = params
+                .get("participantBotIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                });
             let memory_paused = params.get("memoryPaused").and_then(Value::as_bool);
             let is_scheduled = params
                 .get("isScheduled")
@@ -56,6 +65,9 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             if bot_id.is_some() || memory_paused.is_some() {
                 created = db.session_update_memory_settings(&created.id, bot_id, memory_paused)?;
             }
+            if let Some(ref participants) = participant_bot_ids {
+                created = db.session_update_participant_bots(&created.id, participants)?;
+            }
             Ok(serde_json::to_value(created)?)
         }
 
@@ -80,6 +92,15 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let custom_mode_id = params.get("customModeId").map(|v| v.as_str());
             let backend_id = params.get("backendId").map(|v| v.as_str());
             let bot_id = params.get("botId").map(|v| v.as_str());
+            let participant_bot_ids: Option<Vec<String>> = params
+                .get("participantBotIds")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(ToOwned::to_owned)
+                        .collect()
+                });
             let memory_paused = params.get("memoryPaused").and_then(Value::as_bool);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
             let mut updated = db.session_update(
@@ -99,6 +120,9 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             )?;
             if bot_id.is_some() || memory_paused.is_some() {
                 updated = db.session_update_memory_settings(id, bot_id, memory_paused)?;
+            }
+            if let Some(ref participants) = participant_bot_ids {
+                updated = db.session_update_participant_bots(id, participants)?;
             }
             Ok(serde_json::to_value(updated)?)
         }

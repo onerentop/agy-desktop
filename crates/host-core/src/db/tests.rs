@@ -1983,7 +1983,7 @@ fn migration_v15_to_v16_long_term_memory_settings_idempotent() {
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .expect("user_version");
         assert_eq!(ver, CURRENT_SCHEMA_VERSION);
-        assert_eq!(ver, 16);
+        assert!(ver >= 16);
 
         let proj = db
             .project_open_or_create("/tmp/ltm-proj", Some("LTM Proj"))
@@ -2038,7 +2038,7 @@ fn migration_v15_to_v16_long_term_memory_settings_idempotent() {
             .conn
             .query_row("PRAGMA user_version", [], |r| r.get(0))
             .expect("user_version");
-        assert_eq!(ver, 16);
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
         let projects = db.project_list(true).expect("list projects");
         assert_eq!(projects.len(), 1);
         assert!(projects[0].long_term_memory_enabled);
@@ -2047,6 +2047,87 @@ fn migration_v15_to_v16_long_term_memory_settings_idempotent() {
             Some("team-core-bank")
         );
         assert!(projects[0].share_bot_memory);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_v16_to_v17_bot_routines_and_group_chat_idempotent() {
+    let dir = std::env::temp_dir().join(format!(
+        "agy-host-core-v17-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("state.db");
+
+    {
+        let db = Database::open(&db_path).expect("open fresh db");
+        let sess = db
+            .session_create(None, Some("Bot Group"), None, None, None, None)
+            .expect("create group session");
+        assert!(sess.participant_bot_ids.is_empty());
+
+        let updated = db
+            .session_update_participant_bots(
+                &sess.id,
+                &[
+                    "tech-architect".to_string(),
+                    "review-coach".to_string(),
+                    "tech-architect".to_string(),
+                ],
+            )
+            .expect("update participants");
+        assert_eq!(
+            updated.participant_bot_ids,
+            vec!["tech-architect".to_string(), "review-coach".to_string()]
+        );
+
+        let forked = db
+            .session_fork(&sess.id, Some("Forked Group"))
+            .expect("fork group");
+        assert_eq!(forked.participant_bot_ids, updated.participant_bot_ids);
+
+        let task = db
+            .schedule_create(
+                "Morning Brief",
+                None,
+                "Summarize priorities",
+                "daily",
+                None,
+                Some("09:00"),
+                &[],
+                None,
+                "agent",
+                "auto",
+                None,
+                None,
+                "new",
+                true,
+                None,
+            )
+            .expect("create scheduled task");
+        assert_eq!(task.bot_id, None);
+        let bound = db
+            .schedule_set_bot_id(&task.id, Some("default-assistant"))
+            .expect("bind bot id");
+        assert_eq!(bound.bot_id.as_deref(), Some("default-assistant"));
+
+        db.conn
+            .execute_batch("PRAGMA user_version = 16;")
+            .expect("downgrade version to 16");
+    }
+
+    {
+        let db = Database::open(&db_path).expect("reopen v16 -> v17");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+        let tasks = db.schedule_list().expect("list tasks");
+        assert_eq!(tasks.len(), 1);
+        assert_eq!(tasks[0].bot_id.as_deref(), Some("default-assistant"));
     }
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -51,8 +51,9 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
             let next_run_at = params.get("nextRunAt").and_then(Value::as_i64);
+            let bot_id = params.get("botId").map(|v| v.as_str());
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.schedule_create(
+            let mut created = db.schedule_create(
                 name,
                 project_id,
                 prompt,
@@ -68,13 +69,18 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 session_strategy,
                 enabled,
                 next_run_at,
-            )?)?)
+            )?;
+            if let Some(bid) = bot_id {
+                created = db.schedule_set_bot_id(&created.id, bid)?;
+            }
+            Ok(serde_json::to_value(created)?)
         }
 
         "schedule.update" => {
             let id = param_str(params, "id")?;
             let name = params.get("name").and_then(Value::as_str);
             let project_id = params.get("projectId").map(|v| v.as_str());
+            let bot_id = params.get("botId").map(|v| v.as_str());
             let prompt = params.get("prompt").and_then(Value::as_str);
             let schedule_kind = params.get("scheduleKind").and_then(Value::as_str);
             let interval_minutes = params.get("intervalMinutes").map(|v| v.as_i64());
@@ -95,7 +101,7 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let last_run_at = params.get("lastRunAt").map(|v| v.as_i64());
             let last_status = params.get("lastStatus").map(|v| v.as_str());
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.schedule_update(
+            let mut updated = db.schedule_update(
                 id,
                 name,
                 project_id,
@@ -115,7 +121,11 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 next_run_at,
                 last_run_at,
                 last_status,
-            )?)?)
+            )?;
+            if let Some(bid) = bot_id {
+                updated = db.schedule_set_bot_id(id, bid)?;
+            }
+            Ok(serde_json::to_value(updated)?)
         }
 
         "schedule.delete" => {
