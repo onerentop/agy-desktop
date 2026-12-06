@@ -4,7 +4,74 @@ use anyhow::Result;
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 use std::sync::{Mutex, OnceLock};
+
+const CRITICAL_SYSTEM_PROCESSES: &[&str] = &[
+    "csrss.exe",
+    "lsass.exe",
+    "wininit.exe",
+    "services.exe",
+    "smss.exe",
+    "explorer.exe",
+    "system",
+];
+
+fn is_critical_system_process(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    let base = Path::new(&lower)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(&lower);
+    CRITICAL_SYSTEM_PROCESSES.contains(&base)
+}
+
+fn is_script_runtime_name(name: &str) -> bool {
+    let lower = name.trim().to_lowercase();
+    let base = lower.strip_suffix(".exe").unwrap_or(&lower);
+    matches!(base, "node" | "bun" | "deno" | "python" | "python3")
+}
+
+fn parse_expected_target(expected_name: &str) -> (String, Option<String>) {
+    let trimmed = expected_name.trim();
+    if let Some(idx) = trimmed.find(char::is_whitespace) {
+        let exe = trimmed[..idx].trim().to_lowercase();
+        (exe, Some(trimmed.to_string()))
+    } else {
+        (trimmed.to_lowercase(), None)
+    }
+}
+
+fn verify_cli_termination_target(
+    actual_name: &str,
+    expected_cmdline: Option<&str>,
+    actual_cmdline: Option<&str>,
+) -> bool {
+    if is_critical_system_process(actual_name) {
+        return false;
+    }
+    if classify_external_cli_kind(actual_name, "").is_some() {
+        return true;
+    }
+    if !is_script_runtime_name(actual_name) {
+        return false;
+    }
+    if let Some(cmd) = actual_cmdline.filter(|s| !s.trim().is_empty()) {
+        let Some(actual_kind) = classify_external_cli_kind(actual_name, cmd) else {
+            return false;
+        };
+        if let Some(exp_cmd) = expected_cmdline.filter(|s| !s.trim().is_empty()) {
+            if let Some(exp_kind) = classify_external_cli_kind(actual_name, exp_cmd) {
+                return actual_kind == exp_kind;
+            }
+        }
+        return true;
+    }
+    expected_cmdline
+        .filter(|s| !s.trim().is_empty())
+        .and_then(|exp_cmd| classify_external_cli_kind(actual_name, exp_cmd))
+        .is_some()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -367,25 +434,93 @@ fn get_windows_process_rss(pid: u32) -> u64 {
 }
 
 #[cfg(windows)]
-fn collect_descendant_pids(root_pid: u32) -> Result<Vec<u32>> {
+struct OwnedWinHandle(windows_sys::Win32::Foundation::HANDLE);
+
+#[cfg(windows)]
+impl Drop for OwnedWinHandle {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is a valid non-null Win32 handle exclusively owned by this guard.
+            unsafe {
+                windows_sys::Win32::Foundation::CloseHandle(self.0);
+            }
+        }
+    }
+}
+
+#[cfg(windows)]
+fn query_image_name_from_handle(handle: windows_sys::Win32::Foundation::HANDLE) -> Option<String> {
+    use windows_sys::Win32::System::Threading::QueryFullProcessImageNameW;
+
+    let mut buf = vec![0u16; 4096];
+    let mut len = buf.len() as u32;
+    // SAFETY: `handle` is an open process handle with PROCESS_QUERY_LIMITED_INFORMATION;
+    // `buf` has capacity `len` UTF-16 code units and `QueryFullProcessImageNameW` writes at most `len` units.
+    let ok = unsafe { QueryFullProcessImageNameW(handle, 0, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+    let full_path = String::from_utf16_lossy(&buf[..len as usize]);
+    Path::new(&full_path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(ToOwned::to_owned)
+}
+
+#[cfg(windows)]
+fn get_windows_process_command_line(pid: u32) -> Option<String> {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let script = format!(
+        "(Get-CimInstance Win32_Process -Filter 'ProcessId={pid}').CommandLine"
+    );
+    let output = Command::new("powershell")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args(["-NoProfile", "-NonInteractive", "-Command", &script])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let cmdline = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if cmdline.is_empty() {
+        None
+    } else {
+        Some(cmdline)
+    }
+}
+
+#[cfg(windows)]
+fn collect_descendant_pids(root_pid: u32) -> Result<std::result::Result<Vec<u32>, String>> {
     let entries = collect_windows_process_entries()?;
     let mut children_by_parent: HashMap<u32, Vec<u32>> = HashMap::new();
-    let mut exists = false;
-    for (pid, ppid, _) in entries {
-        if pid == root_pid {
-            exists = true;
-        }
+    let mut names_by_pid: HashMap<u32, String> = HashMap::new();
+    for (pid, ppid, name) in entries {
+        names_by_pid.insert(pid, name);
         children_by_parent.entry(ppid).or_default().push(pid);
     }
-    if !exists {
-        return Ok(Vec::new());
+    let Some(root_name) = names_by_pid.get(&root_pid) else {
+        return Ok(Ok(Vec::new()));
+    };
+    if is_critical_system_process(root_name) {
+        return Ok(Err(format!(
+            "Refusing to suspend or resume critical system process '{root_name}'"
+        )));
     }
+    let self_pid = std::process::id();
     let mut visited = HashSet::new();
     let mut stack = vec![root_pid];
     let mut ordered = Vec::new();
     while let Some(pid) = stack.pop() {
-        if !visited.insert(pid) {
+        if pid == 0 || pid == self_pid || !visited.insert(pid) {
             continue;
+        }
+        if let Some(name) = names_by_pid.get(&pid) {
+            if is_critical_system_process(name) {
+                continue;
+            }
         }
         ordered.push(pid);
         if let Some(children) = children_by_parent.get(&pid) {
@@ -394,6 +529,93 @@ fn collect_descendant_pids(root_pid: u32) -> Result<Vec<u32>> {
             }
         }
     }
+    Ok(Ok(ordered))
+}
+
+#[cfg(not(windows))]
+fn get_unix_process_comm(pid: u32) -> Option<String> {
+    use std::process::Command;
+
+    let pid_str = pid.to_string();
+    let output = Command::new("ps")
+        .args(["-p", &pid_str, "-o", "comm="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+#[cfg(not(windows))]
+fn get_unix_process_cmdline(pid: u32) -> Option<String> {
+    use std::process::Command;
+
+    let pid_str = pid.to_string();
+    let output = Command::new("ps")
+        .args(["-p", &pid_str, "-o", "args="])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let cmdline = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    if cmdline.is_empty() {
+        None
+    } else {
+        Some(cmdline)
+    }
+}
+
+#[cfg(not(windows))]
+fn collect_unix_descendant_pids(root_pid: u32) -> std::result::Result<Vec<u32>, String> {
+    use std::process::Command;
+
+    let Some(root_comm) = get_unix_process_comm(root_pid) else {
+        return Ok(Vec::new());
+    };
+    if is_critical_system_process(&root_comm) {
+        return Err(format!(
+            "Refusing to suspend or resume critical system process '{root_comm}'"
+        ));
+    }
+
+    let self_pid = std::process::id();
+    let mut visited = HashSet::new();
+    let mut stack = vec![root_pid];
+    let mut ordered = Vec::new();
+
+    while let Some(pid) = stack.pop() {
+        if pid == 0 || pid == 1 || pid == self_pid || !visited.insert(pid) {
+            continue;
+        }
+        if let Some(comm) = get_unix_process_comm(pid) {
+            if is_critical_system_process(&comm) {
+                continue;
+            }
+        }
+        ordered.push(pid);
+
+        let pid_str = pid.to_string();
+        if let Ok(output) = Command::new("pgrep").args(["-P", &pid_str]).output() {
+            if output.status.success() {
+                let text = String::from_utf8_lossy(&output.stdout);
+                for line in text.lines() {
+                    if let Ok(child_pid) = line.trim().parse::<u32>() {
+                        if !visited.contains(&child_pid) {
+                            stack.push(child_pid);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     Ok(ordered)
 }
 
@@ -442,7 +664,16 @@ pub fn suspend_process_tree(pid: u32) -> Result<ProcessTreeActionResult> {
 
     #[cfg(windows)]
     {
-        let pids = collect_descendant_pids(pid)?;
+        let pids = match collect_descendant_pids(pid)? {
+            Ok(list) => list,
+            Err(reason) => {
+                return Ok(ProcessTreeActionResult {
+                    ok: false,
+                    affected_pids: Vec::new(),
+                    error: Some(reason),
+                });
+            }
+        };
         if pids.is_empty() {
             return Ok(ProcessTreeActionResult {
                 ok: false,
@@ -466,18 +697,50 @@ pub fn suspend_process_tree(pid: u32) -> Result<ProcessTreeActionResult> {
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        let pid_str = pid.to_string();
-        let status = Command::new("kill")
-            .args(["-STOP", &pid_str])
-            .status()
-            .context("failed to run kill -STOP")?;
+
+        if pid == 1 {
+            return Ok(ProcessTreeActionResult {
+                ok: false,
+                affected_pids: Vec::new(),
+                error: Some("Refusing to suspend init process (PID 1)".to_string()),
+            });
+        }
+        let pids = match collect_unix_descendant_pids(pid) {
+            Ok(list) => list,
+            Err(reason) => {
+                return Ok(ProcessTreeActionResult {
+                    ok: false,
+                    affected_pids: Vec::new(),
+                    error: Some(reason),
+                });
+            }
+        };
+        if pids.is_empty() {
+            return Ok(ProcessTreeActionResult {
+                ok: false,
+                affected_pids: Vec::new(),
+                error: Some(format!("Process {pid} not found")),
+            });
+        }
+        let mut affected = Vec::new();
+        for p in pids {
+            let p_str = p.to_string();
+            let ok = Command::new("kill")
+                .args(["-STOP", &p_str])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                affected.push(p);
+            }
+        }
         Ok(ProcessTreeActionResult {
-            ok: status.success(),
-            affected_pids: if status.success() { vec![pid] } else { Vec::new() },
-            error: if status.success() {
+            ok: !affected.is_empty(),
+            affected_pids: affected.clone(),
+            error: if !affected.is_empty() {
                 None
             } else {
-                Some(format!("kill -STOP {pid} failed"))
+                Some(format!("kill -STOP failed for process tree {pid}"))
             },
         })
     }
@@ -494,7 +757,16 @@ pub fn resume_process_tree(pid: u32) -> Result<ProcessTreeActionResult> {
 
     #[cfg(windows)]
     {
-        let pids = collect_descendant_pids(pid)?;
+        let pids = match collect_descendant_pids(pid)? {
+            Ok(list) => list,
+            Err(reason) => {
+                return Ok(ProcessTreeActionResult {
+                    ok: false,
+                    affected_pids: Vec::new(),
+                    error: Some(reason),
+                });
+            }
+        };
         if pids.is_empty() {
             return Ok(ProcessTreeActionResult {
                 ok: false,
@@ -519,18 +791,51 @@ pub fn resume_process_tree(pid: u32) -> Result<ProcessTreeActionResult> {
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        let pid_str = pid.to_string();
-        let status = Command::new("kill")
-            .args(["-CONT", &pid_str])
-            .status()
-            .context("failed to run kill -CONT")?;
+
+        if pid == 1 {
+            return Ok(ProcessTreeActionResult {
+                ok: false,
+                affected_pids: Vec::new(),
+                error: Some("Refusing to resume init process (PID 1)".to_string()),
+            });
+        }
+        let pids = match collect_unix_descendant_pids(pid) {
+            Ok(list) => list,
+            Err(reason) => {
+                return Ok(ProcessTreeActionResult {
+                    ok: false,
+                    affected_pids: Vec::new(),
+                    error: Some(reason),
+                });
+            }
+        };
+        if pids.is_empty() {
+            return Ok(ProcessTreeActionResult {
+                ok: false,
+                affected_pids: Vec::new(),
+                error: Some(format!("Process {pid} not found")),
+            });
+        }
+        let mut affected = Vec::new();
+        // Resume children before or alongside parent
+        for p in pids.into_iter().rev() {
+            let p_str = p.to_string();
+            let ok = Command::new("kill")
+                .args(["-CONT", &p_str])
+                .status()
+                .map(|s| s.success())
+                .unwrap_or(false);
+            if ok {
+                affected.push(p);
+            }
+        }
         Ok(ProcessTreeActionResult {
-            ok: status.success(),
-            affected_pids: if status.success() { vec![pid] } else { Vec::new() },
-            error: if status.success() {
+            ok: !affected.is_empty(),
+            affected_pids: affected.clone(),
+            error: if !affected.is_empty() {
                 None
             } else {
-                Some(format!("kill -CONT {pid} failed"))
+                Some(format!("kill -CONT failed for process tree {pid}"))
             },
         })
     }
@@ -640,8 +945,8 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
             error: Some("Refusing to terminate invalid or host-core PID".to_string()),
         });
     }
-    let expected_norm = expected_name.trim().to_lowercase();
-    if expected_norm.is_empty() {
+    let (expected_exe, expected_cmdline) = parse_expected_target(expected_name);
+    if expected_exe.is_empty() {
         return Ok(TerminateProcessResult {
             ok: false,
             error: Some("expectedName is required for safe PID verification".to_string()),
@@ -650,19 +955,41 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
 
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Foundation::CloseHandle;
-        use windows_sys::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+        use windows_sys::Win32::System::Threading::{
+            OpenProcess, TerminateProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
+        };
 
-        // Guard against PID reuse: verify the process name matches expected_name before killing
-        let entries = collect_windows_process_entries()?;
-        let matched = entries.into_iter().find(|(p, _, _)| *p == pid);
-        let Some((_, _, actual_name)) = matched else {
+        // Open a single handle with both query and terminate rights to eliminate
+        // the TOCTOU PID-reuse window between process lookup and TerminateProcess.
+        // SAFETY: `OpenProcess` is a standard Win32 FFI call; the returned handle is
+        // checked for null before use and wrapped in `OwnedWinHandle` for deterministic closing.
+        let raw_handle = unsafe {
+            OpenProcess(
+                PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE,
+                0,
+                pid,
+            )
+        };
+        if raw_handle.is_null() {
             return Ok(TerminateProcessResult {
                 ok: false,
-                error: Some(format!("Process {pid} already exited")),
+                error: Some(format!(
+                    "Failed to open process {pid} (already exited or access denied)"
+                )),
+            });
+        }
+        let handle = OwnedWinHandle(raw_handle);
+
+        let Some(actual_name) = query_image_name_from_handle(handle.0) else {
+            return Ok(TerminateProcessResult {
+                ok: false,
+                error: Some(format!(
+                    "Failed to query image name for process {pid} from open handle"
+                )),
             });
         };
-        if actual_name.trim().to_lowercase() != expected_norm {
+
+        if actual_name.trim().to_lowercase() != expected_exe {
             return Ok(TerminateProcessResult {
                 ok: false,
                 error: Some(format!(
@@ -670,7 +997,20 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
                 )),
             });
         }
-        if classify_external_cli_kind(&actual_name, "").is_none() {
+
+        let actual_cmdline = if classify_external_cli_kind(&actual_name, "").is_none()
+            && is_script_runtime_name(&actual_name)
+        {
+            get_windows_process_command_line(pid)
+        } else {
+            None
+        };
+
+        if !verify_cli_termination_target(
+            &actual_name,
+            expected_cmdline.as_deref(),
+            actual_cmdline.as_deref(),
+        ) {
             return Ok(TerminateProcessResult {
                 ok: false,
                 error: Some(format!(
@@ -679,17 +1019,8 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
             });
         }
 
-        let handle = unsafe { OpenProcess(PROCESS_TERMINATE, 0, pid) };
-        if handle.is_null() {
-            return Ok(TerminateProcessResult {
-                ok: false,
-                error: Some(format!("Access denied opening process {pid}")),
-            });
-        }
-        let ok = unsafe { TerminateProcess(handle, 1) } != 0;
-        unsafe {
-            CloseHandle(handle);
-        }
+        // SAFETY: `handle.0` is the exact verified process handle opened with PROCESS_TERMINATE.
+        let ok = unsafe { TerminateProcess(handle.0, 1) } != 0;
         Ok(TerminateProcessResult {
             ok,
             error: if ok {
@@ -703,19 +1034,21 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
     #[cfg(not(windows))]
     {
         use std::process::Command;
-        let pid_str = pid.to_string();
-        let probe = Command::new("ps")
-            .args(["-p", &pid_str, "-o", "comm="])
-            .output()
-            .context("failed to verify process before kill")?;
-        let actual = String::from_utf8_lossy(&probe.stdout).trim().to_lowercase();
-        if actual.is_empty() {
+
+        if pid == 1 {
+            return Ok(TerminateProcessResult {
+                ok: false,
+                error: Some("Refusing to terminate init process (PID 1)".to_string()),
+            });
+        }
+        let Some(actual_raw) = get_unix_process_comm(pid) else {
             return Ok(TerminateProcessResult {
                 ok: false,
                 error: Some(format!("Process {pid} already exited")),
             });
-        }
-        if actual != expected_norm {
+        };
+        let actual = actual_raw.trim().to_lowercase();
+        if actual != expected_exe {
             return Ok(TerminateProcessResult {
                 ok: false,
                 error: Some(format!(
@@ -723,12 +1056,24 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
                 )),
             });
         }
-        if classify_external_cli_kind(&actual, "").is_none() {
+        let actual_cmdline = if classify_external_cli_kind(&actual, "").is_none()
+            && is_script_runtime_name(&actual)
+        {
+            get_unix_process_cmdline(pid)
+        } else {
+            None
+        };
+        if !verify_cli_termination_target(
+            &actual,
+            expected_cmdline.as_deref(),
+            actual_cmdline.as_deref(),
+        ) {
             return Ok(TerminateProcessResult {
                 ok: false,
                 error: Some(format!("Refusing to terminate non-CLI process '{actual}'")),
             });
         }
+        let pid_str = pid.to_string();
         let status = Command::new("kill")
             .args(["-TERM", &pid_str])
             .status()
@@ -745,45 +1090,5 @@ pub fn terminate_external_process(pid: u32, expected_name: &str) -> Result<Termi
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn sample_system_resources_returns_valid_memory_and_pressure() {
-        let snap = sample_system_resources(Some(15.0), Some(7.0)).expect("sample resources");
-        assert!(snap.total_memory_bytes > 0);
-        assert!(snap.available_memory_bytes <= snap.total_memory_bytes);
-        assert!((0.0..=100.0).contains(&snap.memory_free_percent));
-        assert!((0.0..=100.0).contains(&snap.memory_used_percent));
-        assert!((0.0..=100.0).contains(&snap.cpu_usage_percent));
-        assert!(matches!(
-            snap.pressure.as_str(),
-            "normal" | "warning" | "critical"
-        ));
-    }
-
-    #[test]
-    fn classify_external_cli_kind_recognizes_known_agents_and_excludes_self() {
-        assert_eq!(classify_external_cli_kind("claude.exe", ""), Some("claude"));
-        assert_eq!(classify_external_cli_kind("codex", ""), Some("codex"));
-        assert_eq!(
-            classify_external_cli_kind("node.exe", "node C:\\npm\\@anthropic-ai/claude-code\\cli.js"),
-            Some("claude")
-        );
-        assert_eq!(
-            classify_external_cli_kind("agy-desktop-host-core.exe", ""),
-            None
-        );
-        assert_eq!(classify_external_cli_kind("explorer.exe", ""), None);
-    }
-
-    #[test]
-    fn refuse_to_suspend_or_terminate_host_core_pid() {
-        let self_pid = std::process::id();
-        let susp = suspend_process_tree(self_pid).expect("suspend self");
-        assert!(!susp.ok);
-        let term = terminate_external_process(self_pid, "agy-desktop-host-core.exe")
-            .expect("terminate self");
-        assert!(!term.ok);
-    }
-}
+#[path = "fleet_os_tests.rs"]
+mod tests;

@@ -96,16 +96,54 @@ pub fn list_tree(
     build_dir_nodes(&root, &target_dir, max_depth.clamp(1, 6))
 }
 
+fn is_symlink_or_reparse_entry(entry: &fs::DirEntry, path: &Path) -> bool {
+    if entry.file_type().map(|ft| ft.is_symlink()).unwrap_or(false) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        if let Ok(sym_meta) = fs::symlink_metadata(path) {
+            if sym_meta.file_type().is_symlink()
+                || (sym_meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+            {
+                return true;
+            }
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = path;
+    }
+    false
+}
+
 fn build_dir_nodes(root: &Path, dir: &Path, depth_left: usize) -> Result<Vec<FileTreeNode>> {
     let mut nodes = Vec::new();
     let entries = fs::read_dir(dir)?;
     for entry in entries.flatten() {
         let path = entry.path();
         let name = entry.file_name().to_string_lossy().to_string();
-        let meta = match entry.metadata() {
-            Ok(m) => m,
-            Err(_) => continue,
+
+        let meta = if is_symlink_or_reparse_entry(&entry, &path) {
+            let Ok(canon) = fs::canonicalize(&path).map(strip_win_verbatim) else {
+                continue;
+            };
+            if !canon.starts_with(root) {
+                continue;
+            }
+            match fs::metadata(&canon) {
+                Ok(m) => m,
+                Err(_) => continue,
+            }
+        } else {
+            match entry.metadata() {
+                Ok(m) => m,
+                Err(_) => continue,
+            }
         };
+
         let is_dir = meta.is_dir();
         if is_dir && SKIP_DIRS.contains(&name.as_str()) {
             continue;
@@ -323,5 +361,58 @@ mod tests {
         assert!(res.truncated);
         assert_eq!(res.content.len(), 2048);
         assert_eq!(res.byte_length, 4096);
+    }
+
+    #[test]
+    fn list_tree_skips_symlinks_escaping_workspace_root() {
+        let outer = TempDir::new().expect("outer tempdir");
+        let workspace_dir = outer.path().join("workspace");
+        let outside_dir = outer.path().join("outside-secret");
+        fs::create_dir_all(&workspace_dir).expect("mkdir workspace");
+        fs::create_dir_all(&outside_dir).expect("mkdir outside");
+        fs::write(workspace_dir.join("safe.txt"), "safe content\n").expect("write safe");
+        fs::write(outside_dir.join("secret.txt"), "top secret\n").expect("write secret");
+
+        let link_path = workspace_dir.join("escape_link");
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&outside_dir, &link_path).expect("create unix symlink");
+        }
+        #[cfg(windows)]
+        {
+            if std::os::windows::fs::symlink_dir(&outside_dir, &link_path).is_err() {
+                let status = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link_path)
+                    .arg(&outside_dir)
+                    .status()
+                    .expect("spawn mklink");
+                assert!(status.success(), "mklink /J failed");
+            }
+        }
+
+        let root = workspace_dir.to_string_lossy().to_string();
+        let tree = list_tree(&root, None, 4).expect("list_tree");
+
+        fn collect_names(nodes: &[FileTreeNode], out: &mut Vec<String>) {
+            for n in nodes {
+                out.push(n.name.clone());
+                if let Some(children) = &n.children {
+                    collect_names(children, out);
+                }
+            }
+        }
+
+        let mut all_names = Vec::new();
+        collect_names(&tree, &mut all_names);
+        assert!(all_names.contains(&"safe.txt".to_string()));
+        assert!(
+            !all_names.contains(&"escape_link".to_string()),
+            "escaping symlink directory must not be returned"
+        );
+        assert!(
+            !all_names.contains(&"secret.txt".to_string()),
+            "files inside escaping symlink directory must not be traversed or leaked"
+        );
     }
 }
