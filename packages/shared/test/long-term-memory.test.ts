@@ -4,11 +4,13 @@ import {
   DEFAULT_MEMORY_BOT_ID,
   evaluateRemoteRpcAccess,
   extractMemoryAttributionFromPayload,
+  getBotStarterPrompts,
   LongTermMemoryConfigSchema,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
   MemoryBotDispositionSchema,
   ProjectSchema,
+  parseStarterPromptsDraft,
   resolveBotBankId,
   resolveProjectBankId,
   SessionSchema,
@@ -142,5 +144,49 @@ describe("longTermMemory shared contract", () => {
     expect(parsed?.recalledCount).toBe(2);
     expect(parsed?.mentalModelNames).toEqual(["User Profile"]);
     expect(parsed?.items[0]?.text).toBe("Prefers pnpm");
+  });
+
+  it("generates role-tailored bilingual starter prompts for bots", () => {
+    const zhArch = getBotStarterPrompts(
+      {
+        id: "architect-1",
+        name: "技术架构师",
+        description: "系统架构评审",
+        mission: "工程规范",
+        disposition: { skepticism: 5, literalism: 5, empathy: 1 },
+      },
+      "zh-CN",
+    );
+    expect(zhArch).toHaveLength(3);
+    expect(zhArch[0]).toContain("架构");
+
+    const enCoach = getBotStarterPrompts(
+      {
+        id: "review-coach",
+        name: "Review Coach",
+        description: "Retrospectives",
+        mission: "Challenge plans",
+        disposition: { skepticism: 5, literalism: 3, empathy: 2 },
+      },
+      "en-US",
+    );
+    expect(enCoach).toHaveLength(3);
+    expect(enCoach[0]?.toLowerCase()).toContain("stress-test");
+
+    // Custom starterPrompts override role fallback and parseStarterPromptsDraft dedupes & caps at 6
+    const parsedDraft = parseStarterPromptsDraft(
+      "  第一条\n\n第一条\n第二条\n第三条\n第四条\n第五条\n第六条\n第七条会被截断",
+    );
+    expect(parsedDraft).toEqual(["第一条", "第二条", "第三条", "第四条", "第五条", "第六条"]);
+    expect(
+      getBotStarterPrompts({
+        id: "custom-1",
+        name: "技术架构师",
+        description: "",
+        mission: "",
+        disposition: { skepticism: 5, literalism: 5, empathy: 1 },
+        starterPrompts: ["自定义开场白 A", "自定义开场白 B"],
+      }),
+    ).toEqual(["自定义开场白 A", "自定义开场白 B"]);
   });
 });

@@ -225,6 +225,7 @@ export const MemoryBotProfileSchema = z.object({
   avatar: z.string().max(32).default("bot"),
   systemPrompt: z.string().max(12000).default(""),
   mission: z.string().max(2000).default(""),
+  starterPrompts: z.array(z.string().trim().min(1).max(240)).max(6).default([]),
   disposition: MemoryBotDispositionSchema.default(DEFAULT_MEMORY_BOT_DISPOSITION),
   memoryEnabled: z.boolean().default(true),
   bankId: z.string().max(128).default(""),
@@ -247,6 +248,7 @@ export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
   systemPrompt:
     "你是用户的长期个人 AI 助理。保持自然、坦诚、高效，善用长期记忆上下文提供连贯建议，并在关键偏好或决策变化时主动记住。",
   mission: "记住用户的长期偏好、工作与生活目标、重要决策及待跟进事项，提供连贯可靠的个人协助。",
+  starterPrompts: [],
   disposition: { ...DEFAULT_MEMORY_BOT_DISPOSITION },
   memoryEnabled: true,
   bankId: "",
@@ -441,4 +443,113 @@ export function extractMemoryAttributionFromPayload(
     return null;
   }
   return attr;
+}
+
+/**
+ * Parse a multiline textarea draft into up to 6 clean, deduplicated starter prompts.
+ */
+export function parseStarterPromptsDraft(raw: string): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const line of raw.replace(/\r\n/g, "\n").split("\n")) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    const bounded = trimmed.length > 240 ? trimmed.slice(0, 240).trimEnd() : trimmed;
+    const key = bounded.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(bounded);
+    if (out.length >= 6) break;
+  }
+  return out;
+}
+
+/**
+ * Derive starter prompts for a Bot's empty chat state:
+ * - Uses user-configured `starterPrompts` when non-empty (up to 6).
+ * - Otherwise falls back to 3 role-tailored suggestions so users never stare at a blank slate.
+ */
+export function getBotStarterPrompts(
+  bot: Pick<MemoryBotProfile, "id" | "name" | "description" | "mission" | "disposition"> & {
+    starterPrompts?: readonly string[];
+  },
+  locale?: string | null,
+): string[] {
+  const custom = (bot.starterPrompts ?? [])
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+    .slice(0, 6);
+  if (custom.length > 0) {
+    return custom;
+  }
+  const isZh = (locale ?? "zh-CN").toLowerCase().startsWith("zh");
+  const hay = `${bot.id} ${bot.name} ${bot.description} ${bot.mission}`.toLowerCase();
+
+  if (/(coach|复盘|挑刺|反思|retro|challenge)/.test(hay)) {
+    return isZh
+      ? [
+          "对我的这个计划做一次反面压力测试，找出最脆弱的假设",
+          "带我做一次本周复盘：哪些动作有效、哪里偏离了核心目标",
+          "对照我之前定下的承诺，帮我检查有没有被忽略的执行盲点",
+        ]
+      : [
+          "Stress-test my current plan and challenge its weakest assumptions",
+          "Run a structured weekly retrospective to isolate my biggest bottleneck",
+          "Audit my recent progress against the commitments I made earlier",
+        ];
+  }
+
+  if (/(architect|架构|技术|工程|code\s*review|coding|审校)/.test(hay)) {
+    return isZh
+      ? [
+          "帮我评审一个新架构方案的扩展性、复杂度与单点风险",
+          "结合我之前的技术偏好，对比这两个方案并给出推荐结论",
+          "总结你目前记住的我的工程规范、常用技术栈和踩坑清单",
+        ]
+      : [
+          "Review this architecture proposal for scalability bottlenecks and failure modes",
+          "Compare two technical options against my past stack preferences",
+          "Summarize my engineering conventions and lessons learned you remember",
+        ];
+  }
+
+  if (/(companion|成长|温暖|陪伴|情绪|生活|habit)/.test(hay)) {
+    return isZh
+      ? [
+          "聊聊我最近的状态，帮我理顺思绪并定一个温和的小步",
+          "回顾一下你记住的我的长期目标，看看最近推进得怎么样",
+          "帮我设计一个低阻力、容易坚持的每日小习惯",
+        ]
+      : [
+          "Help me unpack how I'm feeling today and pick one gentle next step",
+          "Check in on the personal goals and habits you remember for me",
+          "Design a low-friction daily routine I can actually stick to",
+        ];
+  }
+
+  if (/(creative|创意|产品|文案|命名|灵感|brainstorm)/.test(hay)) {
+    return isZh
+      ? [
+          "围绕这个想法给我 3 个差异化、反常识的产品或交互方向",
+          "帮我构思几组有辨识度的命名、定位语和核心卖点",
+          "结合我偏好的表达风格，帮我把这段文案改得更有感染力",
+        ]
+      : [
+          "Brainstorm 3 distinct, non-obvious product angles for this idea",
+          "Generate sharp naming options and positioning taglines",
+          "Rewrite this copy to match my preferred voice and taste",
+        ];
+  }
+
+  return isZh
+    ? [
+        "总结一下你目前记住的关于我的偏好、习惯和关注重点",
+        "帮我梳理今天最重要的三件事，并排出执行优先级",
+        "我有一个纠结中的决定，结合我以往的风格帮我分析利弊",
+      ]
+    : [
+        "Summarize the key preferences, habits, and priorities you remember about me",
+        "Help me prioritize my top three tasks for today",
+        "Walk me through a trade-off decision based on how I usually work",
+      ];
 }
