@@ -678,6 +678,11 @@ export const createEventSlice: AppSliceCreator<EventSlice> = (set, get) => ({
         void get().jumpToSessionBlock(event.sessionId, event.blockId);
         break;
       case "open_work_panel":
+        // Never force-open the right work panel when a delegated worker starts;
+        // chat already renders live worker cards and the titlebar shows the Fleet load pill.
+        if (event.tab === "workers" && !get().workPanelOpen) {
+          break;
+        }
         set({ mainView: "chat" });
         get().setWorkPanelOpen(true, event.tab);
         break;
