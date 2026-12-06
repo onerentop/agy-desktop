@@ -3,6 +3,7 @@ import {
   DEFAULT_MEMORY_BOT_DISPOSITION,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  generateMemoryBotId,
   type LongTermMemoryBudget,
   type LongTermMemoryConfig,
   type LongTermMemoryTestResult,
@@ -31,17 +32,6 @@ import {
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-
-function makeBotId(name: string): string {
-  const base = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  const suffix = Math.random().toString(36).slice(2, 6);
-  return `${base || "bot"}-${suffix}`;
-}
 
 export function LongTermMemorySection() {
   const { t, i18n } = useTranslation();
@@ -257,7 +247,7 @@ export function LongTermMemorySection() {
 
     if (editingBot === "new") {
       const nextBot: MemoryBotProfile = {
-        id: makeBotId(trimmedName),
+        id: generateMemoryBotId(trimmedName),
         name: trimmedName,
         description: botDesc.trim(),
         avatar: "bot",

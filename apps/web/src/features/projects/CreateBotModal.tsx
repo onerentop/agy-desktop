@@ -2,30 +2,20 @@ import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_DISPOSITION,
   DEFAULT_MEMORY_BOT_PROFILE,
+  generateMemoryBotId,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
   type MemoryBotDisposition,
   type MemoryBotPersonaTemplate,
   type MemoryBotProfile,
   parseStarterPromptsDraft,
-  resolveBotBankId,
+  previewBotBankId,
 } from "@agy-desktop/shared";
 import { Bot, Check, Sparkles, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { useAppStore } from "../../stores/appStore.ts";
-
-function makeBotId(name: string): string {
-  const base = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  const suffix = Math.random().toString(36).slice(2, 6);
-  return `${base || "bot"}-${suffix}`;
-}
 
 export function CreateBotModal() {
   const { t, i18n } = useTranslation();
@@ -76,16 +66,7 @@ export function CreateBotModal() {
 
   const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
   const prefix = cfg.bankPrefix || "agy";
-  const slugBase =
-    name
-      .trim()
-      .toLowerCase()
-      .replace(/[^a-z0-9_-]+/g, "-")
-      .replace(/^-+|-+$/g, "")
-      .slice(0, 32) || "bot";
-  const previewBank = bankId.trim()
-    ? resolveBotBankId({ id: slugBase, bankId: bankId.trim() }, prefix)
-    : `${resolveBotBankId({ id: slugBase, bankId: "" }, prefix)}-xxxx`;
+  const previewBank = previewBotBankId(name, bankId, prefix);
 
   const handleApplyTemplate = (tpl: MemoryBotPersonaTemplate) => {
     const copy = isZh ? tpl.zh : tpl.en;
@@ -108,7 +89,7 @@ export function CreateBotModal() {
         useAppStore.getState().config.longTermMemory ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
       const existing = latestCfg.bots.length > 0 ? latestCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
       const nextBot: MemoryBotProfile = {
-        id: makeBotId(trimmedName),
+        id: generateMemoryBotId(trimmedName),
         name: trimmedName,
         description: description.trim(),
         avatar: "bot",
