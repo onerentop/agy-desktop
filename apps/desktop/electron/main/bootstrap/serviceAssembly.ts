@@ -7,6 +7,11 @@ import { ExtensionsService } from "@agy-desktop/server/extensionsService";
 import { RustHostClient } from "@agy-desktop/server/hostClient";
 import type { LanWebUiServer } from "@agy-desktop/server/lanWebUiServer";
 import { LongTermMemoryService } from "@agy-desktop/server/longTermMemoryService";
+import { BotDelegationService } from "@agy-desktop/server/memory/botDelegationService";
+import {
+  createSessionBotKnowledgeHandler,
+  resolveSessionKnowledgePaths,
+} from "@agy-desktop/server/memory/botKnowledgeService";
 import { OrchestratorService } from "@agy-desktop/server/orchestratorService";
 import { RemoteSshService } from "@agy-desktop/server/remoteSshService";
 import { SchedulerService } from "@agy-desktop/server/schedulerService";
@@ -363,6 +368,15 @@ export async function assembleCoreServices(params: {
   builtInBrowserMcp.setComputerUse(computerUse);
   builtInBrowserMcp.setRemoteSsh(remoteSsh);
   builtInBrowserMcp.setLongTermMemoryService(longTermMemory);
+  builtInBrowserMcp.setBotDelegationService(
+    new BotDelegationService({ host: hostClient, agent: agentBridge }),
+  );
+  builtInBrowserMcp.setBotKnowledgeHandler(
+    createSessionBotKnowledgeHandler({
+      host: hostClient,
+      getConfig: () => agentBridge.getConfig(),
+    }),
+  );
   builtInBrowserMcp.setOnVisualRendered(({ sessionId, visualRender }) => {
     state.agentBridge?.recordRenderedVisual(sessionId, visualRender);
   });
@@ -424,6 +438,8 @@ export async function assembleCoreServices(params: {
     const effectiveModelId = sess?.modelId ?? cfg?.defaultModelId ?? null;
     const orchestratorHandoffEnabled =
       !isWorker && sess?.mode !== "plan" && isCustomOrchestratorModel(effectiveModelId);
+    const { knowledgePaths } = resolveSessionKnowledgePaths(cfg, sess?.botId);
+    const botCount = cfg?.longTermMemory?.bots?.length ?? 0;
     return {
       isWorker,
       allowedSubagentTools,
@@ -431,6 +447,8 @@ export async function assembleCoreServices(params: {
       hasSshHosts: sshHosts.length > 0,
       orchestratorHandoffEnabled,
       longTermMemoryEnabled,
+      botKnowledgeEnabled: knowledgePaths.length > 0,
+      botDelegationEnabled: botCount > 1,
     };
   });
   builtInBrowserMcp.setAuditRecorder((input) => {
