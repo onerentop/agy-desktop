@@ -23,7 +23,7 @@
 - **远程 Hindsight 长期记忆与多 Bot 常驻助理空间**：
   - **四级精细记忆开关**：L0 全局自建 Hindsight 服务配置（`SecretStore` 加密存储 Bearer Token）、L1 多 Bot 独立记忆库、L2 项目级独立开关（支持只读共享默认 Bot 偏好）以及 L3 单会话临时暂停/无痕模式。
   - **Prompt Cache 友好双层注入与动态 MCP 工具**：首轮按 `baseUrl::bankId` 缓存注入静态心智模型（Mental Models），每轮按相关度融合多 Bank 召回片段至用户输入前缀，并在桌面端与无头独立服务端（`agy-server`）双模式下按需暴露 `memory_recall`、`memory_retain` 与 `memory_reflect` 工具。
-  - **双端一致的多 Bot 体验与 Glass-Box 透明溯源**：内置 5 套中英双语人设模板与 Hindsight Disposition 性格权重预设，提供 Bot 专属名片空态、自定义开场白（留空自动按角色推荐）、精简纯 Bot 输入底栏、保留远端记忆的 3 级对话重置、完整 Bank 检索/反思/心智模型工作台，以及聊天气泡「命中记忆溯源徽章」与原地一键作废。
+  - **双端一致的多 Bot 体验与 Glass-Box 透明溯源**：内置 5 套结构化中英双语人设模板（套用自动带出开场白）与 Hindsight Disposition 性格权重预设；新建自定义 Bot 时支持本地零延迟自动填充提示词与「AI 一键生成」（带手改防覆盖保护）；提供 Bot 专属名片空态、自定义开场白、精简纯 Bot 输入底栏、保留远端记忆的 3 级对话重置、完整 Bank 检索/反思/心智模型工作台，以及聊天气泡「命中记忆溯源徽章」与原地一键作废。
 - **多智能体并行编排**：内置专家子智能体（`explorer`、`fixer`、`debugger`、`code-reviewer`、`ui-designer`、`test-runner`），提供实时拓扑图与真并发任务委派。
 - **原生 Rust Host Core（`crates/host-core`）**：本地 SQLite 持久化、高速工作区检索、全链路审计日志及系统级原生控制能力。
 - **受控电脑操控引擎（Computer Use）与外部浏览器 CDP 直连**：
