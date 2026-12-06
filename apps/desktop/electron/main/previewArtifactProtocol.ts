@@ -81,7 +81,15 @@ export class PreviewArtifactRegistry {
       this.artifacts.delete(oldestKey);
       if (oldest?.managedTempFile) {
         try {
-          fs.unlinkSync(oldest.filePath);
+          const artifactDir = path.dirname(oldest.filePath);
+          if (
+            isPathWithinAllowedRoot(this.artifactsDir, artifactDir) &&
+            path.resolve(artifactDir) !== this.artifactsDir
+          ) {
+            fs.rmSync(artifactDir, { recursive: true, force: true });
+          } else {
+            fs.unlinkSync(oldest.filePath);
+          }
         } catch {
           // ignore cleanup failure
         }
@@ -95,7 +103,9 @@ export class PreviewArtifactRegistry {
   ): { id: string; url: string; filePath: string; title: string } {
     this.ensureDir();
     const id = crypto.randomBytes(8).toString("hex");
-    const filePath = path.join(this.artifactsDir, `${id}.html`);
+    const artifactDir = path.join(this.artifactsDir, id);
+    fs.mkdirSync(artifactDir, { recursive: true });
+    const filePath = path.join(artifactDir, "index.html");
     fs.writeFileSync(filePath, html, "utf8");
     const resolvedTitle = title?.trim() || "Interactive Preview";
     const entry: RegisteredPreviewArtifact = {
@@ -272,8 +282,8 @@ export class PreviewArtifactRegistry {
       };
     }
 
-    // PDF entries never expose sibling files
-    if (entry.contentType === "application/pdf") return null;
+    // PDF entries and managed inline HTML artifacts never expose sibling files
+    if (entry.contentType === "application/pdf" || entry.managedTempFile) return null;
 
     // Subresource requests are strictly confined to the artifact's containing directory
     const baseDir = path.dirname(entry.filePath);

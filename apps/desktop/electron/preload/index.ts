@@ -6,6 +6,20 @@ import { contextBridge, ipcRenderer, webUtils } from "electron";
 // in `packages/shared/src/controlPlane.ts`.
 const AGY_RPC_IPC_CHANNEL = "agy:rpc" as const;
 
+const ALLOWED_SUBSCRIBE_CHANNELS: ReadonlySet<string> = new Set([
+  "agent:event",
+  "preview:state",
+  "preview:elementPicked",
+  "preview:choiceSelected",
+  "preview:consoleEntry",
+  "voice:modelProgress",
+  "computer:policyChanged",
+  "computer:grantNeeded",
+  "terminal:data",
+  "terminal:exit",
+  "terminal:portDetected",
+]);
+
 export interface ElectronRemoteTargetSummary {
   mode: "local" | "remote";
   baseUrl?: string;
@@ -44,6 +58,9 @@ const bridge: AgyElectronBridge = {
       args: args ?? [],
     }),
   subscribe: (channel, listener) => {
+    if (typeof channel !== "string" || !ALLOWED_SUBSCRIBE_CHANNELS.has(channel)) {
+      throw new Error(`Unauthorized IPC subscribe channel: ${String(channel)}`);
+    }
     const handler = (_ev: Electron.IpcRendererEvent, ...args: unknown[]) => {
       listener(args.length <= 1 ? args[0] : args);
     };

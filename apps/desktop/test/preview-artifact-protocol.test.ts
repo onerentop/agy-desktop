@@ -70,6 +70,50 @@ describe("Built-in agy-preview:// artifact protocol & interactive choice bridge"
     expect(() => registry.registerLocalFile(nonHtml)).toThrow(/Only \.html and \.htm/i);
   });
 
+  it("isolates managed registerHtml artifacts in per-id subdirectories and blocks sibling HTML reads", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "agy-preview-managed-iso-"));
+    tempDirs.push(root);
+    const artifactsDir = path.join(root, "preview-artifacts");
+    const registry = new PreviewArtifactRegistry(artifactsDir);
+
+    const cardA = registry.registerHtml("<!doctype html><h1>Card A</h1>", "Card A");
+    const cardB = registry.registerHtml("<!doctype html><h1>Card B Secret</h1>", "Card B");
+
+    // Each managed HTML artifact is stored in its own <artifactsDir>/<id>/index.html directory
+    expect(path.resolve(cardA.filePath)).toBe(path.resolve(artifactsDir, cardA.id, "index.html"));
+    expect(path.resolve(cardB.filePath)).toBe(path.resolve(artifactsDir, cardB.id, "index.html"));
+    expect(path.dirname(cardA.filePath)).not.toBe(path.dirname(cardB.filePath));
+
+    // Both cards can resolve their own entry document
+    expect(registry.resolveRequest(cardA.url)?.filePath).toBe(cardA.filePath);
+    expect(registry.resolveRequest(cardB.url)?.filePath).toBe(cardB.filePath);
+
+    // Card A cannot read Card B via same-directory relative filename or encoded traversal
+    const flatSiblingAttempt = cardA.url.replace(/index\.html$/, `${cardB.id}.html`);
+    const doubleEncodedTraversalAttempt = cardA.url.replace(
+      /index\.html$/,
+      `%252e%252e/${cardB.id}/index.html`,
+    );
+    expect(registry.resolveRequest(flatSiblingAttempt)).toBeNull();
+    expect(registry.resolveRequest(doubleEncodedTraversalAttempt)).toBeNull();
+
+    // Even if another HTML/HTM file is placed inside Card A's directory, managedTempFile blocks sibling reads
+    const injectedSiblingHtml = path.join(path.dirname(cardA.filePath), "other.html");
+    const injectedSiblingHtm = path.join(path.dirname(cardA.filePath), "other.htm");
+    fs.writeFileSync(injectedSiblingHtml, "<h1>Injected</h1>", "utf8");
+    fs.writeFileSync(injectedSiblingHtm, "<h1>Injected HTM</h1>", "utf8");
+    expect(registry.resolveRequest(cardA.url.replace(/index\.html$/, "other.html"))).toBeNull();
+    expect(registry.resolveRequest(cardA.url.replace(/index\.html$/, "other.htm"))).toBeNull();
+
+    // Eviction removes the oldest managed artifact's per-id subdirectory without deleting artifactsDir
+    for (let i = 0; i < 64; i++) {
+      registry.registerHtml(`<!doctype html><h1>Card ${i}</h1>`, `Card ${i}`);
+    }
+    expect(fs.existsSync(path.dirname(cardA.filePath))).toBe(false);
+    expect(fs.existsSync(artifactsDir)).toBe(true);
+    expect(registry.resolveRequest(cardA.url)).toBeNull();
+  });
+
   it("authenticates preview choice console messages by per-tab nonce and rejects forged payloads", () => {
     const nonce = "abc123def456";
     const script = buildPreviewChoiceBridgeScript(nonce);

@@ -4,7 +4,6 @@ import {
   BuiltInBrowserMcpServer,
   selectMcpToolsForSession,
 } from "../../server/src/builtInBrowserMcp.ts";
-import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   assertTargetWithinCallerLimits,
   McpSessionTokenRegistry,
@@ -12,6 +11,7 @@ import {
   SessionOrchestrationMcpService,
 } from "../../server/src/sessionOrchestrationMcp.ts";
 import { formatWorkerDisplayName } from "../../web/src/features/work-panel/workerInspectorUtils.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
   const now = Date.now();
@@ -224,7 +224,8 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(tools.map((t) => t.name)).toContain("session_wait");
     expect(tools.map((t) => t.name)).toContain("team_task_create");
     expect(tools.map((t) => t.name)).toContain("team_claim_files");
-    expect(tools).toHaveLength(27);
+    expect(tools.map((t) => t.name)).toContain("fleet_status");
+    expect(tools).toHaveLength(30);
 
     // Delegate two parallel async workers (explicit mode: "async")
     const d1 = await callRpc(2, "tools/call", {
@@ -702,7 +703,7 @@ describe("Cross-session orchestration MCP (T3-Code-inspired)", () => {
     expect(normalParent.includeOrchestration).toBe(true);
     expect(normalParent.includeComputerUse).toBe(false);
     expect(normalParent.includeRemoteSsh).toBe(false);
-    expect(normalParent.tools).toHaveLength(27);
+    expect(normalParent.tools).toHaveLength(30);
   });
 
   it("marks delegated tasks delivered during session_wait so settled children do not trigger duplicate parent wakeups", async () => {
