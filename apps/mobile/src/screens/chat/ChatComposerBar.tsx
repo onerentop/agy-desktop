@@ -1,5 +1,7 @@
 import {
   buildSelectableModelCatalog,
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_PROFILE,
   type PermissionMode,
   type PlanApproval,
   type Session,
@@ -8,8 +10,11 @@ import {
 import {
   ArrowUp,
   AtSign,
+  Bot,
+  Brain,
   ChevronDown,
   Cpu,
+  EyeOff,
   FileText,
   Loader2,
   Paperclip,
@@ -88,6 +93,8 @@ export function ChatComposerBar({
     Boolean(s.capabilities.orchestratorSettings || s.orchestratorSettings !== null),
   );
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const projects = useMobileStore((s) => s.projects);
   const canUploadAttachments = useMobileStore((s) => Boolean(s.capabilities.attachments));
   const canPromptQueue = useMobileStore((s) => Boolean(s.capabilities.promptQueue));
   const draftsBySession = useMobileStore((s) => s.draftsBySession);
@@ -106,6 +113,36 @@ export function ChatComposerBar({
   const clearSessionComposer = useMobileStore((s) => s.clearSessionComposer);
 
   const enabledBackends = useMemo(() => backends.filter((b) => b.enabled), [backends]);
+  const sessionMemoryPill = useMemo(() => {
+    if (!activeSession) return null;
+    const cfg = longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    if (!cfg.enabled || cfg.provider !== "hindsight" || !cfg.baseUrl.trim()) {
+      return null;
+    }
+    if (activeSession.botId) {
+      const bot = cfg.bots.find((b) => b.id === activeSession.botId) ?? {
+        ...DEFAULT_MEMORY_BOT_PROFILE,
+        id: activeSession.botId,
+        name: activeSession.botId,
+      };
+      if (!bot.memoryEnabled) return null;
+      return {
+        scope: "bot" as const,
+        label: bot.name,
+        paused: Boolean(activeSession.memoryPaused),
+      };
+    }
+    if (activeSession.projectId) {
+      const proj = projects.find((p) => p.id === activeSession.projectId);
+      if (!proj?.longTermMemoryEnabled) return null;
+      return {
+        scope: "project" as const,
+        label: "项目记忆",
+        paused: Boolean(activeSession.memoryPaused),
+      };
+    }
+    return null;
+  }, [activeSession, longTermMemoryConfig, projects]);
   const [switchingBackend, setSwitchingBackend] = useState(false);
   const [attachmentSheetOpen, setAttachmentSheetOpen] = useState(false);
   const [modeSheetOpen, setModeSheetOpen] = useState(false);
@@ -257,6 +294,7 @@ export function ChatComposerBar({
     permissionMode?: PermissionMode;
     modelId?: string | null;
     thoughtLevel?: string | null;
+    memoryPaused?: boolean;
   }) => {
     if (!activeSessionId) return;
     try {
@@ -780,6 +818,38 @@ export function ChatComposerBar({
                     <span className="truncate">{shortModelName}</span>
                     <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
                   </button>
+
+                  {sessionMemoryPill ? (
+                    <button
+                      type="button"
+                      disabled={isRunning}
+                      aria-pressed={!sessionMemoryPill.paused}
+                      aria-label={
+                        sessionMemoryPill.paused ? "恢复本会话长期记忆" : "暂停本会话长期记忆"
+                      }
+                      onClick={() => {
+                        void handlePatchSession({
+                          memoryPaused: !sessionMemoryPill.paused,
+                        });
+                      }}
+                      className={`inline-flex h-[36px] max-w-[132px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-medium transition enabled:active:scale-[0.96] disabled:opacity-45 ${
+                        sessionMemoryPill.paused
+                          ? "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                          : "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                      }`}
+                    >
+                      {sessionMemoryPill.paused ? (
+                        <EyeOff className="h-3 w-3 shrink-0" />
+                      ) : sessionMemoryPill.scope === "bot" ? (
+                        <Bot className="h-3 w-3 shrink-0" />
+                      ) : (
+                        <Brain className="h-3 w-3 shrink-0" />
+                      )}
+                      <span className="truncate">
+                        {sessionMemoryPill.paused ? "记忆暂停" : sessionMemoryPill.label}
+                      </span>
+                    </button>
+                  ) : null}
                 </>
               ) : null}
             </div>

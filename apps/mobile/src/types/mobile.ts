@@ -492,10 +492,12 @@ export interface SendPromptResponse {
 export interface CreateSessionPayload {
   projectId: string | null;
   title?: string;
+  backendId?: string | null;
   mode?: SessionMode;
   permissionMode?: PermissionMode;
   modelId?: string | null;
   thoughtLevel?: string | null;
+  botId?: string | null;
   worktree?: boolean;
   worktreeBranch?: string;
 }
@@ -508,6 +510,8 @@ export interface UpdateSessionPayload {
   thoughtLevel?: string | null;
   pinned?: boolean;
   archived?: boolean;
+  botId?: string | null;
+  memoryPaused?: boolean;
 }
 
 export interface RespondPermissionPayload {

@@ -1,0 +1,635 @@
+import {
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_DISPOSITION,
+  DEFAULT_MEMORY_BOT_ID,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type MemoryBotDisposition,
+  type MemoryBotProfile,
+  resolveBotBankId,
+} from "@agy-desktop/shared";
+import { Bot, Check, Loader2, Sparkles, Trash2, X } from "lucide-react";
+import { type KeyboardEvent, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
+import { showToast } from "../../components/ToastHost.tsx";
+import { useEscapeToClose } from "../../hooks/useEscapeToClose.ts";
+import { useMobileStore } from "../../stores/mobileStore.ts";
+import {
+  type BotPersonaTemplate,
+  MOBILE_BOT_PERSONA_TEMPLATES,
+  MOBILE_DISPOSITION_PRESETS,
+  makeMobileBotId,
+} from "./botTemplates.ts";
+
+export interface BotProfileSheetProps {
+  target: MemoryBotProfile | "new";
+  onClose: () => void;
+  onSaved?: (bot: MemoryBotProfile) => void;
+}
+
+const DISPOSITION_SLIDERS: ReadonlyArray<{
+  key: keyof MemoryBotDisposition;
+  label: string;
+  low: string;
+  high: string;
+}> = [
+  { key: "skepticism", label: "质疑度", low: "宽容采信", high: "严谨求证" },
+  { key: "literalism", label: "字面严谨", low: "灵活引申", high: "紧扣字面" },
+  { key: "empathy", label: "共情度", low: "冷静客观", high: "温和体贴" },
+];
+
+export default function BotProfileSheet({ target, onClose, onSaved }: BotProfileSheetProps) {
+  const ltmConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const updateLongTermMemoryConfig = useMobileStore((s) => s.updateLongTermMemoryConfig);
+  const syncLongTermMemoryBankProfile = useMobileStore((s) => s.syncLongTermMemoryBankProfile);
+
+  const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+  const prefix = cfg.bankPrefix || "agy";
+  const isNew = target === "new";
+  const editingBot = isNew ? null : target;
+  const canDelete = Boolean(
+    editingBot && !editingBot.isDefault && editingBot.id !== DEFAULT_MEMORY_BOT_ID,
+  );
+  const remoteReady = Boolean(cfg.enabled && cfg.baseUrl.trim().length > 0);
+
+  const [name, setName] = useState("");
+  const [bankId, setBankId] = useState("");
+  const [description, setDescription] = useState("");
+  const [systemPrompt, setSystemPrompt] = useState("");
+  const [mission, setMission] = useState("");
+  const [disposition, setDisposition] = useState<MemoryBotDisposition>({
+    ...DEFAULT_MEMORY_BOT_DISPOSITION,
+  });
+  const [memoryEnabled, setMemoryEnabled] = useState(true);
+  const [pinned, setPinned] = useState(false);
+  const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [syncingBank, setSyncingBank] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    setConfirmDelete(false);
+    setActiveTemplateId(null);
+    if (isNew) {
+      setName("");
+      setBankId("");
+      setDescription("");
+      setSystemPrompt("");
+      setMission("");
+      setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
+      setMemoryEnabled(true);
+      setPinned(false);
+    } else if (editingBot) {
+      setName(editingBot.name);
+      setBankId(editingBot.bankId);
+      setDescription(editingBot.description);
+      setSystemPrompt(editingBot.systemPrompt);
+      setMission(editingBot.mission);
+      setDisposition({
+        skepticism: editingBot.disposition?.skepticism ?? DEFAULT_MEMORY_BOT_DISPOSITION.skepticism,
+        literalism: editingBot.disposition?.literalism ?? DEFAULT_MEMORY_BOT_DISPOSITION.literalism,
+        empathy: editingBot.disposition?.empathy ?? DEFAULT_MEMORY_BOT_DISPOSITION.empathy,
+      });
+      setMemoryEnabled(editingBot.memoryEnabled);
+      setPinned(editingBot.pinned);
+    }
+  }, [isNew, editingBot]);
+
+  useEscapeToClose(true, onClose);
+
+  const previewBankId = resolveBotBankId(
+    {
+      id:
+        editingBot?.id ??
+        (name.trim() ? makeMobileBotId(name).replace(/-[a-z0-9]{4}$/, "") : "bot"),
+      bankId: bankId.trim(),
+    },
+    prefix,
+  );
+
+  const handleApplyPersonaTemplate = (tpl: BotPersonaTemplate) => {
+    setActiveTemplateId(tpl.id);
+    if (isNew || !name.trim()) {
+      setName(tpl.name);
+    }
+    setDescription(tpl.description);
+    setSystemPrompt(tpl.systemPrompt);
+    setMission(tpl.mission);
+    setDisposition({ ...tpl.disposition });
+    showToast(`已套用「${tpl.label}」模板，可继续微调后保存`, "default");
+  };
+
+  const handleDispositionSlider = (key: keyof MemoryBotDisposition, raw: number) => {
+    const val = Math.max(1, Math.min(5, Math.round(raw)));
+    setDisposition((prev) => ({ ...prev, [key]: val }));
+  };
+
+  const handleInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+    if (e.key === "Enter") {
+      e.preventDefault();
+    }
+  };
+
+  const persistBotDraft = async (): Promise<MemoryBotProfile | null> => {
+    if (!allowRemoteFullAccess) {
+      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+      return null;
+    }
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      showToast("请先填写 Bot 名称", "warn");
+      return null;
+    }
+
+    const now = Date.now();
+    const existing = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    let savedBot: MemoryBotProfile;
+    let nextBots: MemoryBotProfile[];
+
+    if (isNew) {
+      savedBot = {
+        id: makeMobileBotId(trimmedName),
+        name: trimmedName,
+        description: description.trim(),
+        avatar: "bot",
+        systemPrompt: systemPrompt.trim(),
+        mission: mission.trim(),
+        disposition: { ...disposition },
+        memoryEnabled,
+        bankId: bankId.trim(),
+        backendId: null,
+        modelId: null,
+        pinned,
+        isDefault: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      nextBots = [...existing, savedBot];
+    } else if (editingBot) {
+      savedBot = {
+        ...editingBot,
+        name: trimmedName,
+        description: description.trim(),
+        systemPrompt: systemPrompt.trim(),
+        mission: mission.trim(),
+        disposition: { ...disposition },
+        memoryEnabled,
+        bankId: bankId.trim(),
+        pinned,
+        updatedAt: now,
+      };
+      nextBots = existing.map((b) => (b.id === editingBot.id ? savedBot : b));
+    } else {
+      return null;
+    }
+
+    await updateLongTermMemoryConfig({ bots: nextBots });
+    return savedBot;
+  };
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      const saved = await persistBotDraft();
+      if (!saved) return;
+      showToast(isNew ? `已创建 Bot「${saved.name}」` : `已保存「${saved.name}」人设`, "success");
+      onSaved?.(saved);
+      onClose();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSyncBankProfile = async () => {
+    if (!allowRemoteFullAccess) {
+      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+      return;
+    }
+    setSyncingBank(true);
+    try {
+      const saved = await persistBotDraft();
+      if (!saved) return;
+      const resolvedBank = resolveBotBankId(saved, prefix);
+      const res = await syncLongTermMemoryBankProfile({
+        bankId: resolvedBank,
+        mission: saved.mission,
+        disposition: saved.disposition,
+      });
+      if (res.ok) {
+        showToast(`已同步 Mission 与性格至远端 Bank：${resolvedBank}`, "success");
+      } else {
+        showToast(res.error || "同步失败，请检查 Hindsight 连接", "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSyncingBank(false);
+    }
+  };
+
+  const handleDelete = async () => {
+    if (!editingBot || !canDelete) return;
+    if (!allowRemoteFullAccess) {
+      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+      return;
+    }
+    if (!confirmDelete) {
+      setConfirmDelete(true);
+      return;
+    }
+    setSaving(true);
+    try {
+      const remaining = cfg.bots.filter((b) => b.id !== editingBot.id);
+      await updateLongTermMemoryConfig({
+        bots: remaining.length > 0 ? remaining : [DEFAULT_MEMORY_BOT_PROFILE],
+      });
+      showToast(`已删除 Bot「${editingBot.name}」`, "default");
+      onClose();
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const sheet = (
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+      <button
+        type="button"
+        aria-label="关闭 Bot 人设编辑面板"
+        onClick={onClose}
+        className="animate-fade-in absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+      />
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label={isNew ? "新建 Bot 助理" : `编辑 Bot · ${editingBot?.name ?? ""}`}
+        className="relative z-10 flex max-h-[88dvh] w-full flex-col overflow-hidden rounded-t-[24px] border-t border-[var(--border-hairline)] bg-[var(--bg-surface)] shadow-[var(--shadow-float)]"
+      >
+        <div className="mx-auto mt-2.5 h-1 w-10 shrink-0 rounded-full bg-[var(--border-subtle)]" />
+
+        {/* Header */}
+        <div className="hairline-b flex shrink-0 items-start justify-between gap-3 px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[12px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+              <Bot className="h-4.5 w-4.5" />
+            </span>
+            <div className="min-w-0">
+              <div className="truncate text-[15.5px] font-bold text-[var(--text-primary)]">
+                {isNew ? "新建 Bot 助理" : `编辑 Bot · ${editingBot?.name ?? ""}`}
+              </div>
+              <div className="truncate text-[11.5px] text-[var(--text-muted)]">
+                套用人设模板或自定义提示词、Mission 与性格权重
+              </div>
+            </div>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭"
+            onClick={onClose}
+            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition-colors enabled:active:scale-[0.96]"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+
+        {/* Scrollable Form Body */}
+        <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3.5">
+          {/* Quick Persona Templates */}
+          <section className="space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">
+                <Sparkles className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                <span>一键套用人设模板</span>
+              </span>
+              <span className="text-[11px] text-[var(--text-muted)]">点击填充，可随时微调</span>
+            </div>
+            <div className="flex gap-2 overflow-x-auto pb-1">
+              {MOBILE_BOT_PERSONA_TEMPLATES.map((tpl) => {
+                const selected = activeTemplateId === tpl.id;
+                return (
+                  <button
+                    key={tpl.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handleApplyPersonaTemplate(tpl)}
+                    className={`flex min-w-[144px] shrink-0 flex-col items-start gap-1 rounded-[14px] border px-3 py-2.5 text-left transition-colors enabled:active:scale-[0.96] ${
+                      selected
+                        ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
+                    }`}
+                  >
+                    <div className="flex w-full items-center justify-between gap-1.5">
+                      <span className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                        {tpl.label}
+                      </span>
+                      {selected ? (
+                        <Check className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                      ) : null}
+                    </div>
+                    <span className="rounded-full bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10px] font-medium text-[var(--text-secondary)]">
+                      {tpl.badge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Identity Fields */}
+          <section className="space-y-3">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div>
+                <label
+                  htmlFor="mobile-bot-name"
+                  className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+                >
+                  Bot 名称
+                </label>
+                <input
+                  id="mobile-bot-name"
+                  type="text"
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  onKeyDown={handleInputKeyDown}
+                  placeholder="例如：技术架构师 / 复盘教练"
+                  className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+                />
+              </div>
+
+              <div>
+                <label
+                  htmlFor="mobile-bot-bank"
+                  className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+                >
+                  自定义 Bank ID（可选）
+                </label>
+                <input
+                  id="mobile-bot-bank"
+                  type="text"
+                  value={bankId}
+                  onChange={(e) => setBankId(e.target.value)}
+                  onKeyDown={handleInputKeyDown}
+                  autoCapitalize="none"
+                  autoCorrect="off"
+                  spellCheck={false}
+                  placeholder={`留空默认 ${prefix}-bot-...`}
+                  className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 font-mono text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+                />
+                <div className="mt-1 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
+                  生效库名：{bankId.trim() ? previewBankId : `${previewBankId}（自动）`}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label
+                htmlFor="mobile-bot-desc"
+                className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+              >
+                简介说明
+              </label>
+              <input
+                id="mobile-bot-desc"
+                type="text"
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                onKeyDown={handleInputKeyDown}
+                placeholder="一句话概括该 Bot 的角色定位与擅长场景"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="mobile-bot-prompt"
+                className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+              >
+                人设系统提示词（System Prompt）
+              </label>
+              <textarea
+                id="mobile-bot-prompt"
+                rows={4}
+                value={systemPrompt}
+                onChange={(e) => setSystemPrompt(e.target.value)}
+                placeholder="定义 Bot 的说话风格、思考方式、回答结构与行为准则…"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="mobile-bot-mission"
+                className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+              >
+                Hindsight Bank Mission（记忆与反思目标）
+              </label>
+              <textarea
+                id="mobile-bot-mission"
+                rows={3}
+                value={mission}
+                onChange={(e) => setMission(e.target.value)}
+                placeholder="描述该 Bot 应长期沉淀哪些事实、习惯或决策，供 Hindsight Reflect 聚焦…"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+              />
+            </div>
+          </section>
+
+          {/* Disposition Presets & Sliders */}
+          <section className="space-y-2.5 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+                性格特征（Disposition）
+              </span>
+              <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                {disposition.skepticism}/{disposition.literalism}/{disposition.empathy}
+              </span>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {MOBILE_DISPOSITION_PRESETS.map((preset) => {
+                const isActive =
+                  disposition.skepticism === preset.disposition.skepticism &&
+                  disposition.literalism === preset.disposition.literalism &&
+                  disposition.empathy === preset.disposition.empathy;
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={isActive}
+                    title={preset.desc}
+                    onClick={() => setDisposition({ ...preset.disposition })}
+                    className={`min-h-[34px] rounded-full border px-3 text-[11.5px] font-medium transition-colors enabled:active:scale-[0.96] ${
+                      isActive
+                        ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {preset.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="space-y-2">
+              {DISPOSITION_SLIDERS.map(({ key, label, low, high }) => {
+                const value = disposition[key];
+                const sliderId = `mobile-bot-disp-${key}`;
+                return (
+                  <div
+                    key={key}
+                    className="rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-3 py-2"
+                  >
+                    <div className="mb-1 flex items-center justify-between gap-2">
+                      <label
+                        htmlFor={sliderId}
+                        className="text-[12px] font-medium text-[var(--text-primary)]"
+                      >
+                        {label}
+                      </label>
+                      <span className="font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent-brand)]">
+                        {value}/5
+                      </span>
+                    </div>
+                    <input
+                      id={sliderId}
+                      type="range"
+                      min={1}
+                      max={5}
+                      step={1}
+                      value={value}
+                      onChange={(e) => handleDispositionSlider(key, Number(e.target.value))}
+                      className="h-2 w-full cursor-pointer accent-[var(--accent-brand)]"
+                    />
+                    <div className="mt-1 flex items-center justify-between text-[10.5px] text-[var(--text-muted)]">
+                      <span>{low}</span>
+                      <span>{high}</span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </section>
+
+          {/* Switches */}
+          <section className="space-y-2">
+            <button
+              type="button"
+              aria-pressed={memoryEnabled}
+              onClick={() => setMemoryEnabled((v) => !v)}
+              className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-left transition-colors enabled:active:scale-[0.98]"
+            >
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  开启此 Bot 长期记忆
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  在全局开关开启时读写该 Bot 独立 Hindsight Bank
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  memoryEnabled
+                    ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                    : "bg-[var(--bg-active)] text-[var(--text-muted)]"
+                }`}
+              >
+                {memoryEnabled ? "已开启" : "已关闭"}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              aria-pressed={pinned}
+              onClick={() => setPinned((v) => !v)}
+              className="flex min-h-[48px] w-full items-center justify-between gap-3 rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3.5 py-2.5 text-left transition-colors enabled:active:scale-[0.98]"
+            >
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  在侧边栏 Bots 区置顶
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  优先排在抽屉 Bots 列表前排，方便一键切入
+                </div>
+              </div>
+              <span
+                className={`shrink-0 rounded-full px-2.5 py-0.5 text-[11px] font-semibold ${
+                  pinned
+                    ? "bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                    : "bg-[var(--bg-active)] text-[var(--text-muted)]"
+                }`}
+              >
+                {pinned ? "已置顶" : "普通"}
+              </span>
+            </button>
+          </section>
+        </div>
+
+        {/* Footer Action Bar */}
+        <div className="safe-pb hairline-t flex shrink-0 items-center justify-between gap-2 bg-[var(--bg-surface)] px-4 py-3">
+          <div className="flex items-center gap-1.5">
+            {remoteReady ? (
+              <button
+                type="button"
+                disabled={saving || syncingBank || !name.trim() || !allowRemoteFullAccess}
+                onClick={() => void handleSyncBankProfile()}
+                className="inline-flex h-10 items-center gap-1.5 rounded-[11px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 text-[12px] font-medium text-[var(--text-primary)] transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+              >
+                {syncingBank ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
+                )}
+                <span>同步远端</span>
+              </button>
+            ) : null}
+
+            {canDelete ? (
+              <button
+                type="button"
+                disabled={saving || !allowRemoteFullAccess}
+                onClick={() => void handleDelete()}
+                aria-label={confirmDelete ? "再次点击确认删除此 Bot" : "删除此 Bot"}
+                className={`inline-flex h-10 items-center gap-1 rounded-[11px] border px-3 text-[12px] font-semibold transition-colors enabled:active:scale-[0.96] disabled:opacity-45 ${
+                  confirmDelete
+                    ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)] text-[var(--status-error-fg)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                }`}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                <span>{confirmDelete ? "确认删除" : "删除"}</span>
+              </button>
+            ) : null}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="inline-flex h-10 items-center justify-center rounded-[11px] px-3.5 text-[13px] font-medium text-[var(--text-secondary)] transition-colors enabled:active:scale-[0.96]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving || !name.trim() || !allowRemoteFullAccess}
+              onClick={() => void handleSave()}
+              className="inline-flex h-10 min-w-[76px] items-center justify-center gap-1.5 rounded-[11px] bg-[var(--accent-cta-bg)] px-4 text-[13px] font-semibold text-[var(--accent-cta-fg)] transition-opacity enabled:active:scale-[0.96] disabled:opacity-45"
+            >
+              {saving ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : null}
+              <span>保存</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+
+  if (typeof document !== "undefined") {
+    return createPortal(sheet, document.body);
+  }
+  return sheet;
+}

@@ -239,6 +239,7 @@ export function createHostResetPatch(draftsBySession: Record<string, string>) {
     sessionOrchestratorOverrides: {},
     cliModelLabels: [],
     backends: [],
+    longTermMemoryConfig: null,
     sessions: [],
     activeSessionId: null,
     transcript: { ...EMPTY_TRANSCRIPT },

@@ -1,4 +1,17 @@
-import type { Session } from "@agy-desktop/shared";
+import {
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  type LongTermMemoryBudget,
+  type LongTermMemoryConfig,
+  type LongTermMemoryListResult,
+  type LongTermMemoryMentalModel,
+  type LongTermMemoryRecallItem,
+  type LongTermMemoryReflectResult,
+  type LongTermMemoryTestResult,
+  type MemoryBotDisposition,
+  type MemoryBotProfile,
+  type Project,
+  type Session,
+} from "@agy-desktop/shared";
 import { MobileApiError } from "../../services/apiClient.ts";
 import {
   type CreateSessionPayload,
@@ -33,6 +46,7 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   sessionOrchestratorOverrides: {},
   cliModelLabels: [],
   backends: [],
+  longTermMemoryConfig: null,
   sessions: [],
   activeSessionId: null,
   syncing: false,
@@ -62,7 +76,12 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
             })
             .catch(() => {})
         : Promise.resolve();
-      await Promise.all([statusTask, get().loadSessions(), get().loadApprovals()]);
+      await Promise.all([
+        statusTask,
+        get().loadSessions(),
+        get().loadApprovals(),
+        get().loadLongTermMemoryConfig(),
+      ]);
       if (!isFreshHost()) return;
       if (get().capabilities.quota) {
         void get().loadQuota({ silent: true });
@@ -117,6 +136,187 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
       }
       return get().sessions;
     }
+  },
+
+  async loadLongTermMemoryConfig(): Promise<LongTermMemoryConfig | null> {
+    const host = getActiveHost(get);
+    if (!host || !hasHostAuth(host)) return null;
+    const reqSeq = mobileRuntime.hostConnectSeq;
+    const targetHostId = host.id;
+    try {
+      const client = ensureClientForActiveHost(get);
+      const ltm = await client.getLongTermMemoryConfig();
+      if (reqSeq !== mobileRuntime.hostConnectSeq || get().activeHostId !== targetHostId) {
+        return get().longTermMemoryConfig;
+      }
+      set({ longTermMemoryConfig: ltm });
+      return ltm;
+    } catch {
+      return get().longTermMemoryConfig;
+    }
+  },
+
+  async updateLongTermMemoryConfig(
+    patch: Partial<LongTermMemoryConfig>,
+  ): Promise<LongTermMemoryConfig> {
+    const client = ensureClientForActiveHost(get);
+    const current = get().longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const merged: LongTermMemoryConfig = { ...current, ...patch };
+    const updated = await client.updateLongTermMemoryConfig(merged);
+    set({ longTermMemoryConfig: updated });
+    return updated;
+  },
+
+  async updateProjectMemorySettings(
+    projectId: string,
+    patch: {
+      longTermMemoryEnabled?: boolean;
+      longTermMemoryBankId?: string | null;
+      shareBotMemory?: boolean;
+    },
+  ): Promise<Project> {
+    const client = ensureClientForActiveHost(get);
+    const updated = await client.updateProjectMemory({ id: projectId, ...patch });
+    set((s) => ({
+      projects: s.projects.map((p) => (p.id === projectId ? updated : p)),
+    }));
+    return updated;
+  },
+
+  async testLongTermMemoryConnection(override?: {
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<LongTermMemoryTestResult> {
+    const client = ensureClientForActiveHost(get);
+    return client.testLongTermMemoryConnection(override);
+  },
+
+  async getLongTermMemorySecretState(): Promise<{ hasApiKey: boolean }> {
+    const client = ensureClientForActiveHost(get);
+    return client.getLongTermMemorySecretState();
+  },
+
+  async saveLongTermMemoryApiKey(apiKey: string): Promise<{ hasApiKey: boolean }> {
+    const client = ensureClientForActiveHost(get);
+    return client.saveLongTermMemoryApiKey(apiKey);
+  },
+
+  async clearLongTermMemoryApiKey(): Promise<{ hasApiKey: boolean }> {
+    const client = ensureClientForActiveHost(get);
+    return client.clearLongTermMemoryApiKey();
+  },
+
+  async syncLongTermMemoryBankProfile(input: {
+    bankId: string;
+    mission?: string;
+    disposition?: MemoryBotDisposition;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const client = ensureClientForActiveHost(get);
+    return client.syncLongTermMemoryBankProfile(input);
+  },
+
+  async listLongTermMemories(input: {
+    bankId: string;
+    q?: string;
+    type?: string;
+    limit?: number;
+  }): Promise<LongTermMemoryListResult> {
+    const client = ensureClientForActiveHost(get);
+    return client.listLongTermMemories(input);
+  },
+
+  async recallLongTermMemories(input: {
+    bankId: string;
+    query: string;
+    maxTokens?: number;
+    budget?: LongTermMemoryBudget;
+    tags?: string[];
+  }): Promise<{ items: LongTermMemoryRecallItem[] }> {
+    const client = ensureClientForActiveHost(get);
+    return client.recallLongTermMemories(input);
+  },
+
+  async reflectLongTermMemory(input: {
+    bankId: string;
+    query: string;
+    budget?: LongTermMemoryBudget;
+    context?: string;
+  }): Promise<LongTermMemoryReflectResult> {
+    const client = ensureClientForActiveHost(get);
+    return client.reflectLongTermMemory(input);
+  },
+
+  async retainLongTermMemory(input: {
+    bankId: string;
+    content: string;
+    context?: string;
+    documentId?: string;
+    tags?: string[];
+    async?: boolean;
+  }): Promise<{ ok: boolean; async?: boolean; operationId?: string | null; error?: string }> {
+    const client = ensureClientForActiveHost(get);
+    return client.retainLongTermMemory(input);
+  },
+
+  async invalidateLongTermMemory(input: {
+    bankId: string;
+    memoryId: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const client = ensureClientForActiveHost(get);
+    return client.invalidateLongTermMemory(input);
+  },
+
+  async listLongTermMentalModels(input: {
+    bankId: string;
+  }): Promise<{ items: LongTermMemoryMentalModel[] }> {
+    const client = ensureClientForActiveHost(get);
+    return client.listLongTermMentalModels(input);
+  },
+
+  async refreshLongTermMentalModel(input: {
+    bankId: string;
+    mentalModelId: string;
+  }): Promise<{ ok: boolean; operationId?: string | null; error?: string }> {
+    const client = ensureClientForActiveHost(get);
+    return client.refreshLongTermMentalModel(input);
+  },
+
+  async openOrCreateBotSession(bot: MemoryBotProfile): Promise<Session> {
+    const existing = get()
+      .sessions.filter(
+        (s) => !s.archived && !s.isScheduled && !s.parentSessionId && s.botId === bot.id,
+      )
+      .sort((a, b) => b.updatedAt - a.updatedAt);
+
+    const latest = existing[0];
+    if (latest) {
+      await get().selectSession(latest.id);
+      return latest;
+    }
+
+    return get().createSession({
+      projectId: null,
+      botId: bot.id,
+      title: bot.name,
+      backendId: bot.backendId ?? undefined,
+      modelId: bot.modelId ?? undefined,
+    });
+  },
+
+  async resetBotConversation(bot: MemoryBotProfile): Promise<Session> {
+    const existing = get().sessions.filter(
+      (s) => !s.archived && !s.isScheduled && !s.parentSessionId && s.botId === bot.id,
+    );
+    for (const sess of existing) {
+      await get().updateSession(sess.id, { archived: true });
+    }
+    return get().createSession({
+      projectId: null,
+      botId: bot.id,
+      title: bot.name,
+      backendId: bot.backendId ?? undefined,
+      modelId: bot.modelId ?? undefined,
+    });
   },
 
   async selectSession(sessionId: string | null) {

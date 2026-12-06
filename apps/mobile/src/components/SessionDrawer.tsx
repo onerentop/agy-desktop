@@ -3,6 +3,7 @@ import {
   Archive,
   ArrowUpDown,
   Bot,
+  Brain,
   ChevronDown,
   ChevronRight,
   FolderGit2,
@@ -15,12 +16,15 @@ import {
   Star,
   X,
 } from "lucide-react";
-import { useCallback, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useMemo, useState } from "react";
 import { useEscapeToClose } from "../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { formatRelativeTime } from "../utils/format.ts";
+import { DrawerBotsSection } from "./DrawerBotsSection.tsx";
 import { SessionActionSheet } from "./SessionActionSheet.tsx";
 import { showToast } from "./ToastHost.tsx";
+
+const LazyProjectMemorySheet = lazy(() => import("../screens/hosts/BotMemorySheet.tsx"));
 
 export type MobileSessionSortMode = "recent" | "created" | "oldest" | "name";
 
@@ -134,6 +138,7 @@ export function SessionDrawer({
   const hosts = useMobileStore((s) => s.hosts);
   const activeHostId = useMobileStore((s) => s.activeHostId);
   const syncing = useMobileStore((s) => s.syncing);
+  const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
   const syncAll = useMobileStore((s) => s.syncAll);
 
   const [query, setQuery] = useState(initialQuery);
@@ -147,8 +152,9 @@ export function SessionDrawer({
   const [showArchived, setShowArchived] = useState(initialShowArchived);
   const [archivedExpanded, setArchivedExpanded] = useState(true);
   const [actionSessionId, setActionSessionId] = useState<string | null>(null);
+  const [memoryProject, setMemoryProject] = useState<Project | null>(null);
 
-  useEscapeToClose(open, onClose, !actionSessionId);
+  useEscapeToClose(open, onClose, !actionSessionId && !memoryProject);
 
   const activeHost = hosts.find((h) => h.id === activeHostId) ?? null;
   const normalizedQuery = query.trim().toLowerCase();
@@ -187,8 +193,7 @@ export function SessionDrawer({
   }, [open, projects]);
 
   const isSessionRunning = useCallback(
-    (s: Session) =>
-      (s.id === activeSessionId && transcriptRunning) || s.workerStatus === "running",
+    (s: Session) => (s.id === activeSessionId && transcriptRunning) || s.workerStatus === "running",
     [activeSessionId, transcriptRunning],
   );
 
@@ -348,7 +353,7 @@ export function SessionDrawer({
     );
 
     const temp = sortSessions(
-      filteredRoots.filter((s) => s.projectId === null && !s.pinned),
+      filteredRoots.filter((s) => s.projectId === null && !s.botId && !s.pinned),
       sortMode,
     );
 
@@ -427,7 +432,24 @@ export function SessionDrawer({
     approvalCountsBySession,
   ]);
 
-  const hasVisibleArchived = archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery));
+  const sessionsByBotId = useMemo(() => {
+    const map = new Map<string, Session[]>();
+    if (!open) return map;
+    for (const s of sessions) {
+      if (s.archived || s.isScheduled || s.parentSessionId || !s.botId) continue;
+      if (!doesSessionOrDescendantMatch(s)) continue;
+      const list = map.get(s.botId);
+      if (list) list.push(s);
+      else map.set(s.botId, [s]);
+    }
+    for (const [bid, list] of map.entries()) {
+      map.set(bid, sortSessions(list, sortMode));
+    }
+    return map;
+  }, [open, sessions, sortMode, doesSessionOrDescendantMatch]);
+
+  const hasVisibleArchived =
+    archivedSessions.length > 0 && (showArchived || Boolean(normalizedQuery));
   const matchedSearchCount = visibleRootCount + archivedSessions.length;
   const totalSearchCount = totalRootCount + totalArchivedCount;
 
@@ -535,7 +557,7 @@ export function SessionDrawer({
                       : "font-medium text-[var(--text-primary)]"
                   }`}
                 >
-                  {sess.title || "未命名会话"}
+                  {sess.title === "New Session" ? "新会话" : sess.title || "未命名会话"}
                 </span>
               </div>
 
@@ -780,6 +802,16 @@ export function SessionDrawer({
                     </div>
                   ) : null}
 
+                  {/* BOTS Section (Personal Long-Term Memory Assistants) */}
+                  <DrawerBotsSection
+                    open={open}
+                    normalizedQuery={normalizedQuery}
+                    sessionsByBotId={sessionsByBotId}
+                    activeSessionId={activeSessionId}
+                    onSelectSession={onSelectSession}
+                    onClose={onClose}
+                  />
+
                   {/* PROJECTS Section (collapsible with running/pending indicators & tree rail) */}
                   {visibleProjects.length > 0 || orphanProjectGroups.length > 0 ? (
                     <div className="mb-3">
@@ -792,7 +824,8 @@ export function SessionDrawer({
 
                       <div className="flex flex-col gap-1">
                         {visibleProjects.map((proj) => {
-                          const isCollapsed = !normalizedQuery && Boolean(collapsedProjects[proj.id]);
+                          const isCollapsed =
+                            !normalizedQuery && Boolean(collapsedProjects[proj.id]);
                           const projSessions = sessionsByProjectId.get(proj.id) ?? [];
                           const showAll =
                             Boolean(expandedLimits[proj.id]) || Boolean(normalizedQuery);
@@ -805,205 +838,223 @@ export function SessionDrawer({
                           const runningCount = stats?.runningCount ?? 0;
                           const waitingCount = stats?.waitingCount ?? 0;
 
-                      return (
-                        <div key={proj.id}>
-                          <div className="flex items-center justify-between gap-1 rounded-[9px] px-1.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]">
-                            <button
-                              type="button"
-                              onClick={() => toggleProjectCollapsed(proj.id)}
-                              className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                            >
-                              {isCollapsed ? (
-                                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                              ) : (
-                                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                              )}
-                              {proj.pinned ? (
-                                <Star className="h-3.5 w-3.5 shrink-0 fill-current text-[var(--status-warning)]" />
-                              ) : proj.remoteHostId ? (
-                                <Server className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
-                              ) : (
-                                <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                              )}
-                              <span className="truncate font-semibold text-[var(--text-primary)]">
-                                {proj.name}
-                              </span>
-                              {Array.isArray(proj.roots) && proj.roots.length > 1 ? (
-                                <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-px font-mono text-[9.5px] text-[var(--text-muted)]">
-                                  +{proj.roots.length - 1}
-                                </span>
-                              ) : null}
-                            </button>
-
-                            <div className="flex shrink-0 items-center gap-1">
-                              {runningCount > 0 ? (
-                                <span
-                                  title={`${runningCount} 个运行中`}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--accent-brand)]"
-                                >
-                                  <span className="animate-agy-breathe h-1.5 w-1.5 rounded-full bg-[var(--status-running)]" />
-                                  {runningCount}
-                                </span>
-                              ) : null}
-                              {waitingCount > 0 ? (
-                                <span
-                                  title={`${waitingCount} 项待审批`}
-                                  className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--status-warning-fg)]"
-                                >
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]" />
-                                  {waitingCount}
-                                </span>
-                              ) : null}
-                              <button
-                                type="button"
-                                aria-label={`在 ${proj.name} 新建会话`}
-                                title={`在 ${proj.name} 新建会话`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onClose();
-                                  onOpenNewSession(proj.id);
-                                }}
-                                className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
-                              >
-                                <Plus className="h-3.5 w-3.5" />
-                              </button>
-                            </div>
-                          </div>
-
-                          {!isCollapsed ? (
-                            <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
-                              {visibleSessions.length === 0 ? (
-                                <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
-                                  暂无会话
-                                </div>
-                              ) : (
-                                visibleSessions.map((sess) => renderSessionRow(sess))
-                              )}
-                              {hiddenCount > 0 ? (
+                          return (
+                            <div key={proj.id}>
+                              <div className="flex items-center justify-between gap-1 rounded-[9px] px-1.5 py-1.5 text-[12px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    setExpandedLimits((prev) => ({ ...prev, [proj.id]: true }))
-                                  }
-                                  className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                  onClick={() => toggleProjectCollapsed(proj.id)}
+                                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                                 >
-                                  展开更多（剩余 {hiddenCount} 条）
+                                  {isCollapsed ? (
+                                    <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                                  ) : (
+                                    <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+                                  )}
+                                  {proj.pinned ? (
+                                    <Star className="h-3.5 w-3.5 shrink-0 fill-current text-[var(--status-warning)]" />
+                                  ) : proj.remoteHostId ? (
+                                    <Server className="h-3.5 w-3.5 shrink-0 text-[var(--status-running)]" />
+                                  ) : (
+                                    <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                  )}
+                                  <span className="truncate font-semibold text-[var(--text-primary)]">
+                                    {proj.name}
+                                  </span>
+                                  {Array.isArray(proj.roots) && proj.roots.length > 1 ? (
+                                    <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1 py-px font-mono text-[9.5px] text-[var(--text-muted)]">
+                                      +{proj.roots.length - 1}
+                                    </span>
+                                  ) : null}
                                 </button>
+
+                                <div className="flex shrink-0 items-center gap-1">
+                                  {runningCount > 0 ? (
+                                    <span
+                                      title={`${runningCount} 个运行中`}
+                                      className="inline-flex items-center gap-1 rounded-full bg-[var(--accent-brand-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--accent-brand)]"
+                                    >
+                                      <span className="animate-agy-breathe h-1.5 w-1.5 rounded-full bg-[var(--status-running)]" />
+                                      {runningCount}
+                                    </span>
+                                  ) : null}
+                                  {waitingCount > 0 ? (
+                                    <span
+                                      title={`${waitingCount} 项待审批`}
+                                      className="inline-flex items-center gap-1 rounded-full bg-[var(--status-warning-soft)] px-1.5 py-0.5 font-mono text-[10px] font-semibold tabular-nums text-[var(--status-warning-fg)]"
+                                    >
+                                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]" />
+                                      {waitingCount}
+                                    </span>
+                                  ) : null}
+                                  <button
+                                    type="button"
+                                    aria-label={`管理 ${proj.name} 长期记忆`}
+                                    title={`管理 ${proj.name} 长期记忆`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      setMemoryProject(proj);
+                                    }}
+                                    className={`inline-flex h-8 w-8 items-center justify-center rounded-[8px] transition-colors hover:bg-[var(--bg-surface)] enabled:active:scale-[0.96] ${
+                                      proj.longTermMemoryEnabled &&
+                                      longTermMemoryConfig?.enabled &&
+                                      longTermMemoryConfig?.baseUrl?.trim()
+                                        ? "text-[var(--status-success-fg)]"
+                                        : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                                    }`}
+                                  >
+                                    <Brain className="h-3.5 w-3.5" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    aria-label={`在 ${proj.name} 新建会话`}
+                                    title={`在 ${proj.name} 新建会话`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      onClose();
+                                      onOpenNewSession(proj.id);
+                                    }}
+                                    className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
+                                  >
+                                    <Plus className="h-3.5 w-3.5" />
+                                  </button>
+                                </div>
+                              </div>
+
+                              {!isCollapsed ? (
+                                <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
+                                  {visibleSessions.length === 0 ? (
+                                    <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
+                                      暂无会话
+                                    </div>
+                                  ) : (
+                                    visibleSessions.map((sess) => renderSessionRow(sess))
+                                  )}
+                                  {hiddenCount > 0 ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setExpandedLimits((prev) => ({ ...prev, [proj.id]: true }))
+                                      }
+                                      className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                                    >
+                                      展开更多（剩余 {hiddenCount} 条）
+                                    </button>
+                                  ) : null}
+                                </div>
                               ) : null}
                             </div>
-                          ) : null}
-                        </div>
-                      );
-                    })}
+                          );
+                        })}
 
-                    {orphanProjectGroups.map((group) => (
-                      <div key={group.id}>
-                        <div className="flex items-center justify-between px-2 py-1 text-[12px] font-semibold text-[var(--text-primary)]">
-                          <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
-                            <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
-                            <span className="truncate">{group.title}</span>
-                          </span>
-                        </div>
-                        <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
-                          {group.items.map((sess) => renderSessionRow(sess))}
-                        </div>
+                        {orphanProjectGroups.map((group) => (
+                          <div key={group.id}>
+                            <div className="flex items-center justify-between px-2 py-1 text-[12px] font-semibold text-[var(--text-primary)]">
+                              <span className="inline-flex min-w-0 items-center gap-1.5 truncate">
+                                <FolderGit2 className="h-3.5 w-3.5 shrink-0 opacity-70" />
+                                <span className="truncate">{group.title}</span>
+                              </span>
+                            </div>
+                            <div className="ml-2.5 mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-1.5">
+                              {group.items.map((sess) => renderSessionRow(sess))}
+                            </div>
+                          </div>
+                        ))}
                       </div>
-                    ))}
-                  </div>
-                </div>
-              ) : null}
+                    </div>
+                  ) : null}
 
-              {/* TEMPORARY Sessions Section */}
-              {tempSessions.length > 0 || !normalizedQuery ? (
-                <div className="mt-2">
-                  <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-                    <span>临时会话</span>
-                    <button
-                      type="button"
-                      aria-label="新建临时会话"
-                      title="新建临时会话"
-                      onClick={() => {
-                        onClose();
-                        onOpenNewSession(null);
-                      }}
-                      className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                    </button>
-                  </div>
-                  <div className="flex flex-col gap-0.5">
-                    {tempSessions.length === 0 ? (
-                      <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
-                        暂无临时会话
-                      </div>
-                    ) : (
-                      (expandedLimits.__temp__ || normalizedQuery
-                        ? tempSessions
-                        : tempSessions.slice(0, PAGE_LIMIT)
-                      ).map((sess) => renderSessionRow(sess))
-                    )}
-                    {!expandedLimits.__temp__ &&
-                    !normalizedQuery &&
-                    tempSessions.length > PAGE_LIMIT ? (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setExpandedLimits((prev) => ({ ...prev, __temp__: true }))
-                        }
-                        className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      >
-                        展开更多（剩余 {tempSessions.length - PAGE_LIMIT} 条）
-                      </button>
-                    ) : null}
-                  </div>
-                </div>
-              ) : null}
-
-              {/* ARCHIVED Sessions Section (matching Desktop Sidebar) */}
-              {hasVisibleArchived ? (
-                <div className="mt-3">
-                  <button
-                    type="button"
-                    onClick={() => setArchivedExpanded((v) => !v)}
-                    className="mb-1 flex w-full items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
-                  >
-                    <span className="inline-flex items-center gap-1">
-                      {archivedExpanded ? (
-                        <ChevronDown className="h-3 w-3" />
-                      ) : (
-                        <ChevronRight className="h-3 w-3" />
-                      )}
-                      <span>已归档</span>
-                    </span>
-                    <span className="font-mono tabular-nums">{archivedSessions.length}</span>
-                  </button>
-                  {archivedExpanded ? (
-                    <div className="flex flex-col gap-0.5 opacity-85">
-                      {(expandedLimits.__archived__ || normalizedQuery
-                        ? archivedSessions
-                        : archivedSessions.slice(0, PAGE_LIMIT)
-                      ).map((sess) =>
-                        renderSessionRow(sess, { showProjectSub: true, keyPrefix: "archived" }),
-                      )}
-                      {!expandedLimits.__archived__ &&
-                      !normalizedQuery &&
-                      archivedSessions.length > PAGE_LIMIT ? (
+                  {/* TEMPORARY Sessions Section */}
+                  {tempSessions.length > 0 || !normalizedQuery ? (
+                    <div className="mt-2">
+                      <div className="mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                        <span>临时会话</span>
                         <button
                           type="button"
-                          onClick={() =>
-                            setExpandedLimits((prev) => ({ ...prev, __archived__: true }))
-                          }
-                          className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          aria-label="新建临时会话"
+                          title="新建临时会话"
+                          onClick={() => {
+                            onClose();
+                            onOpenNewSession(null);
+                          }}
+                          className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--text-muted)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--accent-brand)] enabled:active:scale-[0.96]"
                         >
-                          展开更多（剩余 {archivedSessions.length - PAGE_LIMIT} 条）
+                          <Plus className="h-3.5 w-3.5" />
                         </button>
+                      </div>
+                      <div className="flex flex-col gap-0.5">
+                        {tempSessions.length === 0 ? (
+                          <div className="px-2 py-1 text-[11px] text-[var(--text-muted)]/75">
+                            暂无临时会话
+                          </div>
+                        ) : (
+                          (expandedLimits.__temp__ || normalizedQuery
+                            ? tempSessions
+                            : tempSessions.slice(0, PAGE_LIMIT)
+                          ).map((sess) => renderSessionRow(sess))
+                        )}
+                        {!expandedLimits.__temp__ &&
+                        !normalizedQuery &&
+                        tempSessions.length > PAGE_LIMIT ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedLimits((prev) => ({ ...prev, __temp__: true }))
+                            }
+                            className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                          >
+                            展开更多（剩余 {tempSessions.length - PAGE_LIMIT} 条）
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  ) : null}
+
+                  {/* ARCHIVED Sessions Section (matching Desktop Sidebar) */}
+                  {hasVisibleArchived ? (
+                    <div className="mt-3">
+                      <button
+                        type="button"
+                        onClick={() => setArchivedExpanded((v) => !v)}
+                        className="mb-1 flex w-full items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]"
+                      >
+                        <span className="inline-flex items-center gap-1">
+                          {archivedExpanded ? (
+                            <ChevronDown className="h-3 w-3" />
+                          ) : (
+                            <ChevronRight className="h-3 w-3" />
+                          )}
+                          <span>已归档</span>
+                        </span>
+                        <span className="font-mono tabular-nums">{archivedSessions.length}</span>
+                      </button>
+                      {archivedExpanded ? (
+                        <div className="flex flex-col gap-0.5 opacity-85">
+                          {(expandedLimits.__archived__ || normalizedQuery
+                            ? archivedSessions
+                            : archivedSessions.slice(0, PAGE_LIMIT)
+                          ).map((sess) =>
+                            renderSessionRow(sess, { showProjectSub: true, keyPrefix: "archived" }),
+                          )}
+                          {!expandedLimits.__archived__ &&
+                          !normalizedQuery &&
+                          archivedSessions.length > PAGE_LIMIT ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setExpandedLimits((prev) => ({ ...prev, __archived__: true }))
+                              }
+                              className="rounded-lg px-2 py-1 text-left text-[11px] font-medium text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            >
+                              展开更多（剩余 {archivedSessions.length - PAGE_LIMIT} 条）
+                            </button>
+                          ) : null}
+                        </div>
                       ) : null}
                     </div>
                   ) : null}
-                </div>
-              ) : null}
-            </>
-          )}
+                </>
+              )}
             </>
           )}
         </div>
@@ -1053,6 +1104,12 @@ export function SessionDrawer({
           onClose();
         }}
       />
+
+      {memoryProject ? (
+        <Suspense fallback={null}>
+          <LazyProjectMemorySheet project={memoryProject} onClose={() => setMemoryProject(null)} />
+        </Suspense>
+      ) : null}
     </>
   );
 }

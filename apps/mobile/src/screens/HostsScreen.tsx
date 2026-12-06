@@ -1,5 +1,10 @@
-import { computeE2eeKeyFingerprint, isE2eeCryptoAvailable } from "@agy-desktop/shared";
-import { Gauge, Loader2, LogOut, RefreshCw, Wifi } from "lucide-react";
+import {
+  computeE2eeKeyFingerprint,
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  isE2eeCryptoAvailable,
+} from "@agy-desktop/shared";
+import { Brain, Gauge, Loader2, LogOut, RefreshCw, Wifi } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
@@ -9,6 +14,7 @@ import type { HostProfile } from "../types/mobile.ts";
 import { getConnectionKindLabel, getConnectionStatusMeta } from "../utils/format.ts";
 import { AppearanceCard, VoiceSettingsCard } from "./hosts/AppearanceAndVoiceCards.tsx";
 import { CAPABILITY_ITEMS, getLatencyTextClass } from "./hosts/hostConstants.ts";
+import { LongTermMemoryCard } from "./hosts/LongTermMemoryCard.tsx";
 import { NotificationAndPushCard } from "./hosts/NotificationAndPushCard.tsx";
 import { PairedHostsSection } from "./hosts/PairedHostsSection.tsx";
 import { SecurityAndCapabilitiesCard } from "./hosts/SecurityAndCapabilitiesCard.tsx";
@@ -27,6 +33,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const activeRouteUpgraded = useMobileStore((s) => s.activeRouteUpgraded);
   const capabilities = useMobileStore((s) => s.capabilities);
   const syncing = useMobileStore((s) => s.syncing);
+  const ltmConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const projects = useMobileStore((s) => s.projects);
 
   const selectHost = useMobileStore((s) => s.selectHost);
   const probeHostLatency = useMobileStore((s) => s.probeHostLatency);
@@ -145,6 +153,13 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   };
 
   const enabledCapCount = CAPABILITY_ITEMS.filter((item) => Boolean(capabilities[item.key])).length;
+  const effectiveLtm = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+  const ltmBots = effectiveLtm.bots.length > 0 ? effectiveLtm.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+  const ltmEnabledBotsCount = ltmBots.filter((b) => b.memoryEnabled).length;
+  const ltmActiveProjects = projects.filter((p) => !p.archived);
+  const ltmEnabledProjectsCount = ltmActiveProjects.filter((p) => p.longTermMemoryEnabled).length;
+  const ltmHasUrl = effectiveLtm.baseUrl.trim().length > 0;
+  const ltmActiveGlobal = Boolean(effectiveLtm.enabled && ltmHasUrl);
 
   return (
     <div className="flex h-full flex-col overflow-y-auto bg-[var(--bg-canvas)] px-4 py-4">
@@ -227,6 +242,76 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
               </div>
             </div>
           </div>
+
+          {activeHostAuthed ? (
+            <button
+              type="button"
+              onClick={() => {
+                if (typeof document !== "undefined") {
+                  document
+                    .getElementById("mobile-ltm-card")
+                    ?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }
+              }}
+              className="porcelain-card col-span-2 flex items-center justify-between gap-3 rounded-[16px] px-3.5 py-3 text-left transition-colors enabled:active:scale-[0.98]"
+            >
+              <div className="flex min-w-0 items-center gap-2.5">
+                <span
+                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] ${
+                    ltmActiveGlobal
+                      ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                      : "bg-[var(--bg-subtle)] text-[var(--text-muted)]"
+                  }`}
+                >
+                  <Brain className="h-4 w-4" />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-[13px] font-semibold text-[var(--text-primary)]">
+                      长期记忆总览
+                    </span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
+                        ltmActiveGlobal
+                          ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                          : ltmHasUrl
+                            ? "bg-[var(--bg-active)] text-[var(--text-muted)]"
+                            : "bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]"
+                      }`}
+                    >
+                      {ltmActiveGlobal ? "已开启" : ltmHasUrl ? "已暂停" : "未配置地址"}
+                    </span>
+                  </div>
+                  <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-[var(--text-muted)]">
+                    <span className="font-mono tabular-nums">
+                      Bots {ltmEnabledBotsCount}/{ltmBots.length}
+                    </span>
+                    <span className="opacity-45">·</span>
+                    <span className="font-mono tabular-nums">
+                      项目 {ltmEnabledProjectsCount}/{ltmActiveProjects.length}
+                    </span>
+                    {ltmActiveGlobal ? (
+                      <>
+                        <span className="opacity-45">·</span>
+                        <span>
+                          {[
+                            effectiveLtm.autoRecall ? "召回" : null,
+                            effectiveLtm.autoRetain ? "沉淀" : null,
+                            effectiveLtm.mcpToolsEnabled ? "MCP" : null,
+                          ]
+                            .filter(Boolean)
+                            .join("/") || "手动"}
+                        </span>
+                      </>
+                    ) : null}
+                  </div>
+                </div>
+              </div>
+              <span className="shrink-0 text-[11.5px] font-medium text-[var(--accent-brand)]">
+                管理
+              </span>
+            </button>
+          ) : null}
         </section>
 
         <PairedHostsSection
@@ -238,6 +323,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
           onSelectHost={handleSelectHost}
           onProbeHost={handleProbe}
         />
+
+        <LongTermMemoryCard activeHostAuthed={activeHostAuthed} />
 
         <SecurityAndCapabilitiesCard
           activeHost={activeHost}

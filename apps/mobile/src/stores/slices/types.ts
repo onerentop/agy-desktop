@@ -1,6 +1,15 @@
 import type {
   BackgroundTaskSummary,
   CliModelLabel,
+  LongTermMemoryBudget,
+  LongTermMemoryConfig,
+  LongTermMemoryListResult,
+  LongTermMemoryMentalModel,
+  LongTermMemoryRecallItem,
+  LongTermMemoryReflectResult,
+  LongTermMemoryTestResult,
+  MemoryBotDisposition,
+  MemoryBotProfile,
   ModelOption,
   OrchestratorSettings,
   PlanApproval,
@@ -157,6 +166,7 @@ export interface SessionSlice {
   sessionOrchestratorOverrides: Record<string, SessionOrchestratorOverride>;
   cliModelLabels: CliModelLabel[];
   backends: RemoteBackendOption[];
+  longTermMemoryConfig: LongTermMemoryConfig | null;
   sessions: Session[];
   activeSessionId: string | null;
   syncing: boolean;
@@ -164,6 +174,70 @@ export interface SessionSlice {
   // Actions: Sessions & Sync
   syncAll: () => Promise<void>;
   loadSessions: () => Promise<Session[]>;
+  loadLongTermMemoryConfig: () => Promise<LongTermMemoryConfig | null>;
+  updateLongTermMemoryConfig: (
+    patch: Partial<LongTermMemoryConfig>,
+  ) => Promise<LongTermMemoryConfig>;
+  updateProjectMemorySettings: (
+    projectId: string,
+    patch: {
+      longTermMemoryEnabled?: boolean;
+      longTermMemoryBankId?: string | null;
+      shareBotMemory?: boolean;
+    },
+  ) => Promise<Project>;
+  testLongTermMemoryConnection: (override?: {
+    baseUrl?: string;
+    apiKey?: string;
+  }) => Promise<LongTermMemoryTestResult>;
+  getLongTermMemorySecretState: () => Promise<{ hasApiKey: boolean }>;
+  saveLongTermMemoryApiKey: (apiKey: string) => Promise<{ hasApiKey: boolean }>;
+  clearLongTermMemoryApiKey: () => Promise<{ hasApiKey: boolean }>;
+  syncLongTermMemoryBankProfile: (input: {
+    bankId: string;
+    mission?: string;
+    disposition?: MemoryBotDisposition;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  listLongTermMemories: (input: {
+    bankId: string;
+    q?: string;
+    type?: string;
+    limit?: number;
+  }) => Promise<LongTermMemoryListResult>;
+  recallLongTermMemories: (input: {
+    bankId: string;
+    query: string;
+    maxTokens?: number;
+    budget?: LongTermMemoryBudget;
+    tags?: string[];
+  }) => Promise<{ items: LongTermMemoryRecallItem[] }>;
+  reflectLongTermMemory: (input: {
+    bankId: string;
+    query: string;
+    budget?: LongTermMemoryBudget;
+    context?: string;
+  }) => Promise<LongTermMemoryReflectResult>;
+  retainLongTermMemory: (input: {
+    bankId: string;
+    content: string;
+    context?: string;
+    documentId?: string;
+    tags?: string[];
+    async?: boolean;
+  }) => Promise<{ ok: boolean; async?: boolean; operationId?: string | null; error?: string }>;
+  invalidateLongTermMemory: (input: {
+    bankId: string;
+    memoryId: string;
+  }) => Promise<{ ok: boolean; error?: string }>;
+  listLongTermMentalModels: (input: {
+    bankId: string;
+  }) => Promise<{ items: LongTermMemoryMentalModel[] }>;
+  refreshLongTermMentalModel: (input: {
+    bankId: string;
+    mentalModelId: string;
+  }) => Promise<{ ok: boolean; operationId?: string | null; error?: string }>;
+  openOrCreateBotSession: (bot: MemoryBotProfile) => Promise<Session>;
+  resetBotConversation: (bot: MemoryBotProfile) => Promise<Session>;
   selectSession: (sessionId: string | null) => Promise<void>;
   createSession: (input: CreateSessionPayload) => Promise<Session>;
   updateSession: (sessionId: string, patch: UpdateSessionPayload) => Promise<Session>;

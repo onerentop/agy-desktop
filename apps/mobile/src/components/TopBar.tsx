@@ -1,5 +1,5 @@
-import { isE2eeCryptoAvailable } from "@agy-desktop/shared";
-import { Gauge, Lock, Menu, Moon, Plus, Sun } from "lucide-react";
+import { DEFAULT_MEMORY_BOT_PROFILE, isE2eeCryptoAvailable } from "@agy-desktop/shared";
+import { Brain, Gauge, Lock, Menu, Moon, Plus, Sun } from "lucide-react";
 import { useMobileStore } from "../stores/mobileStore.ts";
 import { getConnectionStatusMeta } from "../utils/format.ts";
 import { useThemeStore } from "../utils/theme.ts";
@@ -36,6 +36,8 @@ export function TopBar({
   const liveStream = useMobileStore((s) => s.liveStream);
   const pendingApprovalCount = useMobileStore((s) => s.pendingApprovalCount);
   const quotaData = useMobileStore((s) => s.quota.data);
+  const ltmConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const projects = useMobileStore((s) => s.projects);
 
   const theme = useThemeStore((s) => s.theme);
   const toggleTheme = useThemeStore((s) => s.toggleTheme);
@@ -44,6 +46,58 @@ export function TopBar({
   const activeSession = transcriptSession ?? sessions.find((s) => s.id === activeSessionId) ?? null;
   const connMeta = getConnectionStatusMeta(connectionStatus);
   const minQuotaPct = getMinQuotaPercent(quotaData);
+
+  // Compute global + current-session long-term memory badge state
+  const ltmGlobalReady = Boolean(
+    ltmConfig?.enabled && ltmConfig.provider === "hindsight" && ltmConfig.baseUrl.trim().length > 0,
+  );
+  const ltmBadge = (() => {
+    if (!ltmGlobalReady || !ltmConfig) return null;
+    const bots = ltmConfig.bots.length > 0 ? ltmConfig.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const enabledBots = bots.filter((b) => b.memoryEnabled).length;
+    const enabledProjects = projects.filter((p) => !p.archived && p.longTermMemoryEnabled).length;
+    const summaryTitle = `Hindsight 长期记忆已开启 · Bots ${enabledBots}/${bots.length} · 项目 ${enabledProjects}`;
+
+    if (activeSession?.botId) {
+      const bot = bots.find((b) => b.id === activeSession.botId);
+      if (bot?.memoryEnabled) {
+        if (activeSession.memoryPaused) {
+          return {
+            label: "记忆暂停",
+            tone: "paused" as const,
+            title: `${summaryTitle}（当前会话已暂停）`,
+          };
+        }
+        return {
+          label: "记忆中",
+          tone: "active" as const,
+          title: `${summaryTitle}（Bot「${bot.name}」生效中）`,
+        };
+      }
+    } else if (activeSession?.projectId) {
+      const proj = projects.find((p) => p.id === activeSession.projectId);
+      if (proj?.longTermMemoryEnabled) {
+        if (activeSession.memoryPaused) {
+          return {
+            label: "记忆暂停",
+            tone: "paused" as const,
+            title: `${summaryTitle}（当前会话已暂停）`,
+          };
+        }
+        return {
+          label: "记忆中",
+          tone: "active" as const,
+          title: `${summaryTitle}（项目「${proj.name}」生效中）`,
+        };
+      }
+    }
+
+    return {
+      label: `记忆 ${enabledBots + enabledProjects}`,
+      tone: "standby" as const,
+      title: summaryTitle,
+    };
+  })();
 
   const dotClass =
     connMeta.tone === "ok"
@@ -63,8 +117,18 @@ export function TopBar({
           ? "text-[var(--status-warning-fg)]"
           : "text-[var(--status-success-fg)]";
 
+  const activeBot = activeSession?.botId
+    ? ((ltmConfig?.bots?.length ? ltmConfig.bots : [DEFAULT_MEMORY_BOT_PROFILE]).find(
+        (b) => b.id === activeSession.botId,
+      ) ?? null)
+    : null;
+
   const tabTitles: Record<MobileTabId, string> = {
-    chat: activeSession?.title || "选择或新建会话",
+    chat: activeBot
+      ? activeBot.name
+      : activeSession?.title === "New Session"
+        ? "新会话"
+        : activeSession?.title || "选择或新建会话",
     approvals: "审批中心",
     diff: "代码变更",
     hosts: "主机与设置",
@@ -136,6 +200,21 @@ export function TopBar({
                   >
                     <Lock className="h-2.5 w-2.5" />
                     <span>E2EE</span>
+                  </span>
+                ) : null}
+                {ltmBadge ? (
+                  <span
+                    title={ltmBadge.title}
+                    className={`inline-flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-[9.5px] font-semibold ${
+                      ltmBadge.tone === "active"
+                        ? "bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                        : ltmBadge.tone === "paused"
+                          ? "bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]"
+                          : "bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                    }`}
+                  >
+                    <Brain className="h-2.5 w-2.5" />
+                    <span>{ltmBadge.label}</span>
                   </span>
                 ) : null}
               </div>

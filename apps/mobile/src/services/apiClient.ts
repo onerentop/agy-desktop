@@ -1,6 +1,15 @@
 import { extractControlPlaneErrorMessage } from "@agy-desktop/client-runtime";
 import type {
+  AppConfig,
   BackgroundTaskSummary,
+  LongTermMemoryBudget,
+  LongTermMemoryConfig,
+  LongTermMemoryListResult,
+  LongTermMemoryMentalModel,
+  LongTermMemoryRecallItem,
+  LongTermMemoryReflectResult,
+  LongTermMemoryTestResult,
+  MemoryBotDisposition,
   PlanApproval,
   Project,
   QueuedPromptItem,
@@ -73,7 +82,6 @@ export {
 };
 
 export class MobileApiClient extends MobileApiTransportBase {
-
   async pair(code: string, label?: string): Promise<PairResponse> {
     const res = await this.request<PairResponse>("POST", "/api/pair", {
       auth: false,
@@ -190,10 +198,12 @@ export class MobileApiClient extends MobileApiTransportBase {
     const rpcInput: Record<string, unknown> = {
       projectId: input.projectId ?? null,
       ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.backendId !== undefined ? { backendId: input.backendId } : {}),
       ...(input.mode !== undefined ? { mode: input.mode } : {}),
       ...(input.permissionMode !== undefined ? { permissionMode: input.permissionMode } : {}),
       ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
       ...(input.thoughtLevel !== undefined ? { thoughtLevel: input.thoughtLevel } : {}),
+      ...(input.botId !== undefined ? { botId: input.botId } : {}),
     };
     return this.requestRpcWithRestFallback<Session, Session>(
       "sessions:create",
@@ -1034,6 +1044,134 @@ export class MobileApiClient extends MobileApiTransportBase {
           "/api/computer/emergency-stop",
           { body: {} },
         ),
+    );
+  }
+
+  async getLongTermMemoryConfig(): Promise<LongTermMemoryConfig | null> {
+    const cfg = await this.callRpc<AppConfig>("config:get", []);
+    return cfg?.longTermMemory ?? null;
+  }
+
+  async updateLongTermMemoryConfig(next: LongTermMemoryConfig): Promise<LongTermMemoryConfig> {
+    const updated = await this.callRpc<AppConfig>("config:update", [{ longTermMemory: next }]);
+    return updated?.longTermMemory ?? next;
+  }
+
+  async updateProjectMemory(input: {
+    id: string;
+    longTermMemoryEnabled?: boolean;
+    longTermMemoryBankId?: string | null;
+    shareBotMemory?: boolean;
+  }): Promise<Project> {
+    return this.callRpc<Project>("projects:update", [input]);
+  }
+
+  async testLongTermMemoryConnection(override?: {
+    baseUrl?: string;
+    apiKey?: string;
+  }): Promise<LongTermMemoryTestResult> {
+    return this.callRpc<LongTermMemoryTestResult>(
+      "longTermMemory:testConnection",
+      override ? [override] : [],
+    );
+  }
+
+  async getLongTermMemorySecretState(): Promise<{ hasApiKey: boolean }> {
+    return this.callRpc<{ hasApiKey: boolean }>("longTermMemory:getSecretState", []);
+  }
+
+  async saveLongTermMemoryApiKey(apiKey: string): Promise<{ hasApiKey: boolean }> {
+    return this.callRpc<{ hasApiKey: boolean }>("longTermMemory:saveApiKey", [apiKey]);
+  }
+
+  async clearLongTermMemoryApiKey(): Promise<{ hasApiKey: boolean }> {
+    return this.callRpc<{ hasApiKey: boolean }>("longTermMemory:clearApiKey", []);
+  }
+
+  async syncLongTermMemoryBankProfile(input: {
+    bankId: string;
+    mission?: string;
+    disposition?: MemoryBotDisposition;
+  }): Promise<{ ok: boolean; error?: string }> {
+    return this.callRpc<{ ok: boolean; error?: string }>("longTermMemory:syncBankProfile", [input]);
+  }
+
+  async listLongTermMemories(input: {
+    bankId: string;
+    q?: string;
+    type?: string;
+    limit?: number;
+  }): Promise<LongTermMemoryListResult> {
+    return this.callRpc<LongTermMemoryListResult>("longTermMemory:listMemories", [input], {
+      timeoutMs: 15_000,
+    });
+  }
+
+  async recallLongTermMemories(input: {
+    bankId: string;
+    query: string;
+    maxTokens?: number;
+    budget?: LongTermMemoryBudget;
+    tags?: string[];
+  }): Promise<{ items: LongTermMemoryRecallItem[] }> {
+    return this.callRpc<{ items: LongTermMemoryRecallItem[] }>("longTermMemory:recall", [input], {
+      timeoutMs: 25_000,
+    });
+  }
+
+  async reflectLongTermMemory(input: {
+    bankId: string;
+    query: string;
+    budget?: LongTermMemoryBudget;
+    context?: string;
+  }): Promise<LongTermMemoryReflectResult> {
+    return this.callRpc<LongTermMemoryReflectResult>("longTermMemory:reflect", [input], {
+      timeoutMs: 45_000,
+    });
+  }
+
+  async retainLongTermMemory(input: {
+    bankId: string;
+    content: string;
+    context?: string;
+    documentId?: string;
+    tags?: string[];
+    async?: boolean;
+  }): Promise<{ ok: boolean; async?: boolean; operationId?: string | null; error?: string }> {
+    return this.callRpc<{
+      ok: boolean;
+      async?: boolean;
+      operationId?: string | null;
+      error?: string;
+    }>("longTermMemory:retain", [input], { timeoutMs: 15_000 });
+  }
+
+  async invalidateLongTermMemory(input: {
+    bankId: string;
+    memoryId: string;
+  }): Promise<{ ok: boolean; error?: string }> {
+    return this.callRpc<{ ok: boolean; error?: string }>("longTermMemory:invalidateMemory", [
+      input,
+    ]);
+  }
+
+  async listLongTermMentalModels(input: {
+    bankId: string;
+  }): Promise<{ items: LongTermMemoryMentalModel[] }> {
+    return this.callRpc<{ items: LongTermMemoryMentalModel[] }>(
+      "longTermMemory:listMentalModels",
+      [input],
+      { timeoutMs: 15_000 },
+    );
+  }
+
+  async refreshLongTermMentalModel(input: {
+    bankId: string;
+    mentalModelId: string;
+  }): Promise<{ ok: boolean; operationId?: string | null; error?: string }> {
+    return this.callRpc<{ ok: boolean; operationId?: string | null; error?: string }>(
+      "longTermMemory:refreshMentalModel",
+      [input],
     );
   }
 }
