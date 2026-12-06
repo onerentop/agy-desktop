@@ -1,4 +1,4 @@
-import type { TranscriptBlock } from "@agy-desktop/shared";
+import { extractMemoryAttributionFromPayload, type TranscriptBlock } from "@agy-desktop/shared";
 import { Check, Copy, FileText, Quote, Volume2, VolumeX } from "lucide-react";
 import { memo, useState } from "react";
 import { MarkdownView } from "../../components/MarkdownView.tsx";
@@ -6,6 +6,7 @@ import { MobileToolImageGallery } from "../../components/MobileToolImageGallery.
 import { showToast } from "../../components/ToastHost.tsx";
 import { getMobileBridge } from "../../services/nativeBridge.ts";
 import { useMobileStore } from "../../stores/mobileStore.ts";
+import { MobileMemoryAttributionBadge } from "./MobileMemoryAttributionBadge.tsx";
 
 export function buildQuoteExcerpt(rawText: string): string {
   const compact = rawText.replace(/\r\n/g, "\n").trim();
@@ -129,11 +130,15 @@ export const TranscriptBlockView = memo(function TranscriptBlockView({
         showToast("复制失败，请长按文本手动选择", "warn");
       }
     };
+    const memoryAttribution = extractMemoryAttributionFromPayload(payload);
     return (
       <div
         data-block-id={block.id}
         className={`min-w-0 py-0.5 transition-[box-shadow,background-color] [content-visibility:auto] ${highlightRing}`}
       >
+        {memoryAttribution ? (
+          <MobileMemoryAttributionBadge attribution={memoryAttribution} />
+        ) : null}
         <MarkdownView text={text} />
         <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
           <button

@@ -22,7 +22,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { type KeyboardEvent, useCallback, useEffect, useState } from "react";
+import { type KeyboardEvent, useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { showToast } from "../../components/ToastHost.tsx";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose.ts";
@@ -102,11 +102,37 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   const [expandedModelIds, setExpandedModelIds] = useState<Record<string, boolean>>({});
   const [refreshingModelId, setRefreshingModelId] = useState<string | null>(null);
 
+  const memoriesReqSeqRef = useRef(0);
+  const modelsReqSeqRef = useRef(0);
+  const reflectReqSeqRef = useRef(0);
+  const prevBankIdRef = useRef(bankId);
+
   useEscapeToClose(true, onClose);
+
+  // Reset transient query/results when switching target bankId
+  useEffect(() => {
+    if (prevBankIdRef.current === bankId) return;
+    prevBankIdRef.current = bankId;
+    memoriesReqSeqRef.current += 1;
+    modelsReqSeqRef.current += 1;
+    reflectReqSeqRef.current += 1;
+    setQuery("");
+    setMode("list");
+    setItems([]);
+    setTotalCount(null);
+    setModels([]);
+    setReflectResult(null);
+    setErrorMsg(null);
+    setConfirmInvalidateId(null);
+    setLoading(false);
+    setLoadingModels(false);
+    setReflecting(false);
+  }, [bankId]);
 
   const loadMemories = useCallback(
     async (searchText: string) => {
       if (!globalReady) return;
+      const seq = ++memoriesReqSeqRef.current;
       const trimmed = searchText.trim();
       setLoading(true);
       setErrorMsg(null);
@@ -118,6 +144,7 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
             bankId,
             query: trimmed,
           });
+          if (seq !== memoriesReqSeqRef.current) return;
           setItems(res.items);
           setTotalCount(res.items.length);
         } else {
@@ -126,14 +153,18 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
             bankId,
             limit: 30,
           });
+          if (seq !== memoriesReqSeqRef.current) return;
           setItems(res.items);
           setTotalCount(res.total);
         }
       } catch (err) {
+        if (seq !== memoriesReqSeqRef.current) return;
         const msg = err instanceof Error ? err.message : String(err);
         setErrorMsg(msg);
       } finally {
-        setLoading(false);
+        if (seq === memoriesReqSeqRef.current) {
+          setLoading(false);
+        }
       }
     },
     [globalReady, bankId, listLongTermMemories, recallLongTermMemories],
@@ -141,15 +172,20 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
 
   const loadModels = useCallback(async () => {
     if (!globalReady) return;
+    const seq = ++modelsReqSeqRef.current;
     setLoadingModels(true);
     setErrorMsg(null);
     try {
       const res = await listLongTermMentalModels({ bankId });
+      if (seq !== modelsReqSeqRef.current) return;
       setModels(res.items);
     } catch (err) {
+      if (seq !== modelsReqSeqRef.current) return;
       setErrorMsg(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoadingModels(false);
+      if (seq === modelsReqSeqRef.current) {
+        setLoadingModels(false);
+      }
     }
   }, [globalReady, bankId, listLongTermMentalModels]);
 
@@ -172,6 +208,7 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
       showToast("请输入需要深度反思的问题", "warn");
       return;
     }
+    const seq = ++reflectReqSeqRef.current;
     setReflecting(true);
     setErrorMsg(null);
     setEvidenceExpanded(false);
@@ -181,13 +218,17 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
         query: q,
         budget: reflectBudget,
       });
+      if (seq !== reflectReqSeqRef.current) return;
       setReflectResult(res);
     } catch (err) {
+      if (seq !== reflectReqSeqRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       setErrorMsg(msg);
       showToast(msg, "error");
     } finally {
-      setReflecting(false);
+      if (seq === reflectReqSeqRef.current) {
+        setReflecting(false);
+      }
     }
   };
 

@@ -66,10 +66,14 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const [saving, setSaving] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [createdBot, setCreatedBot] = useState<MemoryBotProfile | null>(null);
+
+  const activeBot = editingBot ?? createdBot;
 
   useEffect(() => {
     setConfirmDelete(false);
     setActiveTemplateId(null);
+    setCreatedBot(null);
     if (isNew) {
       setName("");
       setBankId("");
@@ -100,8 +104,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const previewBankId = resolveBotBankId(
     {
       id:
-        editingBot?.id ??
-        (name.trim() ? makeMobileBotId(name).replace(/-[a-z0-9]{4}$/, "") : "bot"),
+        activeBot?.id ?? (name.trim() ? makeMobileBotId(name).replace(/-[a-z0-9]{4}$/, "") : "bot"),
       bankId: bankId.trim(),
     },
     prefix,
@@ -143,11 +146,13 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     }
 
     const now = Date.now();
-    const existing = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const latestCfg =
+      useMobileStore.getState().longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const existing = latestCfg.bots.length > 0 ? latestCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
     let savedBot: MemoryBotProfile;
     let nextBots: MemoryBotProfile[];
 
-    if (isNew) {
+    if (!activeBot) {
       savedBot = {
         id: makeMobileBotId(trimmedName),
         name: trimmedName,
@@ -166,9 +171,9 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         updatedAt: now,
       };
       nextBots = [...existing, savedBot];
-    } else if (editingBot) {
+    } else {
       savedBot = {
-        ...editingBot,
+        ...activeBot,
         name: trimmedName,
         description: description.trim(),
         systemPrompt: systemPrompt.trim(),
@@ -179,21 +184,29 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         pinned,
         updatedAt: now,
       };
-      nextBots = existing.map((b) => (b.id === editingBot.id ? savedBot : b));
-    } else {
-      return null;
+      const found = existing.some((b) => b.id === activeBot.id);
+      nextBots = found
+        ? existing.map((b) => (b.id === activeBot.id ? savedBot : b))
+        : [...existing, savedBot];
     }
 
     await updateLongTermMemoryConfig({ bots: nextBots });
+    if (isNew) {
+      setCreatedBot(savedBot);
+    }
     return savedBot;
   };
 
   const handleSave = async () => {
     setSaving(true);
+    const creatingFirstTime = isNew && !createdBot;
     try {
       const saved = await persistBotDraft();
       if (!saved) return;
-      showToast(isNew ? `已创建 Bot「${saved.name}」` : `已保存「${saved.name}」人设`, "success");
+      showToast(
+        creatingFirstTime ? `已创建 Bot「${saved.name}」` : `已保存「${saved.name}」人设`,
+        "success",
+      );
       onSaved?.(saved);
       onClose();
     } catch (err) {
@@ -242,7 +255,9 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     }
     setSaving(true);
     try {
-      const remaining = cfg.bots.filter((b) => b.id !== editingBot.id);
+      const latestCfg =
+        useMobileStore.getState().longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+      const remaining = latestCfg.bots.filter((b) => b.id !== editingBot.id);
       await updateLongTermMemoryConfig({
         bots: remaining.length > 0 ? remaining : [DEFAULT_MEMORY_BOT_PROFILE],
       });

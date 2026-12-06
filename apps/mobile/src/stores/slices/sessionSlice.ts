@@ -304,10 +304,19 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   },
 
   async resetBotConversation(bot: MemoryBotProfile): Promise<Session> {
-    const existing = get().sessions.filter(
+    const state = get();
+    const existing = state.sessions.filter(
       (s) => !s.archived && !s.isScheduled && !s.parentSessionId && s.botId === bot.id,
     );
     for (const sess of existing) {
+      const isRunning =
+        sess.workerStatus === "running" ||
+        (sess.id === state.activeSessionId && state.transcript.isRunning);
+      if (isRunning) {
+        await get()
+          .cancelTurn(sess.id)
+          .catch(() => {});
+      }
       await get().updateSession(sess.id, { archived: true });
     }
     return get().createSession({

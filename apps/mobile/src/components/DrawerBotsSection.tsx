@@ -44,6 +44,7 @@ export function DrawerBotsSection({
 }: DrawerBotsSectionProps) {
   const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
+  const transcriptRunning = useMobileStore((s) => s.transcript.isRunning);
   const openOrCreateBotSession = useMobileStore((s) => s.openOrCreateBotSession);
   const resetBotConversation = useMobileStore((s) => s.resetBotConversation);
 
@@ -111,6 +112,13 @@ export function DrawerBotsSection({
   };
 
   if (memoryBots.length === 0) return null;
+
+  const isActionBotRunning = Boolean(
+    actionBot &&
+      (sessionsByBotId.get(actionBot.id) ?? []).some(
+        (s) => s.workerStatus === "running" || (s.id === activeSessionId && transcriptRunning),
+      ),
+  );
 
   const actionSheet = actionBot ? (
     <div className="fixed inset-0 z-50 flex flex-col justify-end">
@@ -192,10 +200,16 @@ export function DrawerBotsSection({
             )}
             <div className="min-w-0 flex-1">
               <div className="text-[13.5px] font-semibold">
-                {confirmReset ? "再次点击确认重置当前对话" : "重置 / 清空当前对话"}
+                {confirmReset
+                  ? isActionBotRunning
+                    ? "再次点击中止生成并重置对话"
+                    : "再次点击确认重置当前对话"
+                  : "重置 / 清空当前对话"}
               </div>
               <div className="text-[11px] opacity-80">
-                归档旧聊天记录并开启干净窗口，远端 Hindsight 长期记忆不受影响
+                {isActionBotRunning
+                  ? "该 Bot 正在回复中，确认后将先中止当前生成并归档旧记录，远端长期记忆不受影响"
+                  : "归档旧聊天记录并开启干净窗口，远端 Hindsight 长期记忆不受影响"}
               </div>
             </div>
           </button>

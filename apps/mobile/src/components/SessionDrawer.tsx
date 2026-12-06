@@ -1,4 +1,9 @@
-import type { Project, Session } from "@agy-desktop/shared";
+import {
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type Project,
+  type Session,
+} from "@agy-desktop/shared";
 import {
   Archive,
   ArrowUpDown,
@@ -352,8 +357,14 @@ export function SessionDrawer({
       sortMode,
     );
 
+    const ltmCfg = longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const activeBots = ltmCfg.bots.length > 0 ? ltmCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const validBotIdSet = new Set(activeBots.map((b) => b.id));
+
     const temp = sortSessions(
-      filteredRoots.filter((s) => s.projectId === null && !s.botId && !s.pinned),
+      filteredRoots.filter(
+        (s) => s.projectId === null && (!s.botId || !validBotIdSet.has(s.botId)) && !s.pinned,
+      ),
       sortMode,
     );
 
@@ -430,6 +441,7 @@ export function SessionDrawer({
     isSessionRunning,
     subagentSummaryByParentId,
     approvalCountsBySession,
+    longTermMemoryConfig,
   ]);
 
   const sessionsByBotId = useMemo(() => {
