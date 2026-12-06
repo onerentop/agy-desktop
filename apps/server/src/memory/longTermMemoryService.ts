@@ -569,6 +569,7 @@ export class LongTermMemoryService {
     turnId: string;
     userText: string;
     assistantText: string;
+    overrideBotId?: string | null;
   }): void {
     void (async () => {
       try {
@@ -576,7 +577,10 @@ export class LongTermMemoryService {
           .call("session.get", { id: input.sessionId })
           .catch(() => null);
         if (!session || session.archived) return;
-        const { state } = await this.resolveSessionState(session);
+        const effectiveSession = input.overrideBotId?.trim()
+          ? { ...session, botId: input.overrideBotId.trim() }
+          : session;
+        const { state } = await this.resolveSessionState(effectiveSession);
         if (!state.active || !state.autoRetain || !state.primaryBankId) return;
 
         const content = prepareTurnContentForRetain({

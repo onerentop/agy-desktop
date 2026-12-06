@@ -41,6 +41,12 @@ import {
 } from "../promptContext.ts";
 import type { SecretStore } from "../secrets.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
+import {
+  dispatchMultiBotGroupPrompt,
+  filterMcpServersForBot,
+  filterSkillsForBot,
+  resolveEffectiveBotSession,
+} from "./botTurnHelpers.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
 import type { ToolImageApprovalTracker } from "./toolImageApproval.ts";
 import {
@@ -206,12 +212,31 @@ export class TurnExecutionRunner {
       return { turnId: item.id, queued: true };
     }
 
+    if (session.participantBotIds && session.participantBotIds.length >= 2) {
+      const cfg = await deps.vault.getConfig();
+      const groupResult = await dispatchMultiBotGroupPrompt({
+        input,
+        session,
+        cfg,
+        getSession: (id) => deps.host.call("session.get", { id }),
+        listTranscript: (sessionId) => deps.host.call("transcript.list", { sessionId }),
+        executeTurn: (i, onDone, o, s) => this.executeTurn(i, onDone, o, s),
+        runTurnAndWait: (i, o) => this.runTurnAndWait(i, o),
+      });
+      if (groupResult) return groupResult;
+    }
+
     return await this.executeTurn(input, undefined, undefined, session);
   }
 
   async runTurnAndWait(
     input: SendPromptInput,
-    opts?: { overrideSubagent?: CustomSubagent | null },
+    opts?: {
+      overrideSubagent?: CustomSubagent | null;
+      overrideBotId?: string | null;
+      skipUserMessageBlock?: boolean;
+      extraPromptPrefix?: string;
+    },
   ): Promise<{
     turnId: string;
     status: "completed" | "cancelled" | "error";
@@ -240,7 +265,12 @@ export class TurnExecutionRunner {
   async executeTurn(
     input: SendPromptInput,
     onComplete?: (res: { status: "completed" | "cancelled" | "error"; error?: string }) => void,
-    opts?: { overrideSubagent?: CustomSubagent | null },
+    opts?: {
+      overrideSubagent?: CustomSubagent | null;
+      overrideBotId?: string | null;
+      skipUserMessageBlock?: boolean;
+      extraPromptPrefix?: string;
+    },
     prefetchedSession?: Session,
   ): Promise<{ turnId: string }> {
     const { deps } = this;
@@ -257,13 +287,18 @@ export class TurnExecutionRunner {
     deps.cancelledStartingSessions.delete(input.sessionId);
     let turnEnteredActive = false;
     try {
-      const [cfg, session] = await Promise.all([
+      const [cfg, rawSession] = await Promise.all([
         deps.vault.getConfig(),
         prefetchedSession
           ? Promise.resolve(prefetchedSession)
           : deps.host.call("session.get", { id: input.sessionId }),
       ]);
-      if (!session) throw new Error("Session not found");
+      if (!rawSession) throw new Error("Session not found");
+      const { effectiveSession: session, activeBot } = resolveEffectiveBotSession(
+        rawSession,
+        cfg,
+        opts?.overrideBotId,
+      );
 
       const sessionBackend = await deps.vault.resolveSessionBackendConfig(session, cfg);
       const isAntigravityBackend = sessionBackend.kind === "antigravity";
@@ -408,27 +443,32 @@ export class TurnExecutionRunner {
         text: input.text,
         attachments: input.attachments ?? [],
       };
-      const turn = await deps.host
-        .call("turn.startWithUserMessage", {
-          sessionId: input.sessionId,
-          preTreeOid: null,
-          payload: userPayload,
-        })
-        .then((res) => res.turn)
-        .catch(async () => {
-          const fallbackTurn = await deps.host.call("turn.start", {
+      const turn = opts?.skipUserMessageBlock
+        ? await deps.host.call("turn.start", {
             sessionId: input.sessionId,
             preTreeOid: null,
-          });
-          await deps.host.call("transcript.appendBlock", {
-            sessionId: input.sessionId,
-            turnId: fallbackTurn.id,
-            role: "user",
-            kind: "text",
-            payload: userPayload,
-          });
-          return fallbackTurn;
-        });
+          })
+        : await deps.host
+            .call("turn.startWithUserMessage", {
+              sessionId: input.sessionId,
+              preTreeOid: null,
+              payload: userPayload,
+            })
+            .then((res) => res.turn)
+            .catch(async () => {
+              const fallbackTurn = await deps.host.call("turn.start", {
+                sessionId: input.sessionId,
+                preTreeOid: null,
+              });
+              await deps.host.call("transcript.appendBlock", {
+                sessionId: input.sessionId,
+                turnId: fallbackTurn.id,
+                role: "user",
+                kind: "text",
+                payload: userPayload,
+              });
+              return fallbackTurn;
+            });
       deps.toolImageApproval.approveImageAttachments(input.attachments, effectiveWorkspacePath);
 
       let autoTitleSeed: TurnAccumulator["autoTitleSeed"];
@@ -505,6 +545,8 @@ export class TurnExecutionRunner {
         accumulatedActiveDecodeMs: 0,
         autoTitleSeed,
         userPromptText: input.text,
+        speakerBotId: opts?.overrideBotId ? (activeBot?.id ?? opts.overrideBotId) : null,
+        speakerBotName: opts?.overrideBotId ? (activeBot?.name ?? null) : null,
       };
       if (onComplete) {
         const list = deps.turnCompletionWaiters.get(turn.id) ?? [];
@@ -571,12 +613,13 @@ export class TurnExecutionRunner {
             ? deps.vault.getCachedSubagents(effectiveWorkspacePath)
             : Promise.resolve([]);
 
-          const [userMcpServers, activeProfile] = await Promise.all([
+          const [rawUserMcpServers, activeProfile] = await Promise.all([
             deps.vault.getCachedUserMcpServers(session.projectId),
             needsInitialAntigravity
               ? deps.vault.getActiveProfileRecord()
               : Promise.resolve<AuthProfile | null>(null),
           ]);
+          const userMcpServers = filterMcpServersForBot(rawUserMcpServers, activeBot);
           const builtInMcpServers = deps.getBuiltInMcpServers?.(input.sessionId) ?? [];
           const existingMcpNames = new Set(userMcpServers.map((s) => s.name.trim().toLowerCase()));
           const mcpServers: AcpMcpServerInput[] = [
@@ -853,15 +896,20 @@ export class TurnExecutionRunner {
             }
           }
 
-          let workingText = input.text;
+          let workingText = opts?.extraPromptPrefix
+            ? `${opts.extraPromptPrefix}${input.text}`
+            : input.text;
           let activeSkill = null;
           if (skillMatch) {
+            const allowedSkills = filterSkillsForBot(allSkills, activeBot);
             activeSkill =
-              allSkills.find(
+              allowedSkills.find(
                 (s) => s.enabled && s.name.toLowerCase() === skillMatch.skillName.toLowerCase(),
               ) ?? null;
             if (activeSkill && skillMatch.restText) {
-              workingText = skillMatch.restText;
+              workingText = opts?.extraPromptPrefix
+                ? `${opts.extraPromptPrefix}${skillMatch.restText}`
+                : skillMatch.restText;
             }
           }
 

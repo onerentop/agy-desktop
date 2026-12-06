@@ -74,6 +74,7 @@ export class BotGatewayService {
     },
   };
   private chatSessionMap = new Map<string, string>();
+  private chatBotOverrideMap = new Map<string, string | null>();
   private sessionToChatMap = new Map<string, { channel: BotChannelKind; chatId: string }>();
   private seenEventIds = new Map<string, number>();
   private processedApprovalIds = new Set<string>();
@@ -211,20 +212,111 @@ export class BotGatewayService {
     return false;
   }
 
+  private async sendChannelReply(
+    kind: BotChannelKind,
+    chatId: string,
+    text: string,
+  ): Promise<void> {
+    const adapter = kind === "telegram" ? this.telegramAdapter : this.feishuAdapter;
+    const res = await adapter.sendReply(chatId, text).catch((err) => ({
+      ok: false,
+      error: err instanceof Error ? err.message : String(err),
+    }));
+    if (!res.ok && res.error) {
+      this.status[kind].lastError = res.error;
+    }
+  }
+
   private async dispatchInboundMessage(
     kind: BotChannelKind,
     msg: BotInboundMessage,
   ): Promise<void> {
     const key = `${kind}:${msg.chatId}`;
+    const trimmed = msg.text.trim();
+    const channelDefaultBotId =
+      kind === "telegram"
+        ? (this.config.telegram.defaultBotId ?? null)
+        : (this.config.feishu.defaultBotId ?? null);
+
+    // Support `/bot` and `/bot <name|id|clear>` command directly inside Feishu / Telegram chats
+    if (/^\/bot(?:\s|$)/i.test(trimmed)) {
+      const arg = trimmed.replace(/^\/bot\s*/i, "").trim();
+      const appCfg = await this.agent.getConfig().catch(() => null);
+      const bots = appCfg?.longTermMemory?.bots ?? [];
+      const currentBotId = this.chatBotOverrideMap.has(key)
+        ? (this.chatBotOverrideMap.get(key) ?? null)
+        : channelDefaultBotId;
+      const currentBot = bots.find((b) => b.id === currentBotId) ?? null;
+
+      if (!arg || arg.toLowerCase() === "list") {
+        const lines = bots.map((b) => `${b.id === currentBotId ? "👉 " : "• "}${b.name} (${b.id})`);
+        const reply = [
+          `当前绑定 Bot：${currentBot ? `${currentBot.name} (${currentBot.id})` : "无（普通项目模式）"}`,
+          lines.length > 0 ? `可用 Bot：\n${lines.join("\n")}` : "暂无已配置的 Bot。",
+          "发送 `/bot <名称或ID>` 切换 Bot，发送 `/bot none` 恢复普通模式。",
+        ].join("\n\n");
+        await this.sendChannelReply(kind, msg.chatId, reply);
+        return;
+      }
+
+      if (["none", "clear", "off", "无"].includes(arg.toLowerCase())) {
+        this.chatBotOverrideMap.set(key, null);
+        this.chatSessionMap.delete(key);
+        await this.sendChannelReply(
+          kind,
+          msg.chatId,
+          "已取消当前聊天的 Bot 绑定，恢复普通会话模式。",
+        );
+        return;
+      }
+
+      const lowerArg = arg.toLowerCase();
+      const matched = bots.find(
+        (b) =>
+          b.id.toLowerCase() === lowerArg ||
+          b.name.toLowerCase() === lowerArg ||
+          b.name.toLowerCase().includes(lowerArg),
+      );
+      if (!matched) {
+        await this.sendChannelReply(
+          kind,
+          msg.chatId,
+          `未找到匹配「${arg}」的 Bot，可发送 \`/bot list\` 查看可用列表。`,
+        );
+        return;
+      }
+      this.chatBotOverrideMap.set(key, matched.id);
+      this.chatSessionMap.delete(key);
+      await this.sendChannelReply(
+        kind,
+        msg.chatId,
+        `已切换当前聊天至 Bot「${matched.name}」${matched.description ? `：${matched.description}` : ""}`,
+      );
+      return;
+    }
+
+    const activeBotId = this.chatBotOverrideMap.has(key)
+      ? (this.chatBotOverrideMap.get(key) ?? null)
+      : channelDefaultBotId;
     let sessionId = this.chatSessionMap.get(key);
     if (!sessionId) {
       const projectId =
         kind === "telegram"
           ? this.config.telegram.defaultProjectId
           : this.config.feishu.defaultProjectId;
+      const appCfg = activeBotId ? await this.agent.getConfig().catch(() => null) : null;
+      const boundBot = activeBotId
+        ? (appCfg?.longTermMemory?.bots?.find((b) => b.id === activeBotId) ?? null)
+        : null;
+      const channelLabel = kind === "telegram" ? "Telegram" : "Feishu";
       const created = await this.host.call("session.create", {
-        projectId,
-        title: `[${kind === "telegram" ? "Telegram" : "Feishu"}] ${msg.senderName ?? msg.chatId}`,
+        projectId: boundBot ? null : projectId,
+        botId: boundBot ? boundBot.id : undefined,
+        backendId: boundBot?.backendId ?? undefined,
+        modelId: boundBot?.modelId ?? undefined,
+        title: boundBot
+          ? `[${channelLabel} · ${boundBot.name}] ${msg.senderName ?? msg.chatId}`
+          : `[${channelLabel}] ${msg.senderName ?? msg.chatId}`,
       });
       sessionId = created.id;
       this.chatSessionMap.set(key, sessionId);

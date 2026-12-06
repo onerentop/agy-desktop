@@ -536,10 +536,14 @@ export class StreamPersistenceService {
     acc.textBlockId = null;
     acc.textContent = "";
     if (content) {
-      const payload: Record<string, unknown> =
-        acc.memoryAttribution && acc.memoryAttributionBlockId === blockId
-          ? { text: content, memoryAttribution: acc.memoryAttribution }
-          : { text: content };
+      const payload: Record<string, unknown> = { text: content };
+      if (acc.memoryAttribution && acc.memoryAttributionBlockId === blockId) {
+        payload.memoryAttribution = acc.memoryAttribution;
+      }
+      if (acc.speakerBotId) {
+        payload.speakerBotId = acc.speakerBotId;
+        if (acc.speakerBotName) payload.speakerBotName = acc.speakerBotName;
+      }
       await this.ctx.host
         .call("transcript.updateBlock", {
           id: blockId,
@@ -560,9 +564,14 @@ export class StreamPersistenceService {
       acc.totalTextContent += event.delta;
       if (!acc.textBlockId) {
         const attachAttribution = Boolean(acc.memoryAttribution && !acc.memoryAttributionBlockId);
-        const payload: Record<string, unknown> = attachAttribution
-          ? { text: acc.textContent, memoryAttribution: acc.memoryAttribution }
-          : { text: acc.textContent };
+        const payload: Record<string, unknown> = { text: acc.textContent };
+        if (attachAttribution) {
+          payload.memoryAttribution = acc.memoryAttribution;
+        }
+        if (acc.speakerBotId) {
+          payload.speakerBotId = acc.speakerBotId;
+          if (acc.speakerBotName) payload.speakerBotName = acc.speakerBotName;
+        }
         const block = await this.ctx.host
           .call("transcript.appendBlock", {
             sessionId: acc.sessionId,

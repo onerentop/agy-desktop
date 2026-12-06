@@ -128,12 +128,16 @@ export async function finalizeTurnExecution(
     }
   }
 
-  // Flush final text/thinking blocks (preserve attached memoryAttribution on the anchor block)
+  // Flush final text/thinking blocks (preserve attached memoryAttribution and speakerBot metadata)
   if (acc.textBlockId && acc.textContent) {
-    const finalTextPayload: Record<string, unknown> =
-      acc.memoryAttribution && acc.memoryAttributionBlockId === acc.textBlockId
-        ? { text: acc.textContent, memoryAttribution: acc.memoryAttribution }
-        : { text: acc.textContent };
+    const finalTextPayload: Record<string, unknown> = { text: acc.textContent };
+    if (acc.memoryAttribution && acc.memoryAttributionBlockId === acc.textBlockId) {
+      finalTextPayload.memoryAttribution = acc.memoryAttribution;
+    }
+    if (acc.speakerBotId) {
+      finalTextPayload.speakerBotId = acc.speakerBotId;
+      if (acc.speakerBotName) finalTextPayload.speakerBotName = acc.speakerBotName;
+    }
     await deps.host
       .call("transcript.updateBlock", {
         id: acc.textBlockId,
@@ -224,6 +228,7 @@ export async function finalizeTurnExecution(
         turnId: acc.turnId,
         userText: rawUserText,
         assistantText: finalAssistantText,
+        overrideBotId: acc.speakerBotId ?? undefined,
       });
     }
   }

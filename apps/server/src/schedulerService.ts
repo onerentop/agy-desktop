@@ -126,6 +126,7 @@ export class SchedulerService {
   async createTask(input: {
     name: string;
     projectId?: string | null;
+    botId?: string | null;
     prompt: string;
     scheduleKind: ScheduleKind;
     intervalMinutes?: number | null;
@@ -172,6 +173,7 @@ export class SchedulerService {
     id: string;
     name?: string;
     projectId?: string | null;
+    botId?: string | null;
     prompt?: string;
     scheduleKind?: ScheduleKind;
     intervalMinutes?: number | null;
@@ -302,6 +304,15 @@ export class SchedulerService {
         };
       }
 
+      // Resolve bound Bot profile (if task is attached to a Bot Routine)
+      const targetBotId = task.botId?.trim() || null;
+      const appCfg = targetBotId ? await this.agent.getConfig().catch(() => null) : null;
+      const boundBot = targetBotId
+        ? (appCfg?.longTermMemory?.bots?.find((b) => b.id === targetBotId) ?? null)
+        : null;
+      const effectiveModelId = task.modelId ?? boundBot?.modelId ?? null;
+      const effectiveBackendId = boundBot?.backendId ?? undefined;
+
       // Resolve or create scheduled session according to sessionStrategy
       let sessionId: string | null = null;
       if (task.sessionStrategy === "reuse" && task.boundSessionId) {
@@ -315,21 +326,25 @@ export class SchedulerService {
               id: existingSession.id,
               mode: task.sessionMode,
               permissionMode: task.permissionMode,
-              modelId: task.modelId,
+              modelId: effectiveModelId,
               thoughtLevel: task.thoughtLevel,
+              ...(targetBotId ? { botId: targetBotId } : {}),
             })
             .catch(() => {});
         }
       }
 
       if (!sessionId) {
+        const titlePrefix = boundBot ? `[Routine · ${boundBot.name}]` : "[Scheduled]";
         const createdSession = await this.host.call("session.create", {
           projectId: task.projectId,
-          title: `[Scheduled] ${task.name}`,
+          title: `${titlePrefix} ${task.name}`,
           mode: task.sessionMode,
           permissionMode: task.permissionMode,
-          modelId: task.modelId,
+          modelId: effectiveModelId,
           thoughtLevel: task.thoughtLevel,
+          backendId: effectiveBackendId,
+          botId: targetBotId,
           isScheduled: true,
           scheduledTaskId: task.id,
         });

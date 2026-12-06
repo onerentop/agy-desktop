@@ -64,10 +64,24 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         modelId?: string | null;
         thoughtLevel?: string | null;
         botId?: string | null;
+        participantBotIds?: string[];
         memoryPaused?: boolean;
       },
     ) => {
-      const created = await host.call("session.create", input);
+      let resolvedInput = input;
+      const primaryBotId = input.botId?.trim() || input.participantBotIds?.[0]?.trim() || null;
+      if (primaryBotId && (!input.backendId || !input.modelId)) {
+        const cfg = await agent.getConfig().catch(() => null);
+        const bot = cfg?.longTermMemory?.bots?.find((b) => b.id === primaryBotId) ?? null;
+        if (bot) {
+          resolvedInput = {
+            ...input,
+            backendId: input.backendId ?? bot.backendId ?? undefined,
+            modelId: input.modelId ?? bot.modelId ?? undefined,
+          };
+        }
+      }
+      const created = await host.call("session.create", resolvedInput);
       void agent.prewarm().catch(() => {});
       return created;
     },
@@ -89,6 +103,7 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         titleSource?: "auto" | "user";
         customModeId?: string | null;
         botId?: string | null;
+        participantBotIds?: string[];
         memoryPaused?: boolean;
       },
     ) => {

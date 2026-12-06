@@ -160,6 +160,8 @@ export interface TurnAccumulator {
   userPromptText?: string;
   memoryAttribution?: MemoryAttribution | null;
   memoryAttributionBlockId?: string | null;
+  speakerBotId?: string | null;
+  speakerBotName?: string | null;
   cancelled?: boolean;
   finalized?: boolean;
   cancelForceTimer?: ReturnType<typeof setTimeout>;

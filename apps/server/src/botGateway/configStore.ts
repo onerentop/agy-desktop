@@ -15,6 +15,7 @@ export const DEFAULT_BOT_GATEWAY_CONFIG: BotGatewayConfig = {
     botToken: "",
     allowedChatIds: [],
     defaultProjectId: null,
+    defaultBotId: null,
     pollIntervalSec: 5,
   },
   feishu: {
@@ -25,6 +26,7 @@ export const DEFAULT_BOT_GATEWAY_CONFIG: BotGatewayConfig = {
     webhookUrl: "",
     allowedChatIds: [],
     defaultProjectId: null,
+    defaultBotId: null,
   },
 };
 

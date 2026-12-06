@@ -260,6 +260,7 @@ export function registerExtensionsHandlers(ctx: IpcHandlerContext): void {
       input: {
         name: string;
         projectId?: string | null;
+        botId?: string | null;
         prompt: string;
         scheduleKind: ScheduleKind;
         intervalMinutes?: number | null;
@@ -283,6 +284,7 @@ export function registerExtensionsHandlers(ctx: IpcHandlerContext): void {
         id: string;
         name?: string;
         projectId?: string | null;
+        botId?: string | null;
         prompt?: string;
         scheduleKind?: ScheduleKind;
         intervalMinutes?: number | null;
