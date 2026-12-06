@@ -299,15 +299,111 @@ fn sanitize_custom_branch(raw: &str) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+const CLONABLE_IGNORED_DEP_DIRS: &[&str] = &[
+    "node_modules",
+    ".venv",
+    "venv",
+    "target",
+    ".pnpm-store",
+];
+
+fn is_reparse_or_symlink(path: &Path) -> bool {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return false;
+    };
+    if meta.file_type().is_symlink() {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0400;
+        (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+/// Safely detaches any top-level dependency junctions/symlinks inside a worktree before
+/// `git worktree remove` or `remove_dir_all` runs, guaranteeing the source repo's dependency
+/// directories are never traversed or deleted.
+fn detach_linked_dep_dirs(wt_dir: &Path) {
+    for name in CLONABLE_IGNORED_DEP_DIRS {
+        let candidate = wt_dir.join(name);
+        if is_reparse_or_symlink(&candidate) {
+            let _ = std::fs::remove_dir(&candidate).or_else(|_| std::fs::remove_file(&candidate));
+        }
+    }
+}
+
+/// Fast-clones (macOS APFS CoW / Linux reflink / Windows Junction) ignored dependency directories
+/// from the source repository into a newly created worktree so workers skip reinstalling packages.
+fn clone_ignored_dep_dirs(proj_dir: &Path, target_dir: &Path) {
+    for name in CLONABLE_IGNORED_DEP_DIRS {
+        let src = proj_dir.join(name);
+        let dst = target_dir.join(name);
+        if !src.is_dir() || dst.exists() || is_reparse_or_symlink(&dst) {
+            continue;
+        }
+        // Only clone directories that Git actually ignores so worktree `git status` stays clean
+        let is_ignored = run_git(proj_dir, &["check-ignore", "-q", name])
+            .map(|(ok, _, _)| ok)
+            .unwrap_or(false);
+        if !is_ignored {
+            continue;
+        }
+
+        #[cfg(target_os = "macos")]
+        {
+            let _ = Command::new("cp")
+                .args(["-c", "-R"])
+                .arg(&src)
+                .arg(&dst)
+                .status();
+        }
+        #[cfg(target_os = "linux")]
+        {
+            let _ = Command::new("cp")
+                .args(["--reflink=auto", "-a"])
+                .arg(&src)
+                .arg(&dst)
+                .status();
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+            let _ = Command::new("cmd")
+                .creation_flags(CREATE_NO_WINDOW)
+                .args(["/C", "mklink", "/J"])
+                .arg(&dst)
+                .arg(&src)
+                .output();
+        }
+    }
+}
+
 #[cfg(test)]
 pub fn create(project_path: &str, base_branch: Option<&str>) -> Result<CreatedWorktree> {
     create_with_branch(project_path, base_branch, None)
 }
 
+#[cfg(test)]
 pub fn create_with_branch(
     project_path: &str,
     base_branch: Option<&str>,
     custom_branch: Option<&str>,
+) -> Result<CreatedWorktree> {
+    create_with_branch_and_deps(project_path, base_branch, custom_branch, false)
+}
+
+pub fn create_with_branch_and_deps(
+    project_path: &str,
+    base_branch: Option<&str>,
+    custom_branch: Option<&str>,
+    clone_ignored_deps: bool,
 ) -> Result<CreatedWorktree> {
     let repo_lock = lock_repo(Path::new(project_path));
     let _repo_guard = repo_lock.lock().unwrap_or_else(|e| e.into_inner());
@@ -367,6 +463,10 @@ pub fn create_with_branch(
     )?;
     if !ok {
         anyhow::bail!("git worktree add failed: {}", stderr.trim());
+    }
+
+    if clone_ignored_deps {
+        clone_ignored_dep_dirs(&proj_dir, &target_dir);
     }
 
     Ok(CreatedWorktree {
@@ -723,6 +823,8 @@ pub fn cleanup(
     let mut removed_worktree = false;
 
     if wt_dir.exists() {
+        // Always detach any dependency junctions/symlinks before removing the worktree
+        detach_linked_dep_dirs(wt_dir);
         let args: Vec<&str> = if force {
             vec!["worktree", "remove", "--force", worktree_path]
         } else {
@@ -984,5 +1086,44 @@ mod tests {
 
         assert!(cleanup(&repo_str, &wt1.worktree_path, &wt1.branch, false).unwrap().ok);
         assert!(cleanup(&repo_str, &wt2.worktree_path, &wt2.branch, false).unwrap().ok);
+    }
+
+    #[test]
+    fn worktree_clone_ignored_deps_and_safe_cleanup_preserves_source() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let repo_dir = tmp.path().join("repo-deps");
+        fs::create_dir_all(&repo_dir).expect("mkdir");
+        git_ok(&repo_dir, &["init", "-b", "main"]);
+        git_ok(&repo_dir, &["config", "user.name", "Test"]);
+        git_ok(&repo_dir, &["config", "user.email", "t@example.com"]);
+        fs::write(repo_dir.join(".gitignore"), "node_modules/\n").expect("gitignore");
+        fs::write(repo_dir.join("README.md"), "hello\n").expect("readme");
+        git_ok(&repo_dir, &["add", "."]);
+        git_ok(&repo_dir, &["commit", "-m", "init"]);
+
+        let src_pkg = repo_dir.join("node_modules").join("demo-pkg");
+        fs::create_dir_all(&src_pkg).expect("mkdir dep");
+        fs::write(src_pkg.join("index.js"), "module.exports = 42;\n").expect("write dep");
+
+        let repo_str = repo_dir.to_string_lossy().to_string();
+        let wt = create_with_branch_and_deps(&repo_str, Some("main"), None, true)
+            .expect("create worktree with deps");
+        let wt_dep_file = PathBuf::from(&wt.worktree_path)
+            .join("node_modules")
+            .join("demo-pkg")
+            .join("index.js");
+        assert!(
+            wt_dep_file.exists(),
+            "worktree should expose cloned/linked node_modules"
+        );
+
+        let cleaned = cleanup(&repo_str, &wt.worktree_path, &wt.branch, false).expect("cleanup");
+        assert!(cleaned.ok);
+        assert!(!Path::new(&wt.worktree_path).exists());
+        // Critical safety check: source repo's node_modules must remain intact!
+        assert!(
+            src_pkg.join("index.js").exists(),
+            "source node_modules must never be deleted on worktree cleanup"
+        );
     }
 }

@@ -21,6 +21,7 @@ pub static NvOptimusEnablement: u32 = 0x0000_0000;
 pub static AmdPowerXpressRequestHighPerformance: i32 = 0;
 mod config_sync;
 mod db;
+mod fleet_os;
 mod handlers;
 mod network_proxy;
 mod permissions;
@@ -102,6 +103,11 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "files.search"
             | "computer.nativeInfo"
             | "computer.nativeExecute"
+            | "host.systemResources"
+            | "host.listExternalCliProcesses"
+            | "host.suspendProcessTree"
+            | "host.resumeProcessTree"
+            | "host.terminateExternalProcess"
     )
 }
 

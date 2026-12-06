@@ -1,5 +1,5 @@
 use super::{param_str, MethodNotFound, ParamError};
-use crate::{config_sync, network_proxy, HostContext, PROTOCOL_VERSION};
+use crate::{config_sync, fleet_os, network_proxy, HostContext, PROTOCOL_VERSION};
 use anyhow::Result;
 use serde_json::{json, Value};
 use std::sync::atomic::Ordering;
@@ -18,6 +18,61 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             ctx.bg_tasks.stop_all();
             ctx.shutdown.store(true, Ordering::SeqCst);
             Ok(json!({ "ok": true }))
+        }
+
+        "host.systemResources" => {
+            let warn = params.get("warningFreePercent").and_then(Value::as_f64);
+            let crit = params.get("criticalFreePercent").and_then(Value::as_f64);
+            Ok(serde_json::to_value(fleet_os::sample_system_resources(
+                warn, crit,
+            )?)?)
+        }
+
+        "host.listExternalCliProcesses" => {
+            let exclude_pids: Vec<u32> = params
+                .get("excludePids")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_u64)
+                        .filter_map(|v| u32::try_from(v).ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+            Ok(serde_json::to_value(
+                fleet_os::list_external_cli_processes(&exclude_pids)?,
+            )?)
+        }
+
+        "host.suspendProcessTree" => {
+            let pid = params
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing u32 param 'pid'".into())))?;
+            Ok(serde_json::to_value(fleet_os::suspend_process_tree(pid)?)?)
+        }
+
+        "host.resumeProcessTree" => {
+            let pid = params
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing u32 param 'pid'".into())))?;
+            Ok(serde_json::to_value(fleet_os::resume_process_tree(pid)?)?)
+        }
+
+        "host.terminateExternalProcess" => {
+            let pid = params
+                .get("pid")
+                .and_then(Value::as_u64)
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or_else(|| anyhow::Error::new(ParamError("missing u32 param 'pid'".into())))?;
+            let expected_name = param_str(params, "expectedName")?;
+            Ok(serde_json::to_value(fleet_os::terminate_external_process(
+                pid,
+                expected_name,
+            )?)?)
         }
 
         "config.getAll" => {

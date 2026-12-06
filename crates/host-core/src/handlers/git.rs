@@ -183,7 +183,16 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let project_path = param_str(params, "projectPath")?;
             let base_branch = params.get("baseBranch").and_then(Value::as_str);
             let branch_name = params.get("branchName").and_then(Value::as_str);
-            let created = worktree::create_with_branch(project_path, base_branch, branch_name)?;
+            let clone_ignored_deps = params
+                .get("cloneIgnoredDeps")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let created = worktree::create_with_branch_and_deps(
+                project_path,
+                base_branch,
+                branch_name,
+                clone_ignored_deps,
+            )?;
             Ok(json!({
                 "worktreePath": created.worktree_path,
                 "branch": created.branch,
@@ -198,6 +207,10 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let session_title = params.get("sessionTitle").and_then(Value::as_str);
             let base_branch = params.get("baseBranch").and_then(Value::as_str);
             let branch_name = params.get("branchName").and_then(Value::as_str);
+            let clone_ignored_deps = params
+                .get("cloneIgnoredDeps")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mode = params.get("mode").and_then(Value::as_str);
             let permission_mode = params.get("permissionMode").and_then(Value::as_str);
             let model_id = params.get("modelId").and_then(Value::as_str);
@@ -217,7 +230,12 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                     .ok_or_else(|| anyhow::anyhow!("parent session not found: {pid}"))?;
                 parent_backend_id = parent.backend_id;
             }
-            let created = worktree::create_with_branch(project_path, base_branch, branch_name)?;
+            let created = worktree::create_with_branch_and_deps(
+                project_path,
+                base_branch,
+                branch_name,
+                clone_ignored_deps,
+            )?;
             let default_title = format!("Isolated ({})", created.branch);
             let title = session_title
                 .filter(|t| !t.trim().is_empty())
