@@ -8,12 +8,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Remote Hindsight Long-Term Memory Engine (4-Tier Controls)**:
+  - Added L0 global remote Hindsight configuration (`baseUrl`, encrypted Bearer API key in `SecretStore`, bank prefix, timeout & token budgets), L1 per-Bot isolated memory banks, L2 per-project opt-in memory switches with read-only default Bot preference sharing, and L3 per-session pause/incognito toggles.
+  - Added prompt-cache-friendly two-tier injection (Tier 1 static Mental Models cached per `baseUrl::bankId` with knowledge-page hydration; Tier 2 per-turn multi-bank score-fused semantic recall).
+  - Exposed dynamic session-scoped MCP memory tools (`memory_recall`, `memory_retain`, `memory_reflect`) across both Electron Desktop and standalone headless `agy-server` modes.
+  - Migrated Rust `host-core` SQLite schema to v16 to persist project and Bot long-term memory metadata (`long_term_memory_enabled`, `long_term_memory_bank_id`, `share_bot_memory`, `bot_id`, `memory_paused`).
+- **Multi-Bot Persistent Assistant Spaces (Desktop & Mobile)**:
+  - Added dedicated Bots workspaces with 5 bilingual persona templates, Hindsight Disposition presets/sliders (skepticism / literalism / empathy), and one-click Bank Mission & disposition sync.
+  - Added Bot identity empty-state cards on Desktop and Mobile with memory bank status, disposition badges, 1–6 customizable starter prompts (with role-tailored automatic fallback), and direct Memory Bank / Edit Persona actions.
+  - Simplified pure-Bot composer bars on Desktop and Mobile by hiding irrelevant workspace-only controls by default while keeping on-demand mode & permission toggles accessible.
+  - Added 3-tier conversation reset ("Reset / Clear Current Chat") that safely cancels active runs and archives old threads without deleting remote Hindsight memories.
+- **Glass-Box Memory Attribution & Bank Workbench**:
+  - Persisted compact, sanitized `MemoryAttribution` metadata on assistant replies and rendered expandable attribution badges with one-click in-place memory invalidation on Desktop and Mobile.
+  - Added Hindsight Bank workbench on Desktop and Mobile for browsing, semantic recall, manual retain, single-item invalidation, agentic `reflect` with evidence citations, and mental model refresh, plus remote endpoint editing and overview status badges on Mobile.
 - Complete open-source repository scaffolding (`README.md`, `README.zh-CN.md`, `LICENSE`, `NOTICE`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`, `SECURITY.md`, `CHANGELOG.md`).
 - GitHub Actions CI workflow (`.github/workflows/ci.yml`), bilingual Issue/PR templates, and Dependabot configuration.
 - External Chrome/Edge CDP direct bridge controls in Settings → Computer Use (enable toggle, port setting, live tab status, and one-click loopback browser launcher).
 - Zero-image `uiSummaryAfter` option in `computer_batch` and high-resolution `1x2` / `2x2` Contact Sheet tiling.
 
+### Security
+- Hardened `longTermMemory:testConnection` and `HindsightClient`: enforced same-origin credential isolation (never forwarding `SecretStore` API keys to cross-origin overrides), restricted base URLs to `http://` / `https://`, disabled automatic HTTP redirects (`redirect: "error"`), blocked custom overrides from read-only remote HTTP clients, and suppressed raw non-2xx upstream response echoes.
+- Mitigated OWASP ASI06 indirect prompt injection across Auto-Recall, Mental Models, MCP `memory_recall`, and MCP `memory_reflect` by stripping stray boundary tags, invisible/BiDi/ASCII control characters, and leaked secrets, wrapping outputs in `trust="data_only"` containers, and sanitizing/capping `retain` payloads (`content`, `context`, `tags`) and Bot persona headers.
+
 ### Fixed
+- Prevented silent cross-bank collisions for non-ASCII custom Bank IDs via deterministic FNV-1a hashing (`u-<8-hex>`), aligned `mentalModelCache` keys across `list`/`load`/`refresh`, isolated mental-model detail 5xx failures from the global circuit breaker, skipped `auto-retain` on archived sessions, and degraded deleted-Bot orphan sessions cleanly instead of writing to the default bank.
+- Hardened Desktop & Mobile Bot modals and workbenches: prevented duplicate Bot creation after sync-before-save on Mobile, stopped disposition slider edits from clobbering unsaved drafts, switched Desktop recall search to explicit trigger with request-sequence race guards, prevented standby prewarm pool claims from dropping MCP memory tools, and re-hydrated static Bot/Mental Model context on ACP rebuild or persona edits.
+- Deflaked the Windows PowerShell PTY terminal cursor test in `apps/server/test/mobile-remote-control.test.ts`.
 - Eliminated 60fps Prism animation repaint storms (Composer `box-shadow`/`backdrop-filter` interlock, `PrismMascot` per-frame React state updates, and `PrismContextVial` SVG filter repaints) and static Computer Use edge overlay.
 - Automatically synced isolated OAuth profile tokens after `agy acp --login` on Windows and pinned the Step 2/2 OAuth authorization code paste card with one-click clipboard submit.
 - Removed duplicate left-edge conversation minimap rail in `ChatPane`, keeping the right-edge `SessionOutlineRail`.

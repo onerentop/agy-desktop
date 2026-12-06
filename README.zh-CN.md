@@ -20,6 +20,10 @@
 ## 核心特性
 
 - **多会话 AI 编程工作台**：支持流式对话与思考过程自动翻译、内联交互式 HTML/SVG 可视化卡片、Mermaid 图表与 KaTeX 公式、内置右侧实时 Preview 浏览器、双栏分屏对话以及 Git Diff / PR 交付面板。
+- **远程 Hindsight 长期记忆与多 Bot 常驻助理空间**：
+  - **四级精细记忆开关**：L0 全局自建 Hindsight 服务配置（`SecretStore` 加密存储 Bearer Token）、L1 多 Bot 独立记忆库、L2 项目级独立开关（支持只读共享默认 Bot 偏好）以及 L3 单会话临时暂停/无痕模式。
+  - **Prompt Cache 友好双层注入与动态 MCP 工具**：首轮按 `baseUrl::bankId` 缓存注入静态心智模型（Mental Models），每轮按相关度融合多 Bank 召回片段至用户输入前缀，并在桌面端与无头独立服务端（`agy-server`）双模式下按需暴露 `memory_recall`、`memory_retain` 与 `memory_reflect` 工具。
+  - **双端一致的多 Bot 体验与 Glass-Box 透明溯源**：内置 5 套中英双语人设模板与 Hindsight Disposition 性格权重预设，提供 Bot 专属名片空态、自定义开场白（留空自动按角色推荐）、精简纯 Bot 输入底栏、保留远端记忆的 3 级对话重置、完整 Bank 检索/反思/心智模型工作台，以及聊天气泡「命中记忆溯源徽章」与原地一键作废。
 - **多智能体并行编排**：内置专家子智能体（`explorer`、`fixer`、`debugger`、`code-reviewer`、`ui-designer`、`test-runner`），提供实时拓扑图与真并发任务委派。
 - **原生 Rust Host Core（`crates/host-core`）**：本地 SQLite 持久化、高速工作区检索、全链路审计日志及系统级原生控制能力。
 - **受控电脑操控引擎（Computer Use）与外部浏览器 CDP 直连**：
@@ -35,12 +39,13 @@
 
 ```mermaid
 flowchart LR
-    UI["桌面端 UI (Electron + React 19)"] <--> Main["Electron 主进程"]
+    UI["桌面端 / Web UI (apps/web + apps/desktop)"] <--> Server["控制面服务端 (apps/server)"]
     Mobile["移动端伴侣 (Capacitor Android/iOS)"] <-->|"局域网 WebUI / 加密反向隧道"| Relay["自托管中继 (apps/relay)"]
-    Relay <--> Main
-    Main <-->|"stdio JSON-RPC"| Host["Rust Host Core (crates/host-core)<br/>SQLite · Git · WGC/DXGI/UIA"]
-    Main <-->|"ACP stdio + 本地 HTTP MCP"| ACP["Antigravity ACP 运行时 (agy acp)<br/>多 Profile 隔离"]
-    Main <-->|"回环 127.0.0.1 CDP"| Chrome["外部 Chrome / Edge"]
+    Relay <--> Server
+    Server <-->|"stdio JSON-RPC"| Host["Rust Host Core (crates/host-core)<br/>SQLite v16 · Git · WGC/DXGI/UIA"]
+    Server <-->|"ACP stdio + 本地 HTTP MCP"| ACP["Antigravity ACP 运行时 (agy acp)<br/>多 Profile 隔离"]
+    Server <-->|"REST（可选按需开启）"| Hindsight["自建 Hindsight 记忆引擎<br/>Bot 与项目记忆库"]
+    Server <-->|"回环 127.0.0.1 CDP"| Chrome["外部 Chrome / Edge"]
 ```
 
 ---
@@ -49,12 +54,15 @@ flowchart LR
 
 | 目录 | 说明 |
 | --- | --- |
-| [`apps/desktop`](./apps/desktop) | Electron 45 + React 19 + Vite 桌面端主应用 |
+| [`apps/desktop`](./apps/desktop) | Electron 45 桌面壳，组装 `@agy-desktop/server` 与 `@agy-desktop/web` |
+| [`apps/server`](./apps/server) | 独立 Node 22 控制面服务端（`agy-server` CLI、ACP 桥接、Hindsight 长期记忆与 MCP） |
+| [`apps/web`](./apps/web) | React 19 + Vite + Tailwind v4 Web 瘦客户端（桌面渲染层与浏览器共用） |
 | [`apps/mobile`](./apps/mobile) | Capacitor Android / iOS 移动伴侣端（[iOS 构建指南](./apps/mobile/IOS_BUILD.md)） |
 | [`apps/relay`](./apps/relay) | 零第三方依赖 Node 22 自托管云端中继服务（[部署指南](./apps/relay/README.md)） |
-| [`crates/host-core`](./crates/host-core) | 原生 Rust 宿主内核（SQLite、审计、文件检索、WGC/DXGI/UIA） |
+| [`crates/host-core`](./crates/host-core) | 原生 Rust 宿主内核（SQLite v16、审计、文件检索、WGC/DXGI/UIA） |
 | [`packages/antigravity-acp`](./packages/antigravity-acp) | ACP 协议桥接、预热池、Profile 隔离与 OAuth 同步管理 |
-| [`packages/shared`](./packages/shared) | 共享 TypeScript 领域模型、IPC 与 JSON-RPC 协议定义 |
+| [`packages/client-runtime`](./packages/client-runtime) | 跨端 HTTP+SSE 传输层与统一控制面 RPC 运行时 |
+| [`packages/shared`](./packages/shared) | 共享 TypeScript 领域模型、Zod v4 Schema、IPC 与 JSON-RPC 协议定义 |
 
 ---
 
@@ -104,6 +112,7 @@ pnpm run dist:desktop
 
 - **Computer Use** 默认关闭，必须经用户显式授予步数与时长受限的临时租约，且内置不可绕过的系统凭据进程黑名单与紧急停止热键。
 - **外部浏览器 CDP** 强制绑定 `127.0.0.1` 回环地址并执行 `http://` / `https://` 导航白名单，受同一租约和设置开关控制。
+- **长期记忆（Hindsight）** 默认关闭，API Key 经系统级 `SecretStore` 加密存储，严格隔离跨源凭据外泄、禁用 3xx SSRF 重定向并拦截远程只读自定义覆盖，同时针对 OWASP ASI06 实施边界标签、隐形控制字符与敏感凭据全链路清洗。
 - 生产构建启用 **Electron Fuses**（`runAsNode: false`、`enableCookieEncryption: true`、`onlyLoadAppFromAsar: true`）。
 
 如发现安全漏洞，请勿在公开 Issue 中披露，请参阅 [SECURITY.md](./SECURITY.md) 通过私密渠道报告。

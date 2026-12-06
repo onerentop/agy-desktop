@@ -20,6 +20,10 @@ English | [简体中文](./README.zh-CN.md)
 ## Highlights
 
 - **Multi-Session AI Coding Workspace**: Streaming chat with live thinking translation, inline interactive HTML/SVG visual cards, Mermaid & KaTeX rendering, built-in side-by-side Preview browser, split chat panes, and Git diff/PR delivery tools.
+- **Remote Hindsight Long-Term Memory & Multi-Bot Persistent Assistants**:
+  - **4-Tier Memory Controls**: L0 global self-hosted Hindsight endpoint (`SecretStore`-encrypted Bearer token), L1 per-Bot isolated memory banks, L2 per-project opt-in switches with optional read-only default Bot preference sharing, and L3 per-session pause/incognito mode.
+  - **Prompt-Cache-Friendly Two-Tier Injection & Dynamic MCP Tools**: Caches static Mental Models on turn 1 (`baseUrl::bankId`), fuses per-turn multi-bank semantic recall into the user turn prefix, and dynamically exposes `memory_recall`, `memory_retain`, and `memory_reflect` MCP tools in both Electron Desktop and standalone headless `agy-server` modes.
+  - **Multi-Bot Workspaces & Glass-Box Attribution**: Includes 5 bilingual persona templates, Hindsight Disposition presets/sliders, Bot identity empty states with customizable starter prompts, simplified pure-Bot composer bars, 3-tier conversation reset (archives threads without wiping long-term memory), full Bank workbenches, and expandable chat bubble attribution badges with one-click in-place invalidation across Desktop and Mobile.
 - **Multi-Agent Orchestration**: Built-in specialist subagents (`explorer`, `fixer`, `debugger`, `code-reviewer`, `ui-designer`, `test-runner`) with live worker topology graphs and parallel task delegation.
 - **Native Rust Host Core (`crates/host-core`)**: Local SQLite persistence, fast workspace indexing, audit trail logging, and OS-native automation primitives.
 - **Guarded Computer Use Engine & External Chrome CDP**:
@@ -35,12 +39,13 @@ English | [简体中文](./README.zh-CN.md)
 
 ```mermaid
 flowchart LR
-    UI["Desktop UI (Electron + React 19)"] <--> Main["Electron Main Process"]
+    UI["Desktop / Web UI (apps/web + apps/desktop)"] <--> Server["Control-Plane Server (apps/server)"]
     Mobile["Mobile Companion (Capacitor Android/iOS)"] <-->|"LAN WebUI / Reverse Tunnel"| Relay["Self-Hosted Relay (apps/relay)"]
-    Relay <--> Main
-    Main <-->|"JSON-RPC over stdio"| Host["Rust Host Core (crates/host-core)<br/>SQLite · Git · WGC/DXGI/UIA"]
-    Main <-->|"ACP stdio + Local HTTP MCP"| ACP["Antigravity ACP Runtime (agy acp)<br/>Isolated Multi-Profile"]
-    Main <-->|"Loopback 127.0.0.1 CDP"| Chrome["External Chrome / Edge"]
+    Relay <--> Server
+    Server <-->|"JSON-RPC over stdio"| Host["Rust Host Core (crates/host-core)<br/>SQLite v16 · Git · WGC/DXGI/UIA"]
+    Server <-->|"ACP stdio + Local HTTP MCP"| ACP["Antigravity ACP Runtime (agy acp)<br/>Isolated Multi-Profile"]
+    Server <-->|"REST (Optional, Opt-In)"| Hindsight["Self-Hosted Hindsight<br/>Bot & Project Memory Banks"]
+    Server <-->|"Loopback 127.0.0.1 CDP"| Chrome["External Chrome / Edge"]
 ```
 
 ---
@@ -49,12 +54,15 @@ flowchart LR
 
 | Path | Description |
 | --- | --- |
-| [`apps/desktop`](./apps/desktop) | Electron 45 + React 19 + Vite desktop client |
+| [`apps/desktop`](./apps/desktop) | Electron 45 desktop shell assembling `@agy-desktop/server` and `@agy-desktop/web` |
+| [`apps/server`](./apps/server) | Standalone Node 22 control-plane server (`agy-server` CLI, ACP bridge, Hindsight memory & MCP) |
+| [`apps/web`](./apps/web) | React 19 + Vite + Tailwind v4 web thin client (shared by Desktop and LAN WebUI) |
 | [`apps/mobile`](./apps/mobile) | Capacitor Android & iOS companion remote app ([iOS Build Guide](./apps/mobile/IOS_BUILD.md)) |
 | [`apps/relay`](./apps/relay) | Zero-dependency Node 22 self-hosted cloud relay ([Deployment Guide](./apps/relay/README.md)) |
-| [`crates/host-core`](./crates/host-core) | Native Rust host core (SQLite, audit logs, workspace search, WGC/DXGI/UIA) |
+| [`crates/host-core`](./crates/host-core) | Native Rust host core (SQLite v16, audit logs, workspace search, WGC/DXGI/UIA) |
 | [`packages/antigravity-acp`](./packages/antigravity-acp) | ACP runtime driver, standby pre-warm pool, profile isolation & OAuth sync |
-| [`packages/shared`](./packages/shared) | Shared TypeScript domain types, IPC & JSON-RPC contracts |
+| [`packages/client-runtime`](./packages/client-runtime) | Cross-platform HTTP+SSE transport and unified Control-Plane RPC runtime |
+| [`packages/shared`](./packages/shared) | Shared TypeScript domain types, Zod v4 schemas, IPC & JSON-RPC contracts |
 
 ---
 
@@ -105,6 +113,7 @@ pnpm run dist:desktop
 AGY Desktop is designed with local-first, fail-closed security boundaries:
 - **Computer Use** is disabled by default and requires explicit step/time-bounded user leases.
 - **External CDP** binds strictly to `127.0.0.1` loopback and enforces `http://` / `https://` allowlists.
+- **Long-Term Memory (Hindsight)** is opt-in by default, encrypts Bearer API keys via OS `SecretStore`, prevents cross-origin credential forwarding and 3xx SSRF redirects, blocks custom overrides from read-only remote clients, and sanitizes injected/retained memory content against OWASP ASI06 prompt-injection and secret leakage.
 - Production Electron builds enable **Electron Fuses** (`runAsNode: false`, `enableCookieEncryption: true`, `onlyLoadAppFromAsar: true`).
 
 For vulnerability reporting, see [SECURITY.md](./SECURITY.md).
