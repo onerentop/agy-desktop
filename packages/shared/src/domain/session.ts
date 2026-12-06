@@ -54,6 +54,8 @@ export const SessionSchema = z.object({
   fastMode: z.boolean().default(false),
   titleSource: z.enum(["auto", "user"]).default("auto"),
   customModeId: z.string().nullable().default(null),
+  botId: z.string().nullable().optional(),
+  memoryPaused: z.boolean().optional(),
   forkedFromSessionId: z.string().nullable().optional(),
   forkedFromTurnId: z.string().nullable().optional(),
   issueRef: SessionIssueRefSchema.nullable().optional(),

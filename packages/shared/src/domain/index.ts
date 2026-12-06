@@ -2,6 +2,7 @@ export * from "./agent.ts";
 export * from "./common.ts";
 export * from "./config.ts";
 export * from "./extensions.ts";
+export * from "./memory.ts";
 export * from "./orchestrator.ts";
 export * from "./project.ts";
 export * from "./quota.ts";

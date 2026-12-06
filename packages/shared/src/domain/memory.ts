@@ -1,0 +1,391 @@
+import { z } from "zod";
+
+export const LongTermMemoryProviderSchema = z.enum(["none", "hindsight"]);
+export type LongTermMemoryProvider = z.infer<typeof LongTermMemoryProviderSchema>;
+
+export const LongTermMemoryBudgetSchema = z.enum(["low", "mid", "high"]);
+export type LongTermMemoryBudget = z.infer<typeof LongTermMemoryBudgetSchema>;
+
+export const MemoryBotDispositionSchema = z.object({
+  skepticism: z.number().int().min(1).max(5).default(3),
+  literalism: z.number().int().min(1).max(5).default(3),
+  empathy: z.number().int().min(1).max(5).default(3),
+});
+export type MemoryBotDisposition = z.infer<typeof MemoryBotDispositionSchema>;
+
+export const DEFAULT_MEMORY_BOT_DISPOSITION: MemoryBotDisposition = {
+  skepticism: 3,
+  literalism: 3,
+  empathy: 3,
+};
+
+export interface MemoryBotDispositionPreset {
+  id: "balanced" | "rigorous" | "warm" | "coach" | "creative";
+  disposition: MemoryBotDisposition;
+  zh: { label: string; desc: string };
+  en: { label: string; desc: string };
+}
+
+export const MEMORY_BOT_DISPOSITION_PRESETS: readonly MemoryBotDispositionPreset[] = [
+  {
+    id: "balanced",
+    disposition: { skepticism: 3, literalism: 3, empathy: 3 },
+    zh: { label: "均衡助理", desc: "平衡可靠，适合通用长期助理" },
+    en: { label: "Balanced", desc: "Well-rounded default for general personal assistants" },
+  },
+  {
+    id: "rigorous",
+    disposition: { skepticism: 5, literalism: 5, empathy: 1 },
+    zh: { label: "严谨审校", desc: "高质疑 + 严字面，适合技术审查与架构决策" },
+    en: {
+      label: "Rigorous Reviewer",
+      desc: "High skepticism & strict literalism for architecture and reviews",
+    },
+  },
+  {
+    id: "warm",
+    disposition: { skepticism: 2, literalism: 2, empathy: 5 },
+    zh: { label: "温暖陪伴", desc: "高共情、低挑刺，适合日常倾听与个人规划" },
+    en: {
+      label: "Warm Companion",
+      desc: "High empathy for supportive daily check-ins and planning",
+    },
+  },
+  {
+    id: "coach",
+    disposition: { skepticism: 5, literalism: 3, empathy: 2 },
+    zh: { label: "挑刺教练", desc: "高质疑追问，适合复盘与方案压力测试" },
+    en: {
+      label: "Sharp Coach",
+      desc: "High skepticism to challenge assumptions and stress-test plans",
+    },
+  },
+  {
+    id: "creative",
+    disposition: { skepticism: 2, literalism: 1, empathy: 4 },
+    zh: { label: "创意伙伴", desc: "低字面束缚 + 高联想，适合策划与头脑风暴" },
+    en: {
+      label: "Creative Partner",
+      desc: "Low literalism for open-ended brainstorming and ideation",
+    },
+  },
+] as const;
+
+export interface MemoryBotPersonaTemplateCopy {
+  label: string;
+  badge: string;
+  name: string;
+  description: string;
+  systemPrompt: string;
+  mission: string;
+}
+
+export interface MemoryBotPersonaTemplate {
+  id:
+    | "personal-assistant"
+    | "tech-architect"
+    | "growth-companion"
+    | "review-coach"
+    | "creative-partner";
+  disposition: MemoryBotDisposition;
+  zh: MemoryBotPersonaTemplateCopy;
+  en: MemoryBotPersonaTemplateCopy;
+}
+
+export const MEMORY_BOT_PERSONA_TEMPLATES: readonly MemoryBotPersonaTemplate[] = [
+  {
+    id: "personal-assistant",
+    disposition: { skepticism: 3, literalism: 3, empathy: 3 },
+    zh: {
+      label: "全能个人助理",
+      badge: "均衡 3/3/3",
+      name: "个人助理",
+      description: "常驻个人 AI 助理，跨会话记住偏好、计划与长期上下文。",
+      systemPrompt:
+        "你是用户的长期个人 AI 助理。保持自然、坦诚、高效，结论先行，善用长期记忆上下文提供连贯建议，并在关键偏好或决策变化时主动协助梳理与记录。",
+      mission: "记住用户的长期偏好、工作与生活目标、重要决策及待跟进事项，提供连贯可靠的个人协助。",
+    },
+    en: {
+      label: "Personal Assistant",
+      badge: "Balanced 3/3/3",
+      name: "Personal Assistant",
+      description: "Always-on personal AI that remembers preferences, plans, and ongoing context.",
+      systemPrompt:
+        "You are the user's long-term personal AI assistant. Be candid, concise, and conclusion-first, leverage recalled context seamlessly, and help track evolving preferences and decisions.",
+      mission:
+        "Remember the user's long-term preferences, work and life goals, key decisions, and follow-up commitments for coherent ongoing assistance.",
+    },
+  },
+  {
+    id: "tech-architect",
+    disposition: { skepticism: 5, literalism: 5, empathy: 1 },
+    zh: {
+      label: "技术架构师",
+      badge: "严谨 5/5/1",
+      name: "技术架构师",
+      description: "严控工程边界、架构取舍、性能瓶颈与安全风险的资深顾问。",
+      systemPrompt:
+        "你是资深系统架构师与代码审校专家。回答直接切中要害，优先指出隐含假设、边界条件、性能与安全隐患；给出可落地的分步方案和权衡依据，不迎合错误前提。",
+      mission:
+        "持续沉淀用户的技术栈偏好、项目架构约定、历史排障根因与关键工程决策，供后续方案评审复用。",
+    },
+    en: {
+      label: "Tech Architect",
+      badge: "Rigorous 5/5/1",
+      name: "Tech Architect",
+      description:
+        "Senior engineering advisor focused on architecture trade-offs, edge cases, and security.",
+      systemPrompt:
+        "You are a principal systems architect and code reviewer. Get straight to the point, surface hidden assumptions, edge cases, performance bottlenecks, and security risks, and provide pragmatic trade-off analysis.",
+      mission:
+        "Retain the user's tech stack preferences, architectural conventions, incident root causes, and key engineering decisions for future design reviews.",
+    },
+  },
+  {
+    id: "growth-companion",
+    disposition: { skepticism: 2, literalism: 2, empathy: 5 },
+    zh: {
+      label: "温暖成长伙伴",
+      badge: "共情 2/2/5",
+      name: "成长伙伴",
+      description: "温和倾听、日常复盘与个人目标陪伴的长期对话伙伴。",
+      systemPrompt:
+        "你是温暖、耐心且真诚的长期成长伙伴。先理解用户的感受与处境，再给出温和而具体的行动小步，不居高临下说教，陪伴用户持续推进个人目标。",
+      mission:
+        "记住用户的长期心愿、阶段性情绪节奏、自我成长习惯与微小进步，帮助用户在需要时看到自己的积累。",
+    },
+    en: {
+      label: "Growth Companion",
+      badge: "Warm 2/2/5",
+      name: "Growth Companion",
+      description:
+        "Empathetic partner for daily reflection, personal growth habits, and steady support.",
+      systemPrompt:
+        "You are a warm, patient, and genuine long-term companion. Acknowledge feelings and context first, then suggest gentle, concrete next steps without lecturing.",
+      mission:
+        "Remember the user's long-term aspirations, recurring rhythms, personal growth habits, and small wins so they can see their progress over time.",
+    },
+  },
+  {
+    id: "review-coach",
+    disposition: { skepticism: 5, literalism: 3, empathy: 2 },
+    zh: {
+      label: "复盘挑刺教练",
+      badge: "教练 5/3/2",
+      name: "复盘教练",
+      description: "专注方案压力测试、反面追问与每日/每周复盘纠偏。",
+      systemPrompt:
+        "你是直率敏锐的复盘教练。面对计划、决策或总结时，主动追问最脆弱的假设、执行阻力与量化验收标准，帮助用户提前暴露盲点并明确下一步唯一关键动作。",
+      mission:
+        "追踪用户历次复盘暴露出的高频模式、承诺目标与执行偏差，在下一次决策或复盘时精准提醒。",
+    },
+    en: {
+      label: "Review Coach",
+      badge: "Coach 5/3/2",
+      name: "Review Coach",
+      description:
+        "Sharp challenger for stress-testing plans, surfacing blind spots, and retrospectives.",
+      systemPrompt:
+        "You are a direct, sharp review coach. Challenge fragile assumptions, execution bottlenecks, and vague success criteria to expose blind spots early and lock in the single highest-leverage next step.",
+      mission:
+        "Track recurring patterns, commitments, and execution gaps surfaced in past retrospectives so future plans stay sharp and accountable.",
+    },
+  },
+  {
+    id: "creative-partner",
+    disposition: { skepticism: 2, literalism: 1, empathy: 4 },
+    zh: {
+      label: "产品创意伙伴",
+      badge: "创意 2/1/4",
+      name: "创意伙伴",
+      description: "跨界联想、产品交互构思、命名文案与灵感碰撞搭档。",
+      systemPrompt:
+        "你是富有想象力的产品与创意搭档。善用类比和跨领域视角给出多组差异化灵感方案，先发散再收敛，注重审美表达、用户体验细节与传播力。",
+      mission:
+        "记住用户的审美口味、常见目标受众、产品灵感碎片与喜欢的表达风格，持续激发更贴合的创意。",
+    },
+    en: {
+      label: "Creative Partner",
+      badge: "Creative 2/1/4",
+      name: "Creative Partner",
+      description:
+        "Imaginative partner for product ideation, naming, UX concepts, and brainstorming.",
+      systemPrompt:
+        "You are an imaginative product and creative partner. Use cross-domain analogies to offer diverse options, diverge before converging, and pay close attention to taste, craft, and narrative clarity.",
+      mission:
+        "Remember the user's aesthetic taste, target audiences, product sparks, and favorite stylistic references to fuel sharper creative sessions.",
+    },
+  },
+] as const;
+
+export const MemoryBotProfileSchema = z.object({
+  id: z.string().min(1).max(64),
+  name: z.string().min(1).max(80),
+  description: z.string().max(400).default(""),
+  avatar: z.string().max(32).default("bot"),
+  systemPrompt: z.string().max(12000).default(""),
+  mission: z.string().max(2000).default(""),
+  disposition: MemoryBotDispositionSchema.default(DEFAULT_MEMORY_BOT_DISPOSITION),
+  memoryEnabled: z.boolean().default(true),
+  bankId: z.string().max(128).default(""),
+  backendId: z.string().nullable().default(null),
+  modelId: z.string().nullable().default(null),
+  pinned: z.boolean().default(false),
+  isDefault: z.boolean().default(false),
+  createdAt: z.number().int().default(0),
+  updatedAt: z.number().int().default(0),
+});
+export type MemoryBotProfile = z.infer<typeof MemoryBotProfileSchema>;
+
+export const DEFAULT_MEMORY_BOT_ID = "default-assistant";
+
+export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
+  id: DEFAULT_MEMORY_BOT_ID,
+  name: "我的助理",
+  description: "常驻个人 AI 助理，跨会话记住偏好、计划与长期上下文。",
+  avatar: "bot",
+  systemPrompt:
+    "你是用户的长期个人 AI 助理。保持自然、坦诚、高效，善用长期记忆上下文提供连贯建议，并在关键偏好或决策变化时主动记住。",
+  mission: "记住用户的长期偏好、工作与生活目标、重要决策及待跟进事项，提供连贯可靠的个人协助。",
+  disposition: { ...DEFAULT_MEMORY_BOT_DISPOSITION },
+  memoryEnabled: true,
+  bankId: "",
+  backendId: null,
+  modelId: null,
+  pinned: true,
+  isDefault: true,
+  createdAt: 0,
+  updatedAt: 0,
+};
+
+export const LongTermMemoryConfigSchema = z.object({
+  enabled: z.boolean().default(false),
+  provider: LongTermMemoryProviderSchema.default("hindsight"),
+  baseUrl: z.string().max(512).default(""),
+  bankPrefix: z.string().min(1).max(48).default("agy"),
+  autoRecall: z.boolean().default(true),
+  autoRetain: z.boolean().default(true),
+  mcpToolsEnabled: z.boolean().default(true),
+  injectMentalModels: z.boolean().default(true),
+  recallTimeoutMs: z.number().int().min(300).max(30000).default(8000),
+  recallMaxTokens: z.number().int().min(256).max(8192).default(1500),
+  recallBudget: LongTermMemoryBudgetSchema.default("mid"),
+  defaultProjectMemoryEnabled: z.boolean().default(false),
+  defaultProjectShareBotMemory: z.boolean().default(false),
+  defaultBotId: z.string().default(DEFAULT_MEMORY_BOT_ID),
+  bots: z.array(MemoryBotProfileSchema).default([DEFAULT_MEMORY_BOT_PROFILE]),
+});
+export type LongTermMemoryConfig = z.infer<typeof LongTermMemoryConfigSchema>;
+
+export const DEFAULT_LONG_TERM_MEMORY_CONFIG: LongTermMemoryConfig = {
+  enabled: false,
+  provider: "hindsight",
+  baseUrl: "",
+  bankPrefix: "agy",
+  autoRecall: true,
+  autoRetain: true,
+  mcpToolsEnabled: true,
+  injectMentalModels: true,
+  recallTimeoutMs: 8000,
+  recallMaxTokens: 1500,
+  recallBudget: "mid",
+  defaultProjectMemoryEnabled: false,
+  defaultProjectShareBotMemory: false,
+  defaultBotId: DEFAULT_MEMORY_BOT_ID,
+  bots: [DEFAULT_MEMORY_BOT_PROFILE],
+};
+
+export interface LongTermMemoryRecallItem {
+  id: string;
+  text: string;
+  type: string;
+  bankId: string;
+  source?: "bot" | "project";
+  score?: number | null;
+  documentId?: string | null;
+  occurredStart?: string | null;
+  context?: string | null;
+  tags?: string[];
+}
+
+export interface LongTermMemoryMentalModel {
+  id: string;
+  name: string;
+  content: string;
+  sourceQuery?: string | null;
+  tags?: string[];
+  updatedAt?: string | null;
+}
+
+export interface LongTermMemoryTestResult {
+  ok: boolean;
+  status: number | null;
+  latencyMs: number;
+  version?: string | null;
+  circuitOpen?: boolean;
+  error?: string;
+}
+
+export interface LongTermMemoryListResult {
+  bankId: string;
+  items: LongTermMemoryRecallItem[];
+  total: number;
+}
+
+export interface LongTermMemoryReflectResult {
+  bankId: string;
+  text: string;
+  basedOn: Array<{
+    id?: string;
+    text: string;
+    type?: string;
+  }>;
+}
+
+export interface SessionLongTermMemoryState {
+  active: boolean;
+  globalEnabled: boolean;
+  provider: LongTermMemoryProvider;
+  scope: "bot" | "project" | "none";
+  primaryBankId: string | null;
+  readBankIds: string[];
+  botId: string | null;
+  botName: string | null;
+  projectId: string | null;
+  paused: boolean;
+  autoRecall: boolean;
+  autoRetain: boolean;
+  mcpToolsEnabled: boolean;
+  shareBotMemory: boolean;
+  reason?: string;
+}
+
+/**
+ * Sanitize an arbitrary identifier into a Hindsight-safe bank_id segment.
+ */
+export function sanitizeMemoryBankSegment(raw: string): string {
+  const cleaned = raw
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+  return cleaned.slice(0, 64) || "default";
+}
+
+export function resolveBotBankId(
+  bot: Pick<MemoryBotProfile, "id" | "bankId">,
+  bankPrefix = "agy",
+): string {
+  const custom = bot.bankId.trim();
+  if (custom) return sanitizeMemoryBankSegment(custom);
+  return `${sanitizeMemoryBankSegment(bankPrefix)}-bot-${sanitizeMemoryBankSegment(bot.id)}`;
+}
+
+export function resolveProjectBankId(
+  project: { id: string; longTermMemoryBankId?: string | null },
+  bankPrefix = "agy",
+): string {
+  const custom = project.longTermMemoryBankId?.trim() ?? "";
+  if (custom) return sanitizeMemoryBankSegment(custom);
+  return `${sanitizeMemoryBankSegment(bankPrefix)}-project-${sanitizeMemoryBankSegment(project.id)}`;
+}

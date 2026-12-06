@@ -19,6 +19,13 @@ import type {
   ExternalAcpSessionEntry,
   LanWebUiStatus,
   LogChannel,
+  LongTermMemoryBudget,
+  LongTermMemoryListResult,
+  LongTermMemoryMentalModel,
+  LongTermMemoryRecallItem,
+  LongTermMemoryReflectResult,
+  LongTermMemoryTestResult,
+  MemoryBotDisposition,
   ModelOption,
   NetworkProxyConfig,
   OfficialQuotaSnapshot,
@@ -40,6 +47,7 @@ import type {
   ScheduledTriggerResult,
   ScheduleKind,
   Session,
+  SessionLongTermMemoryState,
   SessionMode,
   SessionStrategy,
   SlashCommand,
@@ -384,5 +392,61 @@ export interface AgyDesktopSystemApi {
       cwd?: string | null;
       externalSessionId: string;
     }) => Promise<{ ok: boolean; error?: string }>;
+  };
+  longTermMemory: {
+    getSecretState: () => Promise<{ hasApiKey: boolean }>;
+    saveApiKey: (apiKey: string) => Promise<{ ok: boolean; hasApiKey: boolean }>;
+    clearApiKey: () => Promise<{ ok: boolean; hasApiKey: boolean }>;
+    testConnection: (override?: {
+      baseUrl?: string;
+      apiKey?: string;
+    }) => Promise<LongTermMemoryTestResult>;
+    getSessionState: (sessionId: string) => Promise<SessionLongTermMemoryState>;
+    recall: (input: {
+      bankId: string;
+      query: string;
+      maxTokens?: number;
+      budget?: LongTermMemoryBudget;
+      tags?: string[];
+    }) => Promise<{ bankId: string; items: LongTermMemoryRecallItem[] }>;
+    reflect: (input: {
+      bankId: string;
+      query: string;
+      budget?: LongTermMemoryBudget;
+      context?: string;
+    }) => Promise<LongTermMemoryReflectResult>;
+    retain: (input: {
+      bankId: string;
+      content: string;
+      context?: string;
+      documentId?: string;
+      tags?: string[];
+      async?: boolean;
+    }) => Promise<{ ok: boolean; async?: boolean; operationId?: string | null; error?: string }>;
+    listMemories: (input: {
+      bankId: string;
+      q?: string;
+      type?: string;
+      limit?: number;
+    }) => Promise<LongTermMemoryListResult>;
+    invalidateMemory: (input: {
+      bankId: string;
+      memoryId: string;
+    }) => Promise<{ ok: boolean; error?: string }>;
+    listMentalModels: (input: {
+      bankId: string;
+    }) => Promise<{ bankId: string; items: LongTermMemoryMentalModel[] }>;
+    refreshMentalModel: (input: {
+      bankId: string;
+      mentalModelId: string;
+    }) => Promise<{ ok: boolean; operationId?: string | null; error?: string }>;
+    syncBankProfile: (input: {
+      bankId: string;
+      mission?: string;
+      disposition?: MemoryBotDisposition;
+    }) => Promise<{ ok: boolean; error?: string }>;
+    syncProjectMemories: (
+      projectId: string,
+    ) => Promise<{ ok: boolean; syncedCount: number; bankId: string; error?: string }>;
   };
 }

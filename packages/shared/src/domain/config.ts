@@ -15,6 +15,7 @@ import {
   ThoughtLevelOptionSchema,
   WindowBoundsSchema,
 } from "./common.ts";
+import { DEFAULT_LONG_TERM_MEMORY_CONFIG, LongTermMemoryConfigSchema } from "./memory.ts";
 import {
   DEFAULT_ORCHESTRATOR_SETTINGS,
   OrchestratorSettingsSchema,
@@ -123,5 +124,6 @@ export const AppConfigSchema = z.object({
     injectContextFirstTurnOnly: true,
     respectPiSystemFiles: false,
   }),
+  longTermMemory: LongTermMemoryConfigSchema.default(DEFAULT_LONG_TERM_MEMORY_CONFIG),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

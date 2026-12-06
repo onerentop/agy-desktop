@@ -147,6 +147,9 @@ export interface HostRpcMethods {
       archived?: boolean;
       sortOrder?: number;
       instructionsEnabled?: boolean;
+      longTermMemoryEnabled?: boolean;
+      longTermMemoryBankId?: string | null;
+      shareBotMemory?: boolean;
     };
     result: Project;
   };
@@ -169,6 +172,8 @@ export interface HostRpcMethods {
       modelId?: string | null;
       thoughtLevel?: string | null;
       backendId?: string | null;
+      botId?: string | null;
+      memoryPaused?: boolean;
       isScheduled?: boolean;
       scheduledTaskId?: string | null;
     };
@@ -190,6 +195,8 @@ export interface HostRpcMethods {
       fastMode?: boolean;
       titleSource?: "auto" | "user";
       customModeId?: string | null;
+      botId?: string | null;
+      memoryPaused?: boolean;
     };
     result: Session;
   };

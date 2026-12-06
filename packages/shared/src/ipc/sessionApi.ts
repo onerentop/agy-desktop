@@ -82,6 +82,8 @@ export interface AgyDesktopSessionApi {
       permissionMode?: PermissionMode;
       modelId?: string | null;
       thoughtLevel?: string | null;
+      botId?: string | null;
+      memoryPaused?: boolean;
     }) => Promise<Session>;
     update: (input: {
       id: string;
@@ -95,6 +97,8 @@ export interface AgyDesktopSessionApi {
       fastMode?: boolean;
       titleSource?: "auto" | "user";
       customModeId?: string | null;
+      botId?: string | null;
+      memoryPaused?: boolean;
     }) => Promise<Session>;
     switchBackend: (input: { sessionId: string; backendId: string }) => Promise<Session>;
     delete: (id: string) => Promise<void>;

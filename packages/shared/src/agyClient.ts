@@ -571,5 +571,23 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       fixChecksWithAi: (itemId) => transport.invoke("reviewQueue:fixChecksWithAi", [itemId]),
       dismiss: (itemId) => transport.invoke("reviewQueue:dismiss", [itemId]),
     },
+    longTermMemory: {
+      getSecretState: () => transport.invoke("longTermMemory:getSecretState", []),
+      saveApiKey: (apiKey) => transport.invoke("longTermMemory:saveApiKey", [apiKey]),
+      clearApiKey: () => transport.invoke("longTermMemory:clearApiKey", []),
+      testConnection: (override) => transport.invoke("longTermMemory:testConnection", [override]),
+      getSessionState: (sessionId) =>
+        transport.invoke("longTermMemory:getSessionState", [sessionId]),
+      recall: (input) => transport.invoke("longTermMemory:recall", [input]),
+      reflect: (input) => transport.invoke("longTermMemory:reflect", [input]),
+      retain: (input) => transport.invoke("longTermMemory:retain", [input]),
+      listMemories: (input) => transport.invoke("longTermMemory:listMemories", [input]),
+      invalidateMemory: (input) => transport.invoke("longTermMemory:invalidateMemory", [input]),
+      listMentalModels: (input) => transport.invoke("longTermMemory:listMentalModels", [input]),
+      refreshMentalModel: (input) => transport.invoke("longTermMemory:refreshMentalModel", [input]),
+      syncBankProfile: (input) => transport.invoke("longTermMemory:syncBankProfile", [input]),
+      syncProjectMemories: (projectId) =>
+        transport.invoke("longTermMemory:syncProjectMemories", [projectId]),
+    },
   };
 }

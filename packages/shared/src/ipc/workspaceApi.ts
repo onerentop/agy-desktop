@@ -64,6 +64,9 @@ export interface AgyDesktopWorkspaceApi {
       pinned?: boolean;
       archived?: boolean;
       instructionsEnabled?: boolean;
+      longTermMemoryEnabled?: boolean;
+      longTermMemoryBankId?: string | null;
+      shareBotMemory?: boolean;
     }) => Promise<Project>;
     addRoot: (projectId: string, rootPath: string) => Promise<Project>;
     removeRoot: (projectId: string, rootId: string) => Promise<Project>;
