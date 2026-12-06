@@ -13,6 +13,7 @@ export interface BotPersonaTemplate {
   description: string;
   systemPrompt: string;
   mission: string;
+  starterPrompts: readonly string[];
   disposition: MemoryBotDisposition;
 }
 
@@ -40,6 +41,7 @@ export const MOBILE_BOT_PERSONA_TEMPLATES: readonly BotPersonaTemplate[] =
     description: tpl.zh.description,
     systemPrompt: tpl.zh.systemPrompt,
     mission: tpl.zh.mission,
+    starterPrompts: tpl.zh.starterPrompts,
     disposition: tpl.disposition,
   }));
 

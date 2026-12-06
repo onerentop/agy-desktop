@@ -1,6 +1,7 @@
 import type {
   BackgroundTaskSummary,
   CliModelLabel,
+  GenerateBotDraftResult,
   LongTermMemoryBudget,
   LongTermMemoryConfig,
   LongTermMemoryListResult,
@@ -198,6 +199,11 @@ export interface SessionSlice {
     mission?: string;
     disposition?: MemoryBotDisposition;
   }) => Promise<{ ok: boolean; error?: string }>;
+  generateLongTermMemoryBotDraft: (input: {
+    name: string;
+    description?: string;
+    locale?: string;
+  }) => Promise<GenerateBotDraftResult>;
   listLongTermMemories: (input: {
     bankId: string;
     q?: string;

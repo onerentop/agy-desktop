@@ -1,4 +1,5 @@
 import {
+  buildAutoBotDraft,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_DISPOSITION,
   DEFAULT_MEMORY_BOT_ID,
@@ -9,8 +10,8 @@ import {
   previewBotBankId,
   resolveBotBankId,
 } from "@agy-desktop/shared";
-import { Bot, Check, Loader2, Sparkles, Trash2, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { Bot, Check, Loader2, Sparkles, Trash2, Wand2, X } from "lucide-react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { showToast } from "../../components/ToastHost.tsx";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose.ts";
@@ -44,6 +45,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const updateLongTermMemoryConfig = useMobileStore((s) => s.updateLongTermMemoryConfig);
   const syncLongTermMemoryBankProfile = useMobileStore((s) => s.syncLongTermMemoryBankProfile);
+  const generateLongTermMemoryBotDraft = useMobileStore((s) => s.generateLongTermMemoryBotDraft);
 
   const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
   const prefix = cfg.bankPrefix || "agy";
@@ -68,12 +70,23 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
+  const [generatingDraft, setGeneratingDraft] = useState(false);
+  const [autoFilled, setAutoFilled] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [createdBot, setCreatedBot] = useState<MemoryBotProfile | null>(null);
+
+  const promptTouchedRef = useRef(false);
+  const missionTouchedRef = useRef(false);
+  const startersTouchedRef = useRef(false);
+  const dispTouchedRef = useRef(false);
+  const genSeqRef = useRef(0);
 
   const activeBot = editingBot ?? createdBot;
 
   useEffect(() => {
+    genSeqRef.current += 1;
+    setGeneratingDraft(false);
+    setAutoFilled(false);
     setConfirmDelete(false);
     setActiveTemplateId(null);
     setCreatedBot(null);
@@ -87,6 +100,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setMemoryEnabled(true);
       setPinned(false);
+      promptTouchedRef.current = false;
+      missionTouchedRef.current = false;
+      startersTouchedRef.current = false;
+      dispTouchedRef.current = false;
     } else if (editingBot) {
       setName(editingBot.name);
       setBankId(editingBot.bankId);
@@ -101,6 +118,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       });
       setMemoryEnabled(editingBot.memoryEnabled);
       setPinned(editingBot.pinned);
+      promptTouchedRef.current = true;
+      missionTouchedRef.current = true;
+      startersTouchedRef.current = true;
+      dispTouchedRef.current = true;
     }
   }, [isNew, editingBot]);
 
@@ -110,6 +131,37 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     ? resolveBotBankId({ id: activeBot.id, bankId: bankId.trim() }, prefix)
     : previewBotBankId(name, bankId, prefix);
 
+  const syncLocalAutoDraft = (nextName: string, nextDesc: string) => {
+    if (!isNew || createdBot) return;
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      if (!promptTouchedRef.current) setSystemPrompt("");
+      if (!missionTouchedRef.current) setMission("");
+      if (!startersTouchedRef.current) setStarterPromptsDraft("");
+      if (!dispTouchedRef.current) setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
+      setAutoFilled(false);
+      return;
+    }
+    if (
+      promptTouchedRef.current &&
+      missionTouchedRef.current &&
+      startersTouchedRef.current &&
+      dispTouchedRef.current
+    ) {
+      return;
+    }
+    const draft = buildAutoBotDraft({
+      name: trimmed,
+      description: nextDesc,
+      locale: "zh-CN",
+    });
+    if (!promptTouchedRef.current) setSystemPrompt(draft.systemPrompt);
+    if (!missionTouchedRef.current) setMission(draft.mission);
+    if (!startersTouchedRef.current) setStarterPromptsDraft(draft.starterPrompts.join("\n"));
+    if (!dispTouchedRef.current) setDisposition({ ...draft.disposition });
+    setAutoFilled(true);
+  };
+
   const handleApplyPersonaTemplate = (tpl: BotPersonaTemplate) => {
     setActiveTemplateId(tpl.id);
     if (isNew || !name.trim()) {
@@ -118,11 +170,90 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     setDescription(tpl.description);
     setSystemPrompt(tpl.systemPrompt);
     setMission(tpl.mission);
+    setStarterPromptsDraft(tpl.starterPrompts.join("\n"));
     setDisposition({ ...tpl.disposition });
+    promptTouchedRef.current = true;
+    missionTouchedRef.current = true;
+    startersTouchedRef.current = true;
+    dispTouchedRef.current = true;
+    setAutoFilled(false);
     showToast(`已套用「${tpl.label}」模板，可继续微调后保存`, "default");
   };
 
+  const handleAiGenerateDraft = async () => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      showToast("请先输入 Bot 名称", "warn");
+      return;
+    }
+    if (generatingDraft) return;
+    if (!allowRemoteFullAccess) {
+      const local = buildAutoBotDraft({
+        name: trimmedName,
+        description: description.trim(),
+        locale: "zh-CN",
+      });
+      if (!description.trim()) setDescription(local.description);
+      setSystemPrompt(local.systemPrompt);
+      setMission(local.mission);
+      setStarterPromptsDraft(local.starterPrompts.join("\n"));
+      setDisposition({ ...local.disposition });
+      promptTouchedRef.current = true;
+      missionTouchedRef.current = true;
+      startersTouchedRef.current = true;
+      dispTouchedRef.current = true;
+      setAutoFilled(true);
+      showToast(`已按角色智能填充「${trimmedName}」提示词（只读模式）`, "default");
+      return;
+    }
+    const seq = ++genSeqRef.current;
+    setGeneratingDraft(true);
+    try {
+      const res = await generateLongTermMemoryBotDraft({
+        name: trimmedName,
+        description: description.trim() || undefined,
+        locale: "zh-CN",
+      });
+      if (seq !== genSeqRef.current) return;
+      if (!description.trim() && res.description) setDescription(res.description);
+      setSystemPrompt(res.systemPrompt);
+      setMission(res.mission);
+      setStarterPromptsDraft(res.starterPrompts.join("\n"));
+      setDisposition({ ...res.disposition });
+      promptTouchedRef.current = true;
+      missionTouchedRef.current = true;
+      startersTouchedRef.current = true;
+      dispTouchedRef.current = true;
+      setAutoFilled(true);
+      showToast(
+        res.source === "ai"
+          ? `AI 已生成「${trimmedName}」专属提示词与开场白`
+          : `已按角色智能填充「${trimmedName}」提示词（AI 暂不可用）`,
+        res.source === "ai" ? "success" : "default",
+      );
+    } catch {
+      if (seq !== genSeqRef.current) return;
+      const fallback = buildAutoBotDraft({
+        name: trimmedName,
+        description: description.trim(),
+        locale: "zh-CN",
+      });
+      if (!description.trim()) setDescription(fallback.description);
+      setSystemPrompt(fallback.systemPrompt);
+      setMission(fallback.mission);
+      setStarterPromptsDraft(fallback.starterPrompts.join("\n"));
+      setDisposition({ ...fallback.disposition });
+      setAutoFilled(true);
+      showToast(`已按角色智能填充「${trimmedName}」提示词（AI 暂不可用）`, "default");
+    } finally {
+      if (seq === genSeqRef.current) {
+        setGeneratingDraft(false);
+      }
+    }
+  };
+
   const handleDispositionSlider = (key: keyof MemoryBotDisposition, raw: number) => {
+    dispTouchedRef.current = true;
     const val = Math.max(1, Math.min(5, Math.round(raw)));
     setDisposition((prev) => ({ ...prev, [key]: val }));
   };
@@ -153,14 +284,20 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     let nextBots: MemoryBotProfile[];
 
     if (!activeBot) {
+      const fallbackDraft = buildAutoBotDraft({
+        name: trimmedName,
+        description: description.trim(),
+        locale: "zh-CN",
+      });
+      const parsedStarters = parseStarterPromptsDraft(starterPromptsDraft);
       savedBot = {
         id: makeMobileBotId(trimmedName),
         name: trimmedName,
-        description: description.trim(),
+        description: description.trim() || fallbackDraft.description,
         avatar: "bot",
-        systemPrompt: systemPrompt.trim(),
-        mission: mission.trim(),
-        starterPrompts: parseStarterPromptsDraft(starterPromptsDraft),
+        systemPrompt: systemPrompt.trim() || fallbackDraft.systemPrompt,
+        mission: mission.trim() || fallbackDraft.mission,
+        starterPrompts: parsedStarters.length > 0 ? parsedStarters : fallbackDraft.starterPrompts,
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
@@ -370,9 +507,14 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                   id="mobile-bot-name"
                   type="text"
                   value={name}
-                  onChange={(e) => setName(e.target.value)}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setName(nextName);
+                    setActiveTemplateId(null);
+                    syncLocalAutoDraft(nextName, description);
+                  }}
                   onKeyDown={handleInputKeyDown}
-                  placeholder="例如：技术架构师 / 复盘教练"
+                  placeholder="例如：技术架构师 / 雅思口语考官"
                   className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
                 />
               </div>
@@ -413,7 +555,11 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                 id="mobile-bot-desc"
                 type="text"
                 value={description}
-                onChange={(e) => setDescription(e.target.value)}
+                onChange={(e) => {
+                  const nextDesc = e.target.value;
+                  setDescription(nextDesc);
+                  syncLocalAutoDraft(name, nextDesc);
+                }}
                 onKeyDown={handleInputKeyDown}
                 placeholder="一句话概括该 Bot 的角色定位与擅长场景"
                 className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
@@ -421,18 +567,44 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
             </div>
 
             <div>
-              <label
-                htmlFor="mobile-bot-prompt"
-                className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
-              >
-                人设系统提示词（System Prompt）
-              </label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <label
+                    htmlFor="mobile-bot-prompt"
+                    className="truncate text-[12px] font-medium text-[var(--text-secondary)]"
+                  >
+                    人设系统提示词
+                  </label>
+                  {autoFilled ? (
+                    <span className="shrink-0 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-brand-text)]">
+                      已自动填充
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  disabled={!name.trim() || generatingDraft}
+                  onClick={() => void handleAiGenerateDraft()}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-3 py-1 text-[12px] font-medium text-[var(--accent-brand-text)] transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+                >
+                  {generatingDraft ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3.5 w-3.5" />
+                  )}
+                  <span>{generatingDraft ? "生成中…" : "AI 生成"}</span>
+                </button>
+              </div>
               <textarea
                 id="mobile-bot-prompt"
                 rows={4}
                 value={systemPrompt}
-                onChange={(e) => setSystemPrompt(e.target.value)}
-                placeholder="定义 Bot 的说话风格、思考方式、回答结构与行为准则…"
+                onChange={(e) => {
+                  promptTouchedRef.current = true;
+                  setAutoFilled(false);
+                  setSystemPrompt(e.target.value);
+                }}
+                placeholder="输入 Bot 名称后将自动生成提示词，也可随时手动微调…"
                 className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
               />
             </div>
@@ -448,7 +620,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                 id="mobile-bot-mission"
                 rows={3}
                 value={mission}
-                onChange={(e) => setMission(e.target.value)}
+                onChange={(e) => {
+                  missionTouchedRef.current = true;
+                  setMission(e.target.value);
+                }}
                 placeholder="描述该 Bot 应长期沉淀哪些事实、习惯或决策，供 Hindsight Reflect 聚焦…"
                 className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
               />
@@ -465,7 +640,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                 id="mobile-bot-starters"
                 rows={3}
                 value={starterPromptsDraft}
-                onChange={(e) => setStarterPromptsDraft(e.target.value)}
+                onChange={(e) => {
+                  startersTouchedRef.current = true;
+                  setStarterPromptsDraft(e.target.value);
+                }}
                 placeholder={
                   "留空将按角色自动推荐开场白，例如：\n帮我评审一段架构方案的风险\n总结你记住的我的偏好与习惯"
                 }
@@ -497,7 +675,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                     type="button"
                     aria-pressed={isActive}
                     title={preset.desc}
-                    onClick={() => setDisposition({ ...preset.disposition })}
+                    onClick={() => {
+                      dispTouchedRef.current = true;
+                      setDisposition({ ...preset.disposition });
+                    }}
                     className={`min-h-[34px] rounded-full border px-3 text-[11.5px] font-medium transition-colors enabled:active:scale-[0.96] ${
                       isActive
                         ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"

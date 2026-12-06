@@ -1,5 +1,6 @@
 import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  type GenerateBotDraftResult,
   type LongTermMemoryBudget,
   type LongTermMemoryConfig,
   type LongTermMemoryListResult,
@@ -213,6 +214,15 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   }): Promise<{ ok: boolean; error?: string }> {
     const client = ensureClientForActiveHost(get);
     return client.syncLongTermMemoryBankProfile(input);
+  },
+
+  async generateLongTermMemoryBotDraft(input: {
+    name: string;
+    description?: string;
+    locale?: string;
+  }): Promise<GenerateBotDraftResult> {
+    const client = ensureClientForActiveHost(get);
+    return client.generateLongTermMemoryBotDraft(input);
   },
 
   async listLongTermMemories(input: {

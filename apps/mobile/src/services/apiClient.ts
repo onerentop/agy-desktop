@@ -2,6 +2,7 @@ import { extractControlPlaneErrorMessage } from "@agy-desktop/client-runtime";
 import type {
   AppConfig,
   BackgroundTaskSummary,
+  GenerateBotDraftResult,
   LongTermMemoryBudget,
   LongTermMemoryConfig,
   LongTermMemoryListResult,
@@ -1094,6 +1095,16 @@ export class MobileApiClient extends MobileApiTransportBase {
     disposition?: MemoryBotDisposition;
   }): Promise<{ ok: boolean; error?: string }> {
     return this.callRpc<{ ok: boolean; error?: string }>("longTermMemory:syncBankProfile", [input]);
+  }
+
+  async generateLongTermMemoryBotDraft(input: {
+    name: string;
+    description?: string;
+    locale?: string;
+  }): Promise<GenerateBotDraftResult> {
+    return this.callRpc<GenerateBotDraftResult>("longTermMemory:generateBotDraft", [input], {
+      timeoutMs: 35_000,
+    });
   }
 
   async listLongTermMemories(input: {
