@@ -48,6 +48,12 @@ export interface AcpEnsureStartedOptions extends AcpSessionRuntimeOptions {
    */
   projectStandbyKey?: string | null;
   /**
+   * Optional shared-host isolation bucket (e.g. `"pure-bot"` for workspace-free Bot chats)
+   * so pure Bot sessions never inherit `Active Workspaces` or repository `AGENTS.md` rules
+   * from code-project sessions hosted in the default shared `agy acp` process.
+   */
+  hostIsolationKey?: string | null;
+  /**
    * Called synchronously right before rebinding a claimed project-ready standby to `sessionId`,
    * allowing the host to re-map per-session MCP tokens from `prewarmSessionId` to `sessionId`.
    */
@@ -130,6 +136,7 @@ function computeHostKey(options: {
   networkProxy?: { mode?: string; url?: string; bypass?: string } | null;
   includeDefaultCustomizations?: boolean;
   agentName?: string | null;
+  hostIsolationKey?: string | null;
   additionalDirs?: string[];
   customArgs?: string[];
 }): string {
@@ -156,6 +163,7 @@ function computeHostKey(options: {
       : "system",
     inc: options.includeDefaultCustomizations !== false,
     ag: options.agentName ?? "",
+    iso: options.hostIsolationKey?.trim() ?? "",
     dirs: sortedDirs,
     custom: options.customArgs ?? null,
   });
@@ -521,7 +529,8 @@ export class AcpSessionPool {
       }
 
       const isStillTrackedOrClaimed =
-        entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry);
+        entry.claimed ||
+        (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry);
       if (!isStillTrackedOrClaimed) {
         await entry.runtime.stop().catch(() => {});
         return;
@@ -536,7 +545,10 @@ export class AcpSessionPool {
         callbacks: NOOP_CALLBACKS,
       });
 
-      if (entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)) {
+      if (
+        entry.claimed ||
+        (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)
+      ) {
         if (options.defaultModelId && entry.runtime.currentModel !== options.defaultModelId) {
           await entry.runtime.setModel(options.defaultModelId).catch(() => {});
         }
@@ -544,7 +556,8 @@ export class AcpSessionPool {
         const standbyModelObj =
           entry.runtime.availableModels.find((m) => m.id === standbyModelId) ?? standbyModelId;
         if (
-          (entry.claimed || (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)) &&
+          (entry.claimed ||
+            (gen === this.standbyGeneration && this.projectStandbys.get(slotKey) === entry)) &&
           options.defaultThoughtLevel &&
           !isCloudOrchestratorModel(standbyModelObj) &&
           entry.runtime.currentThought !== options.defaultThoughtLevel
@@ -555,7 +568,10 @@ export class AcpSessionPool {
 
       entry.settled = true;
 
-      if (!entry.claimed && (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry)) {
+      if (
+        !entry.claimed &&
+        (gen !== this.standbyGeneration || this.projectStandbys.get(slotKey) !== entry)
+      ) {
         await this.disposeProjectStandbyEntry(entry);
       }
     })().catch(async () => {

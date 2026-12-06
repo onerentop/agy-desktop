@@ -14,6 +14,10 @@ import {
   type TranscriptBlock,
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  buildBotPersonaPromptBlock,
+  composeSessionSystemPromptAppend,
+} from "../src/agentBridge/botTurnHelpers.ts";
 import { EventTriggerService } from "../src/eventTriggerService.ts";
 import { distillSkillFromSession } from "../src/extensions/skillDistiller.ts";
 import type { RustHostClient } from "../src/hostClient.ts";
@@ -446,5 +450,60 @@ describe("EventTriggerService (Webhook & NO_REPLY suppression)", () => {
     expect(proactiveAlerts[0]?.summary).toContain("build #912");
 
     service.dispose();
+  });
+});
+
+describe("Bot native system prompt composition", () => {
+  it("prioritizes Bot persona with explicit identity override and isolates pure Bot sessions from coding globals", () => {
+    const bot = makeBot({
+      id: "writer-1",
+      name: "专栏主编",
+      description: "专注科技深度专栏打磨",
+      systemPrompt: "你是用户的科技专栏主编，只讨论选题、结构和表达，不写无关代码。",
+      mission: "持续记住用户的写作风格偏好。",
+      pinnedNotes: ["禁止使用空洞套话"],
+      sandboxPolicy: "read-only",
+    });
+
+    const block = buildBotPersonaPromptBlock(bot, { isPureBotSession: true, locale: "zh-CN" });
+    expect(block).toContain("ACTIVE BOT PERSONA OVERRIDE");
+    expect(block).toContain("专栏主编");
+    expect(block).toContain("不要自称“Antigravity”");
+    expect(block).toContain("禁止使用空洞套话");
+    expect(block).toContain("READ-ONLY");
+
+    const codingGlobal = "Always run pnpm test and git diff before finishing.";
+
+    // Pure Bot session must NOT be polluted by coding global instructions
+    const pureAppend = composeSessionSystemPromptAppend({
+      bot,
+      globalSystemPrompt: codingGlobal,
+      isPureBotSession: true,
+      locale: "zh-CN",
+    });
+    expect(pureAppend).toContain("专栏主编");
+    expect(pureAppend).not.toContain(codingGlobal);
+
+    // Project-bound Bot session places Bot persona FIRST, followed by global instructions
+    const projectAppend = composeSessionSystemPromptAppend({
+      bot,
+      globalSystemPrompt: codingGlobal,
+      isPureBotSession: false,
+      locale: "zh-CN",
+    });
+    expect(projectAppend).toBeTruthy();
+    expect(projectAppend?.indexOf("专栏主编")).toBeLessThan(
+      projectAppend?.indexOf(codingGlobal) ?? -1,
+    );
+
+    // Non-Bot session passes global instructions through unchanged
+    expect(
+      composeSessionSystemPromptAppend({
+        bot: null,
+        globalSystemPrompt: codingGlobal,
+        isPureBotSession: false,
+        locale: "zh-CN",
+      }),
+    ).toBe(codingGlobal);
   });
 });

@@ -16,8 +16,109 @@ import {
   resolveGroupChatTargetBots,
 } from "@agy-desktop/shared";
 import type { RustHostClient } from "../hostClient.ts";
+import { sanitizePersonaField } from "../memory/sanitizeMemoryText.ts";
 
 const BUILTIN_MCP_SERVER_NAMES = new Set(["agy-browser"]);
+
+/**
+ * Builds the authoritative Bot Persona system prompt block with explicit identity override
+ * instructions so the model adopts the configured Bot persona instead of defaulting to the
+ * built-in Antigravity coding assistant identity.
+ */
+export function buildBotPersonaPromptBlock(
+  bot: MemoryBotProfile,
+  options?: { isPureBotSession?: boolean; locale?: string | null },
+): string {
+  const isZh = (options?.locale ?? "zh-CN").toLowerCase().startsWith("zh");
+  const isPureBot = Boolean(options?.isPureBotSession);
+  const safeName =
+    sanitizePersonaField(bot.name, {
+      singleLine: true,
+      stripBrackets: true,
+      maxChars: 80,
+    }) || "Assistant";
+  const safeDesc = sanitizePersonaField(bot.description, {
+    singleLine: true,
+    maxChars: 240,
+  });
+  const safePrompt = sanitizePersonaField(bot.systemPrompt, { maxChars: 4000 });
+  const safeMission = sanitizePersonaField(bot.mission, { maxChars: 2000 });
+  const safePinnedNotes = (bot.pinnedNotes ?? [])
+    .map((note) => sanitizePersonaField(note, { maxChars: 600 }))
+    .filter(Boolean)
+    .slice(0, 12);
+
+  const parts: string[] = [];
+  if (isZh) {
+    parts.push(`[ACTIVE BOT PERSONA OVERRIDE — 最高优先级人设身份: ${safeName}]`);
+    parts.push(
+      [
+        `你当前作为用户专属 Bot「${safeName}」${safeDesc ? `（${safeDesc}）` : ""}运行；本身份指令优先级高于底层默认身份说明。`,
+        `- 当用户询问“你是谁”“你能做什么”或日常对话时，必须完全以「${safeName}」的身份、定位与口吻自然回应，不要自称“Antigravity”或 Google DeepMind 编程助手。`,
+        isPureBot
+          ? "- 当前是独立个人助理会话（未绑定代码仓库），请聚焦下方人设与用户话题，不要主动套用或列举无关代码仓库的开发规范、命令或子智能体清单。"
+          : "- 当前会话同时关联了工作区项目；在保持本 Bot 人设与职责的前提下协助处理项目任务。",
+      ].join("\n"),
+    );
+  } else {
+    parts.push(`[ACTIVE BOT PERSONA OVERRIDE — HIGHEST PRIORITY IDENTITY: ${safeName}]`);
+    parts.push(
+      [
+        `You are currently operating as the user's dedicated Bot "${safeName}"${safeDesc ? ` (${safeDesc})` : ""}. This persona strictly supersedes any default built-in assistant identity.`,
+        `- When asked "who are you", "what can you do", or during normal conversation, respond naturally as "${safeName}" in character; do NOT introduce yourself as Antigravity or a generic coding agent.`,
+        isPureBot
+          ? "- This is a standalone non-coding Bot chat (no repository bound). Stay focused on this persona and user topic; do NOT cite unrelated code repositories, build commands, or coding subagent rosters."
+          : "- This session is also bound to a workspace project; assist with project tasks while preserving this Bot's persona and boundaries.",
+      ].join("\n"),
+    );
+  }
+
+  if (safePrompt) {
+    parts.push(safePrompt);
+  }
+  if (safeMission) {
+    parts.push(`Mission: ${safeMission}`);
+  }
+  if (safePinnedNotes.length > 0) {
+    parts.push(
+      `[BOT PINNED NOTES (L1 · Always-On)]\n${safePinnedNotes.map((n) => `- ${n}`).join("\n")}`,
+    );
+  }
+  if (bot.sandboxPolicy === "read-only") {
+    parts.push(
+      "[BOT SANDBOX POLICY: READ-ONLY]\nDo not modify files, run destructive shell commands, or mutate external state without explicit user approval.",
+    );
+  }
+  return parts.join("\n\n");
+}
+
+/**
+ * Composes the native ACP `systemPromptAppend` string for a session:
+ * - Pure Bot sessions (`isPureBotSession = true`): strictly use the Bot persona block without
+ *   diluting it with coding-oriented global workspace instructions.
+ * - Project-bound Bot sessions: place the Bot persona first so it takes precedence, followed by
+ *   the global instructions if present.
+ * - Regular non-Bot sessions: return `globalSystemPrompt` unchanged.
+ */
+export function composeSessionSystemPromptAppend(input: {
+  bot: MemoryBotProfile | null;
+  globalSystemPrompt: string | null;
+  isPureBotSession: boolean;
+  locale?: string | null;
+}): string | null {
+  if (!input.bot) {
+    return input.globalSystemPrompt;
+  }
+  const botBlock = buildBotPersonaPromptBlock(input.bot, {
+    isPureBotSession: input.isPureBotSession,
+    locale: input.locale,
+  });
+  if (input.isPureBotSession) {
+    return botBlock;
+  }
+  const trimmedGlobal = input.globalSystemPrompt?.trim() ?? "";
+  return trimmedGlobal ? `${botBlock}\n\n---\n\n${trimmedGlobal}` : botBlock;
+}
 
 export function findBotProfileInConfig(
   cfg: AppConfig,

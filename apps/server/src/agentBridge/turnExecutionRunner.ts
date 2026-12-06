@@ -46,6 +46,7 @@ import {
 import type { SecretStore } from "../secrets.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import {
+  composeSessionSystemPromptAppend,
   dispatchMultiBotGroupPrompt,
   filterBuiltInMcpServersForBot,
   filterMcpServersForBot,
@@ -617,12 +618,16 @@ export class TurnExecutionRunner {
             !session.acpSessionId || isCrossBackendInitialStage || pendingBackendHandoff
               ? deps.host.call("transcript.list", { sessionId: session.id }).catch(() => [])
               : Promise.resolve([]);
+          const isPureBotSession = Boolean(
+            activeBot && !effectiveWorkspacePath && !remoteWorkspace,
+          );
           const skillsPromise = skillMatch
             ? deps.extensions.listSkills(effectiveWorkspacePath).catch(() => [])
             : Promise.resolve([]);
-          const subagentsPromise = !opts?.overrideSubagent
-            ? deps.vault.getCachedSubagents(effectiveWorkspacePath)
-            : Promise.resolve([]);
+          const subagentsPromise =
+            !opts?.overrideSubagent && !isPureBotSession
+              ? deps.vault.getCachedSubagents(effectiveWorkspacePath)
+              : Promise.resolve([]);
 
           const [rawUserMcpServers, activeProfile] = await Promise.all([
             deps.vault.getCachedUserMcpServers(session.projectId),
@@ -641,10 +646,16 @@ export class TurnExecutionRunner {
             ...builtInMcpServers.filter((s) => !existingMcpNames.has(s.name.trim().toLowerCase())),
           ];
 
-          const systemPromptAppend = resolveGlobalSystemPrompt(
+          const globalSystemPrompt = resolveGlobalSystemPrompt(
             deps.extensions.getGlobalInstructionsContent(),
             cfg.systemPrompt,
           );
+          const systemPromptAppend = composeSessionSystemPromptAppend({
+            bot: activeBot,
+            globalSystemPrompt,
+            isPureBotSession,
+            locale: cfg.locale,
+          });
 
           let ensureStartedPromise: Promise<{
             runtime: AcpSessionRuntime;
@@ -690,12 +701,14 @@ export class TurnExecutionRunner {
               (Boolean(session.botId) || Boolean(activeProject?.longTermMemoryEnabled));
 
             // Skip claiming generic prewarmed standby processes when this session requires
-            // dynamic MCP memory_* tools, because prewarm:* initialized tools/list without them.
+            // dynamic MCP memory_* tools or a dedicated Bot persona, because prewarm:*
+            // initialized tools/list & systemPrompt without them.
             const canClaimProjectStandby =
               backendCapabilities.supportsPrewarmPool &&
               !session.acpSessionId &&
               !session.parentSessionId &&
               !opts?.overrideSubagent &&
+              !activeBot &&
               !sessionNeedsMcpMemory &&
               Boolean(deps.onRebindPrewarmSession);
             const projectStandbyKey = canClaimProjectStandby
@@ -713,6 +726,7 @@ export class TurnExecutionRunner {
               additionalDirs: effectiveAdditionalDirs,
               mcpServers,
               systemPromptAppend,
+              hostIsolationKey: isPureBotSession ? "pure-bot" : null,
               backendId: sessionBackend.id,
               backendKind: sessionBackend.kind,
               binaryPath: resolvedAgyPath ?? "agy",

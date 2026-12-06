@@ -38,7 +38,6 @@ import {
 } from "../compaction.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
-import { sanitizePersonaField } from "../memory/sanitizeMemoryText.ts";
 import {
   buildEffectivePrompt,
   buildOrchestratorPlanningDirective,
@@ -46,6 +45,7 @@ import {
 } from "../promptContext.ts";
 import { buildSessionHandoffContext } from "../sessionContextHandoff.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
+import { buildBotPersonaPromptBlock } from "./botTurnHelpers.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
 
 const appliedBotStaticBySession = new Map<string, string>();
@@ -479,47 +479,38 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
 
   const botStaticBlock = (() => {
     if (!botProfile) return "";
-    const safeName =
-      sanitizePersonaField(botProfile.name, {
-        singleLine: true,
-        stripBrackets: true,
-        maxChars: 80,
-      }) || "Assistant";
-    const safePrompt = sanitizePersonaField(botProfile.systemPrompt, { maxChars: 4000 });
-    const safeMission = sanitizePersonaField(botProfile.mission, { maxChars: 2000 });
-    const safePinnedNotes = (botProfile.pinnedNotes ?? [])
-      .map((note) => sanitizePersonaField(note, { maxChars: 600 }))
-      .filter(Boolean)
-      .slice(0, 12);
-    const parts: string[] = [];
-    parts.push(`[BOT PERSONA: ${safeName}]`);
-    if (safePrompt) {
-      parts.push(safePrompt);
-    }
-    if (safeMission) {
-      parts.push(`Mission: ${safeMission}`);
-    }
-    if (safePinnedNotes.length > 0) {
-      parts.push(
-        `[BOT PINNED NOTES (L1 · Always-On)]\n${safePinnedNotes.map((n) => `- ${n}`).join("\n")}`,
-      );
-    }
-    if (botProfile.sandboxPolicy === "read-only") {
-      parts.push(
-        "[BOT SANDBOX POLICY: READ-ONLY]\nDo not modify files, run destructive shell commands, or mutate external state without explicit user approval.",
-      );
-    }
-    const rendered = parts.join("\n");
+    const isPureBotSession = Boolean(!effectiveWorkspacePath && !remoteWorkspace);
+    const rendered = buildBotPersonaPromptBlock(botProfile, {
+      isPureBotSession,
+      locale: cfg.locale,
+    });
     const fingerprint = `${botProfile.id}:${botProfile.bankId}:${rendered}`;
     const prevFingerprint = appliedBotStaticBySession.get(session.id);
     if (appliedBotStaticBySession.size > 500 && !appliedBotStaticBySession.has(session.id)) {
       appliedBotStaticBySession.clear();
     }
     appliedBotStaticBySession.set(session.id, fingerprint);
-    // Inject on first turn (or context rebuild), and also re-inject incrementally
-    // when the user edits this Bot's persona/mission/bankId during an existing session.
+
+    // If ACP native `_meta.antigravity.systemPrompt.append` already carries this exact
+    // Bot persona (or `shouldInjectSystemPrompt` is about to inject `desiredSysPrompt`
+    // which already contains it), avoid duplicating the persona block on fresh sessions.
+    // On the first turn after an app restart (`resumedExistingSession` with empty in-memory
+    // cache), still reinforce once in case `session/resume` kept an older system prompt.
+    const isFreshlyResumedAfterRestart = skipStaticContext && prevFingerprint === undefined;
+    const desiredAlreadyCarriesBot = Boolean(
+      desiredSysPrompt && desiredSysPrompt.includes(rendered),
+    );
+    if (
+      desiredAlreadyCarriesBot &&
+      !isFreshlyResumedAfterRestart &&
+      (carriedNativelyByAcp || shouldInjectSystemPrompt)
+    ) {
+      return "";
+    }
+
+    // Re-inject when persona changed mid-session, on first turn, or on first turn after restart.
     const personaChanged = prevFingerprint !== undefined && prevFingerprint !== fingerprint;
-    if (skipStaticContext && !personaChanged) return "";
+    if (skipStaticContext && !personaChanged && !isFreshlyResumedAfterRestart) return "";
     return rendered;
   })();
 
