@@ -1,4 +1,9 @@
-import type { LongTermMemoryBankHealth, ProjectMemory } from "@agy-desktop/shared";
+import type {
+  DistillSkillFromSessionInput,
+  DistillSkillFromSessionResult,
+  LongTermMemoryBankHealth,
+  ProjectMemory,
+} from "@agy-desktop/shared";
 import type { MobileApiClient } from "./apiClient.ts";
 
 export interface CreateProjectMemoryInput {
@@ -29,5 +34,14 @@ export async function getLongTermMemoryBankHealthRpc(
 ): Promise<LongTermMemoryBankHealth> {
   return client.callRpc<LongTermMemoryBankHealth>("longTermMemory:getBankHealth", [{ bankId }], {
     timeoutMs: 8_000,
+  });
+}
+
+export async function distillSkillFromSessionRpc(
+  client: MobileApiClient,
+  input: DistillSkillFromSessionInput,
+): Promise<DistillSkillFromSessionResult> {
+  return client.callRpc<DistillSkillFromSessionResult>("skills:distillFromSession", [input], {
+    timeoutMs: 35_000,
   });
 }

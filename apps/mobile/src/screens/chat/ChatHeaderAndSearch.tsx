@@ -8,8 +8,10 @@ import {
   FolderCode,
   FolderGit2,
   GitBranch,
+  Loader2,
   Network,
   Search,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useEffect, useRef } from "react";
@@ -39,6 +41,8 @@ export function ChatHeaderAndSearch({
   onOpenTopologySheet,
   onOpenTodoSheet,
   onOpenWorkspaceTools,
+  onDistillSkill,
+  distillingSkill,
   onOpenSearch,
   onCloseSearch,
   onChangeSearchQuery,
@@ -63,6 +67,8 @@ export function ChatHeaderAndSearch({
   onOpenTopologySheet: () => void;
   onOpenTodoSheet: () => void;
   onOpenWorkspaceTools?: (tab?: "files" | "bg" | "preview") => void;
+  onDistillSkill?: () => void;
+  distillingSkill?: boolean;
   onOpenSearch: () => void;
   onCloseSearch: () => void;
   onChangeSearchQuery: (q: string) => void;
@@ -242,6 +248,22 @@ export function ChatHeaderAndSearch({
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {hasBlocks && onDistillSkill ? (
+                <button
+                  type="button"
+                  disabled={distillingSkill}
+                  onClick={onDistillSkill}
+                  aria-label="沉淀为 Skill"
+                  className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-50"
+                >
+                  {distillingSkill ? (
+                    <Loader2 className="h-3 w-3 animate-spin text-[var(--accent-brand)]" />
+                  ) : (
+                    <Sparkles className="h-3 w-3 text-[var(--accent-brand)]" />
+                  )}
+                  <span>{distillingSkill ? "沉淀中" : "沉淀 Skill"}</span>
+                </button>
+              ) : null}
               {hasBlocks ? (
                 <button
                   type="button"

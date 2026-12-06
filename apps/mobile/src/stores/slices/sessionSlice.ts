@@ -1,5 +1,7 @@
 import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  type DistillSkillFromSessionInput,
+  type DistillSkillFromSessionResult,
   type GenerateBotDraftResult,
   type LongTermMemoryBankHealth,
   type LongTermMemoryBudget,
@@ -20,6 +22,7 @@ import {
 import { MobileApiError } from "../../services/apiClient.ts";
 import {
   createProjectMemoryRpc,
+  distillSkillFromSessionRpc,
   getLongTermMemoryBankHealthRpc,
   listProjectMemoriesRpc,
 } from "../../services/projectMemoriesApi.ts";
@@ -603,5 +606,12 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   async runScheduledTaskNow(taskId: string): Promise<ScheduledTriggerResult> {
     const client = ensureClientForActiveHost(get);
     return runScheduledTaskNowRpc(client, taskId);
+  },
+
+  async distillSkillFromSession(
+    input: DistillSkillFromSessionInput,
+  ): Promise<DistillSkillFromSessionResult> {
+    const client = ensureClientForActiveHost(get);
+    return distillSkillFromSessionRpc(client, input);
   },
 });

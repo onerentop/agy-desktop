@@ -1,6 +1,8 @@
 import type {
   BackgroundTaskSummary,
   CliModelLabel,
+  DistillSkillFromSessionInput,
+  DistillSkillFromSessionResult,
   GenerateBotDraftResult,
   LongTermMemoryBankHealth,
   LongTermMemoryBudget,
@@ -275,6 +277,9 @@ export interface SessionSlice {
   listScheduledTasks: () => Promise<ScheduledTask[]>;
   createScheduledTask: (input: CreateScheduledTaskInput) => Promise<ScheduledTask>;
   runScheduledTaskNow: (taskId: string) => Promise<ScheduledTriggerResult>;
+  distillSkillFromSession: (
+    input: DistillSkillFromSessionInput,
+  ) => Promise<DistillSkillFromSessionResult>;
 }
 
 export interface ChatSlice {

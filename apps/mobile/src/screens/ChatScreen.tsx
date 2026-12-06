@@ -87,6 +87,7 @@ export function ChatScreen({
 
   const cancelTurn = useMobileStore((s) => s.cancelTurn);
   const setSessionDraft = useMobileStore((s) => s.setSessionDraft);
+  const distillSkillFromSession = useMobileStore((s) => s.distillSkillFromSession);
 
   const activeSession = transcript.session ?? activeSessionFromList;
   const activeBot = useMemo<MemoryBotProfile | null>(() => {
@@ -118,6 +119,7 @@ export function ChatScreen({
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatchIdx, setSearchMatchIdx] = useState(0);
+  const [distillingSkill, setDistillingSkill] = useState(false);
   const [autoScroll, setAutoScroll] = useState(true);
 
   const msgListRef = useRef<HTMLDivElement | null>(null);
@@ -427,6 +429,28 @@ export function ChatScreen({
         onOpenTopologySheet={() => setTopologySheetOpen(true)}
         onOpenTodoSheet={() => setTodoSheetOpen(true)}
         onOpenWorkspaceTools={onOpenWorkspaceTools}
+        distillingSkill={distillingSkill}
+        onDistillSkill={() => {
+          if (!activeSessionId || distillingSkill) return;
+          setDistillingSkill(true);
+          void distillSkillFromSession({ sessionId: activeSessionId, bindToBot: true })
+            .then((res) => {
+              if (res.ok && res.skillName) {
+                showToast(
+                  `已沉淀 Skill「${res.skillName}」${res.boundBotId ? "并绑定到当前 Bot" : ""}`,
+                  "success",
+                );
+              } else {
+                showToast(res.error || "沉淀 Skill 失败", "error");
+              }
+            })
+            .catch((err) => {
+              showToast(err instanceof Error ? err.message : String(err), "error");
+            })
+            .finally(() => {
+              setDistillingSkill(false);
+            });
+        }}
         onOpenSearch={() => setSearchOpen(true)}
         onCloseSearch={() => {
           setSearchOpen(false);

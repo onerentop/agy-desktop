@@ -4,6 +4,7 @@ import {
   type MemoryBotProfile,
   type PortableBotCard,
   parseBotImportContent,
+  serializeBotToA2aCardJson,
   serializeBotToJson,
   serializeBotToSoulMd,
 } from "@agy-desktop/shared";
@@ -15,6 +16,7 @@ import {
   Copy,
   FileCode2,
   FileText,
+  Globe,
   ShieldAlert,
   Upload,
   X,
@@ -91,7 +93,7 @@ export function BotPortabilityBar(props: BotPortabilityBarProps) {
 }
 
 function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
-  const [copiedKind, setCopiedKind] = useState<"soul" | "json" | null>(null);
+  const [copiedKind, setCopiedKind] = useState<"soul" | "json" | "a2a" | null>(null);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
@@ -102,7 +104,7 @@ function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
     };
   }, []);
 
-  const handleCopy = async (kind: "soul" | "json") => {
+  const handleCopy = async (kind: "soul" | "json" | "a2a") => {
     const trimmedName = bot.name.trim();
     if (!trimmedName) {
       showToast("请先填写 Bot 名称后再导出", "warn");
@@ -111,7 +113,11 @@ function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
     try {
       const sanitizedBot: MemoryBotProfile = { ...bot, name: trimmedName };
       const content =
-        kind === "soul" ? serializeBotToSoulMd(sanitizedBot) : serializeBotToJson(sanitizedBot);
+        kind === "soul"
+          ? serializeBotToSoulMd(sanitizedBot)
+          : kind === "a2a"
+            ? serializeBotToA2aCardJson(sanitizedBot)
+            : serializeBotToJson(sanitizedBot);
       const ok = await copyTextWithFallback(content);
       if (!ok) {
         showToast("复制失败，请检查剪贴板权限", "error");
@@ -127,7 +133,9 @@ function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
       showToast(
         kind === "soul"
           ? `已脱敏复制「${trimmedName}」SOUL.md`
-          : `已脱敏复制「${trimmedName}」JSON`,
+          : kind === "a2a"
+            ? `已复制「${trimmedName}」Google A2A Agent Card`
+            : `已脱敏复制「${trimmedName}」JSON`,
         "success",
       );
     } catch (err) {
@@ -147,7 +155,7 @@ function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
         ) : (
           <FileText className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
         )}
-        <span>{copiedKind === "soul" ? "已复制 SOUL.md" : "复制 SOUL.md"}</span>
+        <span>{copiedKind === "soul" ? "已复制 SOUL.md" : "SOUL.md"}</span>
       </button>
 
       <button
@@ -160,7 +168,20 @@ function BotExportBar({ bot }: { bot: MemoryBotProfile }) {
         ) : (
           <FileCode2 className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
         )}
-        <span>{copiedKind === "json" ? "已复制 JSON" : "复制 JSON"}</span>
+        <span>{copiedKind === "json" ? "已复制 JSON" : "JSON"}</span>
+      </button>
+
+      <button
+        type="button"
+        onClick={() => void handleCopy("a2a")}
+        className="inline-flex min-h-[40px] flex-1 items-center justify-center gap-1.5 rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[12.5px] font-medium text-[var(--text-primary)] transition-colors enabled:active:scale-[0.96]"
+      >
+        {copiedKind === "a2a" ? (
+          <Check className="h-3.5 w-3.5 shrink-0 text-[var(--status-success-fg)]" />
+        ) : (
+          <Globe className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+        )}
+        <span>{copiedKind === "a2a" ? "已复制 A2A" : "A2A Card"}</span>
       </button>
     </div>
   );

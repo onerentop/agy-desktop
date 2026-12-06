@@ -80,6 +80,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const [sandboxPolicy, setSandboxPolicy] = useState<BotSandboxPolicy>("inherit");
   const [allowBuiltinMcp, setAllowBuiltinMcp] = useState(true);
   const [pinnedNotesDraft, setPinnedNotesDraft] = useState("");
+  const [knowledgePathsDraft, setKnowledgePathsDraft] = useState("");
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
@@ -121,6 +122,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setSandboxPolicy("inherit");
       setAllowBuiltinMcp(true);
       setPinnedNotesDraft("");
+      setKnowledgePathsDraft("");
       promptTouchedRef.current = false;
       missionTouchedRef.current = false;
       startersTouchedRef.current = false;
@@ -147,6 +149,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setSandboxPolicy(editingBot.sandboxPolicy ?? "inherit");
       setAllowBuiltinMcp(editingBot.allowBuiltinMcp ?? true);
       setPinnedNotesDraft((editingBot.pinnedNotes ?? []).join("\n"));
+      setKnowledgePathsDraft((editingBot.knowledgePaths ?? []).join("\n"));
       promptTouchedRef.current = true;
       missionTouchedRef.current = true;
       startersTouchedRef.current = true;
@@ -384,6 +387,11 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 12);
+      const resolvedKnowledgePaths = knowledgePathsDraft
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 16);
       savedBot = {
         id: makeMobileBotId(trimmedName),
         name: trimmedName,
@@ -403,6 +411,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         allowBuiltinMcp,
         sandboxPolicy,
         pinnedNotes: resolvedPinnedNotes,
+        knowledgePaths: resolvedKnowledgePaths,
         pinned,
         isDefault: false,
         createdAt: now,
@@ -419,6 +428,11 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         .map((s) => s.trim())
         .filter(Boolean)
         .slice(0, 12);
+      const resolvedKnowledgePaths = knowledgePathsDraft
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 16);
       savedBot = {
         ...activeBot,
         name: trimmedName,
@@ -437,6 +451,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         allowBuiltinMcp,
         sandboxPolicy,
         pinnedNotes: resolvedPinnedNotes,
+        knowledgePaths: resolvedKnowledgePaths,
         pinned,
         updatedAt: now,
       };
@@ -868,6 +883,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
             sandboxPolicy={sandboxPolicy}
             allowBuiltinMcp={allowBuiltinMcp}
             pinnedNotesDraft={pinnedNotesDraft}
+            knowledgePathsDraft={knowledgePathsDraft}
             onChangeBackendId={setBackendId}
             onChangeModelId={setModelId}
             onChangeSkillsDraft={setSkillsDraft}
@@ -876,6 +892,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
             onChangeSandboxPolicy={setSandboxPolicy}
             onChangeAllowBuiltinMcp={setAllowBuiltinMcp}
             onChangePinnedNotesDraft={setPinnedNotesDraft}
+            onChangeKnowledgePathsDraft={setKnowledgePathsDraft}
             onInputKeyDown={handleInputKeyDown}
           />
 

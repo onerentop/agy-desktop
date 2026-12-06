@@ -1,5 +1,5 @@
 import type { BotSandboxPolicy, PermissionMode } from "@agy-desktop/shared";
-import { Cpu, Pin, Shield, Wrench } from "lucide-react";
+import { BookOpen, Cpu, Pin, Shield, Wrench } from "lucide-react";
 import { type KeyboardEvent, useMemo } from "react";
 import { useMobileStore } from "../../stores/mobileStore.ts";
 
@@ -30,6 +30,7 @@ export interface BotRuntimeSectionProps {
   sandboxPolicy?: BotSandboxPolicy;
   allowBuiltinMcp?: boolean;
   pinnedNotesDraft?: string;
+  knowledgePathsDraft?: string;
   onChangeBackendId: (next: string) => void;
   onChangeModelId: (next: string) => void;
   onChangeSkillsDraft: (next: string) => void;
@@ -38,6 +39,7 @@ export interface BotRuntimeSectionProps {
   onChangeSandboxPolicy?: (next: BotSandboxPolicy) => void;
   onChangeAllowBuiltinMcp?: (next: boolean) => void;
   onChangePinnedNotesDraft?: (next: string) => void;
+  onChangeKnowledgePathsDraft?: (next: string) => void;
   onInputKeyDown: (e: KeyboardEvent<HTMLInputElement>) => void;
 }
 
@@ -50,6 +52,7 @@ export function BotRuntimeSection({
   sandboxPolicy = "inherit",
   allowBuiltinMcp = true,
   pinnedNotesDraft = "",
+  knowledgePathsDraft = "",
   onChangeBackendId,
   onChangeModelId,
   onChangeSkillsDraft,
@@ -58,6 +61,7 @@ export function BotRuntimeSection({
   onChangeSandboxPolicy,
   onChangeAllowBuiltinMcp,
   onChangePinnedNotesDraft,
+  onChangeKnowledgePathsDraft,
   onInputKeyDown,
 }: BotRuntimeSectionProps) {
   const backends = useMobileStore((s) => s.backends);
@@ -286,6 +290,29 @@ export function BotRuntimeSection({
                 onChange={(e) => onChangePinnedNotesDraft(e.target.value)}
                 placeholder="例如：始终结论先行；禁止未确认执行破坏性命令"
                 className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)]"
+              />
+            </div>
+          ) : null}
+
+          {onChangeKnowledgePathsDraft ? (
+            <div>
+              <label
+                htmlFor="mobile-bot-knowledge-paths"
+                className="mb-1 flex items-center gap-1 text-[11.5px] font-medium text-[var(--text-secondary)]"
+              >
+                <BookOpen className="h-3 w-3 text-[var(--text-muted)]" />
+                <span>宿主机本地知识库挂载路径（每行 1 个目录或文档路径）</span>
+              </label>
+              <textarea
+                id="mobile-bot-knowledge-paths"
+                rows={2}
+                value={knowledgePathsDraft}
+                onChange={(e) => onChangeKnowledgePathsDraft(e.target.value)}
+                autoCapitalize="none"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="例如：D:\docs\product-specs 或 /Users/me/notes"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2 font-mono text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)]"
               />
             </div>
           ) : null}
