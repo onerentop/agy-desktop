@@ -330,7 +330,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
              FROM sessions
              WHERE parent_session_id = ?1
              ORDER BY created_at ASC",

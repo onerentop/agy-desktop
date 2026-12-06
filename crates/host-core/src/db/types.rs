@@ -64,6 +64,9 @@ pub struct ProjectRow {
     pub archived: bool,
     pub sort_order: i64,
     pub instructions_enabled: bool,
+    pub long_term_memory_enabled: bool,
+    pub long_term_memory_bank_id: Option<String>,
+    pub share_bot_memory: bool,
     pub remote_host_id: Option<String>,
     pub remote_path: Option<String>,
     pub roots: Vec<ProjectRootRow>,
@@ -162,6 +165,8 @@ pub struct SessionRow {
     pub fast_mode: bool,
     pub title_source: String,
     pub custom_mode_id: Option<String>,
+    pub bot_id: Option<String>,
+    pub memory_paused: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forked_from_session_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]

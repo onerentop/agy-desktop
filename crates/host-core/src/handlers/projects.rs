@@ -28,15 +28,34 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let archived = params.get("archived").and_then(Value::as_bool);
             let sort_order = params.get("sortOrder").and_then(Value::as_i64);
             let instructions_enabled = params.get("instructionsEnabled").and_then(Value::as_bool);
+            let long_term_memory_enabled = params
+                .get("longTermMemoryEnabled")
+                .and_then(Value::as_bool);
+            let long_term_memory_bank_id = params
+                .get("longTermMemoryBankId")
+                .map(|v| v.as_str());
+            let share_bot_memory = params.get("shareBotMemory").and_then(Value::as_bool);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.project_update(
+            let mut updated = db.project_update(
                 id,
                 name,
                 pinned,
                 archived,
                 sort_order,
                 instructions_enabled,
-            )?)?)
+            )?;
+            if long_term_memory_enabled.is_some()
+                || long_term_memory_bank_id.is_some()
+                || share_bot_memory.is_some()
+            {
+                updated = db.project_update_memory_settings(
+                    id,
+                    long_term_memory_enabled,
+                    long_term_memory_bank_id,
+                    share_bot_memory,
+                )?;
+            }
+            Ok(serde_json::to_value(updated)?)
         }
 
         "project.archive" => {

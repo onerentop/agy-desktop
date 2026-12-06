@@ -39,10 +39,10 @@ impl Database {
 
     pub fn project_list(&self, include_archived: bool) -> Result<Vec<ProjectRow>> {
         let sql = if include_archived {
-            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path, long_term_memory_enabled, long_term_memory_bank_id, share_bot_memory
              FROM projects ORDER BY pinned DESC, sort_order ASC, updated_at DESC"
         } else {
-            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+            "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path, long_term_memory_enabled, long_term_memory_bank_id, share_bot_memory
              FROM projects WHERE archived = 0 ORDER BY pinned DESC, sort_order ASC, updated_at DESC"
         };
         let mut stmt = self.conn.prepare(sql)?;
@@ -64,7 +64,7 @@ impl Database {
         if let Some(existing) = self
             .conn
             .query_row(
-                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path, long_term_memory_enabled, long_term_memory_bank_id, share_bot_memory
                  FROM projects WHERE root_path = ?1",
                 params![normalized],
                 map_project_row,
@@ -122,7 +122,7 @@ impl Database {
         if let Some(existing) = self
             .conn
             .query_row(
-                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path, long_term_memory_enabled, long_term_memory_bank_id, share_bot_memory
                  FROM projects WHERE root_path = ?1",
                 params![synthetic_root],
                 map_project_row,
@@ -169,7 +169,7 @@ impl Database {
         let row = self
             .conn
             .query_row(
-                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path
+                "SELECT id, name, root_path, pinned, archived, sort_order, instructions_enabled, created_at, updated_at, remote_host_id, remote_path, long_term_memory_enabled, long_term_memory_bank_id, share_bot_memory
                  FROM projects WHERE id = ?1",
                 params![id],
                 map_project_row,
@@ -205,6 +205,39 @@ impl Database {
                 i32::from(new_archived),
                 new_sort,
                 i32::from(new_inst),
+                ts,
+                id
+            ],
+        )?;
+        self.project_get(id)?.context("project disappeared")
+    }
+
+    pub fn project_update_memory_settings(
+        &self,
+        id: &str,
+        long_term_memory_enabled: Option<bool>,
+        long_term_memory_bank_id: Option<Option<&str>>,
+        share_bot_memory: Option<bool>,
+    ) -> Result<ProjectRow> {
+        let current = self.project_get(id)?.context("project not found")?;
+        let new_enabled = long_term_memory_enabled.unwrap_or(current.long_term_memory_enabled);
+        let new_bank_id = match long_term_memory_bank_id {
+            Some(v) => v
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.long_term_memory_bank_id,
+        };
+        let new_share = share_bot_memory.unwrap_or(current.share_bot_memory);
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE projects
+             SET long_term_memory_enabled = ?1, long_term_memory_bank_id = ?2, share_bot_memory = ?3, updated_at = ?4
+             WHERE id = ?5",
+            params![
+                i32::from(new_enabled),
+                new_bank_id,
+                i32::from(new_share),
                 ts,
                 id
             ],
@@ -426,6 +459,9 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
         archived: row.get::<_, i32>(4)? != 0,
         sort_order: row.get(5)?,
         instructions_enabled: row.get::<_, i32>(6)? != 0,
+        long_term_memory_enabled: row.get::<_, i32>(11).unwrap_or(0) != 0,
+        long_term_memory_bank_id: row.get(12).unwrap_or(None),
+        share_bot_memory: row.get::<_, i32>(13).unwrap_or(0) != 0,
         remote_host_id: row.get(9).unwrap_or(None),
         remote_path: row.get(10).unwrap_or(None),
         roots: Vec::new(),

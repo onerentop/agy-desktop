@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::params;
 use serde_json::{json, Value};
 
-pub(super) const CURRENT_SCHEMA_VERSION: i32 = 15;
+pub(super) const CURRENT_SCHEMA_VERSION: i32 = 16;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -746,6 +746,44 @@ impl Database {
                 "ALTER TABLE turns ADD COLUMN active_decode_ms INTEGER NULL",
             )?;
             tx.execute_batch("PRAGMA user_version = 15;")?;
+        }
+        if version < 16 {
+            add_column_if_missing(
+                &tx,
+                "projects",
+                "long_term_memory_enabled",
+                "ALTER TABLE projects ADD COLUMN long_term_memory_enabled INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "projects",
+                "long_term_memory_bank_id",
+                "ALTER TABLE projects ADD COLUMN long_term_memory_bank_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "projects",
+                "share_bot_memory",
+                "ALTER TABLE projects ADD COLUMN share_bot_memory INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "bot_id",
+                "ALTER TABLE sessions ADD COLUMN bot_id TEXT NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "sessions",
+                "memory_paused",
+                "ALTER TABLE sessions ADD COLUMN memory_paused INTEGER NOT NULL DEFAULT 0",
+            )?;
+            if table_exists(&tx, "sessions")? {
+                tx.execute_batch(
+                    "CREATE INDEX IF NOT EXISTS idx_sessions_bot_id ON sessions(bot_id);",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 16;")?;
         }
         tx.commit()?;
         Ok(())

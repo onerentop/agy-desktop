@@ -1968,3 +1968,86 @@ fn v14_to_v15_turn_telemetry_migration_and_persistence() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn migration_v15_to_v16_long_term_memory_settings_idempotent() {
+    let dir = std::env::temp_dir().join(format!("agy-v16-test-{}", Uuid::new_v4()));
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("state.db");
+
+    // 1. Seed a v15 database and verify migration upgrades to v16 cleanly
+    {
+        let db = Database::open(&db_path).expect("open fresh db");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+        assert_eq!(ver, 16);
+
+        let proj = db
+            .project_open_or_create("/tmp/ltm-proj", Some("LTM Proj"))
+            .expect("create project");
+        assert!(!proj.long_term_memory_enabled);
+        assert_eq!(proj.long_term_memory_bank_id, None);
+        assert!(!proj.share_bot_memory);
+
+        let updated_proj = db
+            .project_update_memory_settings(
+                &proj.id,
+                Some(true),
+                Some(Some("team-core-bank")),
+                Some(true),
+            )
+            .expect("update project memory settings");
+        assert!(updated_proj.long_term_memory_enabled);
+        assert_eq!(
+            updated_proj.long_term_memory_bank_id.as_deref(),
+            Some("team-core-bank")
+        );
+        assert!(updated_proj.share_bot_memory);
+
+        let sess = db
+            .session_create(None, Some("My Bot"), None, None, None, None)
+            .expect("create bot session");
+        assert_eq!(sess.bot_id, None);
+        assert!(!sess.memory_paused);
+
+        let updated_sess = db
+            .session_update_memory_settings(&sess.id, Some(Some("default-assistant")), Some(true))
+            .expect("update session memory settings");
+        assert_eq!(updated_sess.bot_id.as_deref(), Some("default-assistant"));
+        assert!(updated_sess.memory_paused);
+
+        let forked = db
+            .session_fork(&sess.id, Some("Forked Bot"))
+            .expect("fork bot session");
+        assert_eq!(forked.bot_id.as_deref(), Some("default-assistant"));
+        assert!(forked.memory_paused);
+
+        // Simulate downgrade user_version to 15 to verify idempotent re-migration
+        db.conn
+            .execute_batch("PRAGMA user_version = 15;")
+            .expect("set version 15");
+    }
+
+    // 2. Reopen and verify idempotent migration preserves all v16 columns
+    {
+        let db = Database::open(&db_path).expect("reopen v15 -> v16");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, 16);
+        let projects = db.project_list(true).expect("list projects");
+        assert_eq!(projects.len(), 1);
+        assert!(projects[0].long_term_memory_enabled);
+        assert_eq!(
+            projects[0].long_term_memory_bank_id.as_deref(),
+            Some("team-core-bank")
+        );
+        assert!(projects[0].share_bot_memory);
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

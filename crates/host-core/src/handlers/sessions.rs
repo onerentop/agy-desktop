@@ -30,13 +30,15 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let model_id = params.get("modelId").and_then(Value::as_str);
             let thought_level = params.get("thoughtLevel").and_then(Value::as_str);
             let backend_id = params.get("backendId").and_then(Value::as_str);
+            let bot_id = params.get("botId").map(|v| v.as_str());
+            let memory_paused = params.get("memoryPaused").and_then(Value::as_bool);
             let is_scheduled = params
                 .get("isScheduled")
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let scheduled_task_id = params.get("scheduledTaskId").and_then(Value::as_str);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.session_create_extended(
+            let mut created = db.session_create_extended(
                 project_id,
                 title,
                 mode,
@@ -50,7 +52,11 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 None,
                 None,
                 backend_id,
-            )?)?)
+            )?;
+            if bot_id.is_some() || memory_paused.is_some() {
+                created = db.session_update_memory_settings(&created.id, bot_id, memory_paused)?;
+            }
+            Ok(serde_json::to_value(created)?)
         }
 
         "session.get" => {
@@ -73,8 +79,10 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let title_source = params.get("titleSource").and_then(Value::as_str);
             let custom_mode_id = params.get("customModeId").map(|v| v.as_str());
             let backend_id = params.get("backendId").map(|v| v.as_str());
+            let bot_id = params.get("botId").map(|v| v.as_str());
+            let memory_paused = params.get("memoryPaused").and_then(Value::as_bool);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.session_update(
+            let mut updated = db.session_update(
                 id,
                 title,
                 acp_session_id,
@@ -88,7 +96,11 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 title_source,
                 custom_mode_id,
                 backend_id,
-            )?)?)
+            )?;
+            if bot_id.is_some() || memory_paused.is_some() {
+                updated = db.session_update_memory_settings(id, bot_id, memory_paused)?;
+            }
+            Ok(serde_json::to_value(updated)?)
         }
 
         "session.delete" => {

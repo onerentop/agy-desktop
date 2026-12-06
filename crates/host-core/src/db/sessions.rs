@@ -18,7 +18,7 @@ impl Database {
             "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                     is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                     parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
+                    import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
              FROM sessions WHERE 1=1",
         );
         if !include_archived {
@@ -171,7 +171,7 @@ impl Database {
                 "SELECT id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived,
                         is_scheduled, scheduled_task_id, worktree_path, worktree_branch, worktree_base_branch, worktree_status,
                         parent_session_id, worker_role, worker_status, worker_task, worker_summary,
-                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at
+                        import_source, import_external_id, fast_mode, title_source, custom_mode_id, forked_from_session_id, forked_from_turn_id, issue_ref_json, backend_id, created_at, updated_at, bot_id, memory_paused
                  FROM sessions WHERE id = ?1",
                 params![id],
                 map_session_row,
@@ -259,6 +259,29 @@ impl Database {
         self.session_get(id)?.context("session disappeared")
     }
 
+    pub fn session_update_memory_settings(
+        &self,
+        id: &str,
+        bot_id: Option<Option<&str>>,
+        memory_paused: Option<bool>,
+    ) -> Result<SessionRow> {
+        let current = self.session_get(id)?.context("session not found")?;
+        let new_bot_id = match bot_id {
+            Some(v) => v
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToOwned::to_owned),
+            None => current.bot_id,
+        };
+        let new_paused = memory_paused.unwrap_or(current.memory_paused);
+        let ts = now_ms();
+        self.conn.execute(
+            "UPDATE sessions SET bot_id = ?1, memory_paused = ?2, updated_at = ?3 WHERE id = ?4",
+            params![new_bot_id, i32::from(new_paused), ts, id],
+        )?;
+        self.session_get(id)?.context("session disappeared")
+    }
+
     pub fn session_set_worktree_status(
         &self,
         id: &str,
@@ -294,8 +317,8 @@ impl Database {
             .unwrap_or_else(|| format!("{} (Branch)", source.title));
 
         self.conn.execute(
-            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, backend_id, created_at, updated_at)
-             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?9)",
+            "INSERT INTO sessions(id, project_id, title, acp_session_id, mode, permission_mode, model_id, thought_level, pinned, archived, backend_id, bot_id, memory_paused, created_at, updated_at)
+             VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?7, 0, 0, ?8, ?9, ?10, ?11, ?11)",
             params![
                 new_id,
                 source.project_id,
@@ -305,6 +328,8 @@ impl Database {
                 source.model_id,
                 source.thought_level,
                 source.backend_id,
+                source.bot_id,
+                i32::from(source.memory_paused),
                 ts
             ],
         )?;
@@ -961,6 +986,8 @@ pub(super) fn map_session_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Sessi
         fast_mode: row.get::<_, i32>(23)? != 0,
         title_source: row.get(24)?,
         custom_mode_id: row.get(25)?,
+        bot_id: row.get(32).unwrap_or(None),
+        memory_paused: row.get::<_, i32>(33).unwrap_or(0) != 0,
         forked_from_session_id: row.get(26)?,
         forked_from_turn_id: row.get(27)?,
         issue_ref: row
