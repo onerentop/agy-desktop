@@ -10,7 +10,6 @@ import type {
   S3SyncConfig,
   ThemeMode,
 } from "@agy-desktop/shared";
-import { app, dialog, shell } from "../hostPlatform.ts";
 import {
   cleanupStorageFragmentsAsync,
   computeStorageInfoAsync,
@@ -19,6 +18,7 @@ import {
   resetDataDirToDefault,
 } from "../dataRelocation.ts";
 import { scanCrashDumps } from "../diagnosticsLogger.ts";
+import { app, dialog, shell } from "../hostPlatform.ts";
 import { applyElectronProxy, testProxyConnectivity } from "../networkProxy.ts";
 import type { IpcHandlerContext } from "./context.ts";
 
@@ -256,7 +256,7 @@ export function registerConfigHandlers(ctx: IpcHandlerContext): void {
       await applyElectronProxy(cleanProxy);
       const updated = await agent.updateConfig({
         networkProxy: cleanProxy,
-        ...(allowInsecureEndpoints !== undefined ? { allowInsecureEndpoints } : {}),
+        ...(typeof allowInsecureEndpoints === "boolean" ? { allowInsecureEndpoints } : {}),
       });
       await agent.invalidateRuntimes();
       diagnosticsLogger.log(

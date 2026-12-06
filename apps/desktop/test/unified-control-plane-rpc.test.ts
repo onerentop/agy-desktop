@@ -15,12 +15,7 @@ import type { ExtensionsService } from "../../server/src/extensionsService.ts";
 import type { RustHostClient } from "../../server/src/hostClient.ts";
 import { registerIpcHandlers } from "../../server/src/ipc.ts";
 import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
-import type { LauncherService } from "../electron/main/launcherService.ts";
-import type { LocalAppsService } from "../electron/main/localApps.ts";
 import type { OrchestratorService } from "../../server/src/orchestratorService.ts";
-import type { PowerService } from "../electron/main/powerService.ts";
-import type { PreviewViewManager } from "../electron/main/previewView.ts";
-import { RemoteControlPlaneProxy } from "../electron/main/remoteControlPlaneProxy.ts";
 import type { RemoteSshService } from "../../server/src/remoteSshService.ts";
 import type { SchedulerService } from "../../server/src/schedulerService.ts";
 import { SecretStore } from "../../server/src/secrets.ts";
@@ -28,6 +23,11 @@ import type { TeamCoordinationService } from "../../server/src/teamCoordinationS
 import type { VaultSyncService } from "../../server/src/vaultSyncService.ts";
 import type { VoiceService } from "../../server/src/voiceService.ts";
 import { createHttpSseTransport } from "../../web/src/lib/transport/agyTransport.ts";
+import type { LauncherService } from "../electron/main/launcherService.ts";
+import type { LocalAppsService } from "../electron/main/localApps.ts";
+import type { PowerService } from "../electron/main/powerService.ts";
+import type { PreviewViewManager } from "../electron/main/previewView.ts";
+import { RemoteControlPlaneProxy } from "../electron/main/remoteControlPlaneProxy.ts";
 
 function createServiceStub<T extends object>(overrides: Record<string, unknown> = {}): T {
   return new Proxy(overrides, {
@@ -102,7 +102,28 @@ describe("Unified Control-Plane RPC end-to-end", () => {
           return [mockProject];
         }
         if (method === "session.list") {
-          return [];
+          const allMockSessions = [
+            {
+              id: "sess-proj-1",
+              projectId: "proj-rpc-1",
+              title: "Project Session",
+              archived: false,
+            },
+            { id: "sess-temp-1", projectId: null, title: "Temporary Session", archived: false },
+            {
+              id: "sess-archived-1",
+              projectId: "proj-rpc-1",
+              title: "Archived Project Session",
+              archived: true,
+            },
+          ];
+          const includeArchived = Boolean(params?.includeArchived);
+          const hasProjectKey = params !== undefined && Object.hasOwn(params, "projectId");
+          return allMockSessions.filter((s) => {
+            if (!includeArchived && s.archived) return false;
+            if (!hasProjectKey) return true;
+            return s.projectId === params.projectId;
+          });
         }
         if (method === "session.delete") {
           if (typeof params?.id === "string") {
@@ -473,5 +494,34 @@ describe("Unified Control-Plane RPC end-to-end", () => {
       await secrets.flush().catch(() => {});
       fs.rmSync(proxyDataDir, { recursive: true, force: true });
     }
+  });
+
+  it("lists all project and temporary sessions over HTTP POST /api/rpc when args[0] serializes from undefined to null", async () => {
+    const rpcCall = async (args: unknown[]) => {
+      const res = await fetch(`${baseUrl}/api/rpc`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+          "X-AGY-Remote": "1",
+        },
+        body: JSON.stringify({ method: "sessions:list", args }),
+      });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { ok: boolean; result?: Array<{ id: string }> };
+      expect(body.ok).toBe(true);
+      return (body.result ?? []).map((s) => s.id);
+    };
+
+    // JSON.stringify([undefined, true]) produces [null, true]; must still list ALL sessions
+    const allIds = await rpcCall([undefined, true]);
+    expect(allIds).toEqual(["sess-proj-1", "sess-temp-1", "sess-archived-1"]);
+
+    const activeIds = await rpcCall([null, false]);
+    expect(activeIds).toEqual(["sess-proj-1", "sess-temp-1"]);
+
+    // Explicit projectId filter must still scope to that project only
+    const projectOnlyIds = await rpcCall(["proj-rpc-1", false]);
+    expect(projectOnlyIds).toEqual(["sess-proj-1"]);
   });
 });
