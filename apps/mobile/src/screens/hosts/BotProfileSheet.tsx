@@ -6,6 +6,7 @@ import {
   type MemoryBotDisposition,
   type MemoryBotProfile,
   parseStarterPromptsDraft,
+  previewBotBankId,
   resolveBotBankId,
 } from "@agy-desktop/shared";
 import { Bot, Check, Loader2, Sparkles, Trash2, X } from "lucide-react";
@@ -105,14 +106,9 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
 
   useEscapeToClose(true, onClose);
 
-  const previewBankId = resolveBotBankId(
-    {
-      id:
-        activeBot?.id ?? (name.trim() ? makeMobileBotId(name).replace(/-[a-z0-9]{4}$/, "") : "bot"),
-      bankId: bankId.trim(),
-    },
-    prefix,
-  );
+  const previewBankId = activeBot
+    ? resolveBotBankId({ id: activeBot.id, bankId: bankId.trim() }, prefix)
+    : previewBotBankId(name, bankId, prefix);
 
   const handleApplyPersonaTemplate = (tpl: BotPersonaTemplate) => {
     setActiveTemplateId(tpl.id);

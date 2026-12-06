@@ -1,4 +1,5 @@
 import {
+  generateMemoryBotId,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
   type MemoryBotDisposition,
@@ -43,12 +44,5 @@ export const MOBILE_BOT_PERSONA_TEMPLATES: readonly BotPersonaTemplate[] =
   }));
 
 export function makeMobileBotId(name: string): string {
-  const base = name
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9_-]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 32);
-  const suffix = Math.random().toString(36).slice(2, 6);
-  return `${base || "bot"}-${suffix}`;
+  return generateMemoryBotId(name);
 }
