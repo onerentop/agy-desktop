@@ -494,7 +494,7 @@ export interface AgentSlice {
 
 export interface UiSlice {
   mainView: MainView;
-  boardTab: "activity" | "usage" | "autofix";
+  boardTab: "activity" | "fleet" | "usage" | "autofix";
   extensionsTab: ExtensionsTab;
   openFloatingWidgets: Record<string, boolean>;
   projectEditorTarget: { mode: "create" } | { mode: "edit"; projectId: string } | null;
@@ -534,9 +534,9 @@ export interface UiSlice {
   setExtensionsTab: (tab: ExtensionsTab) => void;
   openProjectsPage: () => void;
   closeProjectsPage: () => void;
-  openBoard: (tab?: "activity" | "usage" | "autofix") => void;
+  openBoard: (tab?: "activity" | "fleet" | "usage" | "autofix") => void;
   closeBoard: () => void;
-  setBoardTab: (tab: "activity" | "usage" | "autofix") => void;
+  setBoardTab: (tab: "activity" | "fleet" | "usage" | "autofix") => void;
   openReviewQueue: (tab?: ReviewQueueTab) => void;
   closeReviewQueue: () => void;
   setReviewQueueTab: (tab: ReviewQueueTab) => void;

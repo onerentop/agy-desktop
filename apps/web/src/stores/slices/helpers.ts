@@ -1,5 +1,6 @@
 import {
   type AppConfig,
+  DEFAULT_FLEET_CONFIG,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   PI_DEFAULT_SYSTEM_PROMPT,
   type PrismPalette,
@@ -126,6 +127,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     respectPiSystemFiles: false,
   },
   longTermMemory: DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  fleet: DEFAULT_FLEET_CONFIG,
 };
 
 export function pruneRecordBySession<T>(

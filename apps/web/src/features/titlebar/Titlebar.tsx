@@ -27,6 +27,7 @@ import { useAppStore } from "../../stores/appStore.ts";
 import { NotificationCenter } from "../native/index.ts";
 import { OpenInAppMenu } from "../projects/index.ts";
 import { QuotaPopover } from "../quota/index.ts";
+import { FleetStatusPill } from "./FleetStatusPill.tsx";
 
 export function Titlebar() {
   const { t } = useTranslation();
@@ -505,6 +506,8 @@ export function Titlebar() {
             )}
           </div>
         )}
+
+        <FleetStatusPill />
 
         <button
           type="button"

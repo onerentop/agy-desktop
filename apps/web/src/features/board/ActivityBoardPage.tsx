@@ -26,6 +26,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { formatCompactTokens, formatDurationCompact } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { FleetBoardTab } from "./FleetBoardTab.tsx";
 
 function formatSourceLabel(source: UnifiedUsageSource, isZh: boolean): string {
   switch (source) {
@@ -257,6 +258,18 @@ export function ActivityBoardPage() {
             </button>
             <button
               type="button"
+              onClick={() => setBoardTab("fleet")}
+              className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
+                boardTab === "fleet"
+                  ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Cpu className="h-3.5 w-3.5" />
+              <span>{isZh ? "蜂群看板" : "Fleet"}</span>
+            </button>
+            <button
+              type="button"
               onClick={() => setBoardTab("usage")}
               className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 text-xs font-medium transition-colors ${
                 boardTab === "usage"
@@ -297,7 +310,9 @@ export function ActivityBoardPage() {
 
       {/* Body */}
       <div className="min-h-0 flex-1 overflow-y-auto p-5">
-        {boardTab === "activity" ? (
+        {boardTab === "fleet" ? (
+          <FleetBoardTab />
+        ) : boardTab === "activity" ? (
           <div className="mx-auto flex max-w-6xl flex-col gap-5">
             {/* 4 KPI cards */}
             <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -341,8 +356,7 @@ export function ActivityBoardPage() {
                   <span>{isZh ? "跨会话待审批队列" : "Pending Approvals & Questions"}</span>
                 </h2>
                 <span className="text-[11px] text-[var(--text-muted)]">
-                  {pendingPermissions.length + pendingAsks.length}{" "}
-                  {isZh ? "项待处理" : "pending"}
+                  {pendingPermissions.length + pendingAsks.length} {isZh ? "项待处理" : "pending"}
                 </span>
               </div>
 
@@ -474,9 +488,7 @@ export function ActivityBoardPage() {
                           className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-3 py-2"
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="truncate text-xs font-medium">
-                              {sess?.title ?? sid}
-                            </div>
+                            <div className="truncate text-xs font-medium">{sess?.title ?? sid}</div>
                             <div className="flex items-center gap-2 text-[11px] text-[var(--text-muted)]">
                               <span>{proj?.name ?? (isZh ? "全局" : "Global")}</span>
                               <span>·</span>
@@ -708,7 +720,9 @@ export function ActivityBoardPage() {
                 <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-4">
                   <div className="mb-3 flex items-center justify-between">
                     <h2 className="text-xs font-semibold uppercase tracking-wide text-[var(--text-secondary)]">
-                      {isZh ? `最近 ${usageReport.days} 天消费热力图` : `${usageReport.days}-Day Heatmap`}
+                      {isZh
+                        ? `最近 ${usageReport.days} 天消费热力图`
+                        : `${usageReport.days}-Day Heatmap`}
                     </h2>
                     <span className="text-[11px] text-[var(--text-muted)]">
                       {isZh ? "颜色越深表示当天消耗越高" : "Darker cells indicate higher usage"}
@@ -829,18 +843,10 @@ export function ActivityBoardPage() {
                       <table className="w-full text-left text-xs">
                         <thead>
                           <tr className="border-b border-[var(--border-subtle)] text-[var(--text-muted)]">
-                            <th className="py-2 pr-3 font-medium">
-                              {isZh ? "模型" : "Model"}
-                            </th>
-                            <th className="py-2 pr-3 font-medium">
-                              {isZh ? "轮次" : "Turns"}
-                            </th>
-                            <th className="py-2 pr-3 font-medium">
-                              {isZh ? "输入" : "Input"}
-                            </th>
-                            <th className="py-2 pr-3 font-medium">
-                              {isZh ? "输出" : "Output"}
-                            </th>
+                            <th className="py-2 pr-3 font-medium">{isZh ? "模型" : "Model"}</th>
+                            <th className="py-2 pr-3 font-medium">{isZh ? "轮次" : "Turns"}</th>
+                            <th className="py-2 pr-3 font-medium">{isZh ? "输入" : "Input"}</th>
+                            <th className="py-2 pr-3 font-medium">{isZh ? "输出" : "Output"}</th>
                             <th className="py-2 pr-3 font-medium">
                               {isZh ? "缓存命中" : "Cache Read"}
                             </th>
@@ -928,7 +934,9 @@ export function ActivityBoardPage() {
                     if (!proj || autoFixBusyKey) return;
                     setAutoFixBusyKey("add");
                     try {
-                      const prNum = newWatchPrNumber.trim() ? Number(newWatchPrNumber.trim()) : null;
+                      const prNum = newWatchPrNumber.trim()
+                        ? Number(newWatchPrNumber.trim())
+                        : null;
                       await window.agyDesktop.autofix.upsertWatch({
                         projectId: proj.id,
                         repoPath: proj.rootPath,
@@ -936,7 +944,10 @@ export function ActivityBoardPage() {
                       });
                       setNewWatchPrNumber("");
                       await loadAutoFixState();
-                      showToast(isZh ? "已添加 PR AutoFix 监控" : "PR AutoFix watch added", "success");
+                      showToast(
+                        isZh ? "已添加 PR AutoFix 监控" : "PR AutoFix watch added",
+                        "success",
+                      );
                     } catch (err) {
                       showToast(err instanceof Error ? err.message : String(err), "error");
                     } finally {
@@ -1016,7 +1027,10 @@ export function ActivityBoardPage() {
                                 await window.agyDesktop.autofix.checkNow(w.id);
                                 await loadAutoFixState();
                               } catch (err) {
-                                showToast(err instanceof Error ? err.message : String(err), "error");
+                                showToast(
+                                  err instanceof Error ? err.message : String(err),
+                                  "error",
+                                );
                               } finally {
                                 setAutoFixBusyKey(null);
                               }
@@ -1036,7 +1050,10 @@ export function ActivityBoardPage() {
                                   await window.agyDesktop.autofix.resetCircuit(w.id);
                                   await loadAutoFixState();
                                 } catch (err) {
-                                  showToast(err instanceof Error ? err.message : String(err), "error");
+                                  showToast(
+                                    err instanceof Error ? err.message : String(err),
+                                    "error",
+                                  );
                                 } finally {
                                   setAutoFixBusyKey(null);
                                 }
@@ -1061,7 +1078,10 @@ export function ActivityBoardPage() {
                                 });
                                 await loadAutoFixState();
                               } catch (err) {
-                                showToast(err instanceof Error ? err.message : String(err), "error");
+                                showToast(
+                                  err instanceof Error ? err.message : String(err),
+                                  "error",
+                                );
                               } finally {
                                 setAutoFixBusyKey(null);
                               }
@@ -1080,7 +1100,10 @@ export function ActivityBoardPage() {
                                 await window.agyDesktop.autofix.removeWatch(w.id);
                                 await loadAutoFixState();
                               } catch (err) {
-                                showToast(err instanceof Error ? err.message : String(err), "error");
+                                showToast(
+                                  err instanceof Error ? err.message : String(err),
+                                  "error",
+                                );
                               } finally {
                                 setAutoFixBusyKey(null);
                               }
