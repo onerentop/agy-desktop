@@ -360,16 +360,29 @@ export interface SessionLongTermMemoryState {
   reason?: string;
 }
 
+function fnv1a32Hex(input: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < input.length; i += 1) {
+    hash ^= input.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash.toString(16).padStart(8, "0");
+}
+
 /**
- * Sanitize an arbitrary identifier into a Hindsight-safe bank_id segment.
+ * Sanitize an arbitrary identifier into a Hindsight-safe ASCII bank_id segment.
+ * Non-empty non-ASCII inputs (e.g. Chinese names) are deterministically hashed
+ * instead of all collapsing into `"default"`, preventing silent cross-bank collisions.
  */
 export function sanitizeMemoryBankSegment(raw: string): string {
-  const cleaned = raw
-    .trim()
+  const trimmed = raw.trim();
+  if (!trimmed) return "default";
+  const cleaned = trimmed
     .toLowerCase()
     .replace(/[^a-z0-9._-]+/g, "-")
     .replace(/^-+|-+$/g, "");
-  return cleaned.slice(0, 64) || "default";
+  if (cleaned) return cleaned.slice(0, 64);
+  return `u-${fnv1a32Hex(trimmed)}`;
 }
 
 export function resolveBotBankId(
@@ -388,4 +401,44 @@ export function resolveProjectBankId(
   const custom = project.longTermMemoryBankId?.trim() ?? "";
   if (custom) return sanitizeMemoryBankSegment(custom);
   return `${sanitizeMemoryBankSegment(bankPrefix)}-project-${sanitizeMemoryBankSegment(project.id)}`;
+}
+
+/**
+ * Compact, sanitized attribution payload persisted on the first assistant `text` block
+ * of a turn so both desktop and mobile chat bubbles can render a glass-box
+ * "Referenced N long-term memories" disclosure badge.
+ */
+export const RecalledMemorySnippetSchema = z.object({
+  id: z.string(),
+  text: z.string(),
+  type: z.string().default("fact"),
+  bankId: z.string(),
+  source: z.enum(["bot", "project"]).optional(),
+  score: z.number().nullable().optional(),
+  occurredStart: z.string().nullable().optional(),
+});
+export type RecalledMemorySnippet = z.infer<typeof RecalledMemorySnippetSchema>;
+
+export const MemoryAttributionSchema = z.object({
+  recalledCount: z.number().int().min(0),
+  mentalModelCount: z.number().int().min(0).default(0),
+  mentalModelNames: z.array(z.string()).default([]),
+  bankIds: z.array(z.string()).default([]),
+  items: z.array(RecalledMemorySnippetSchema).default([]),
+});
+export type MemoryAttribution = z.infer<typeof MemoryAttributionSchema>;
+
+export function extractMemoryAttributionFromPayload(
+  payload: Record<string, unknown> | null | undefined,
+): MemoryAttribution | null {
+  if (!payload || typeof payload !== "object") return null;
+  const raw = payload.memoryAttribution;
+  if (!raw || typeof raw !== "object") return null;
+  const parsed = MemoryAttributionSchema.safeParse(raw);
+  if (!parsed.success) return null;
+  const attr = parsed.data;
+  if (attr.recalledCount <= 0 && attr.mentalModelCount <= 0 && attr.items.length === 0) {
+    return null;
+  }
+  return attr;
 }

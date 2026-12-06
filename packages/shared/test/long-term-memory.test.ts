@@ -3,6 +3,7 @@ import {
   AppConfigSchema,
   DEFAULT_MEMORY_BOT_ID,
   evaluateRemoteRpcAccess,
+  extractMemoryAttributionFromPayload,
   LongTermMemoryConfigSchema,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
@@ -29,6 +30,7 @@ describe("longTermMemory shared contract", () => {
 
   it("sanitizes and resolves bot/project bank ids", () => {
     expect(sanitizeMemoryBankSegment(" My Repo / Core #1 ")).toBe("my-repo-core-1");
+    expect(sanitizeMemoryBankSegment("   ")).toBe("default");
     expect(resolveBotBankId({ id: "assistant", bankId: "" }, "agy")).toBe("agy-bot-assistant");
     expect(resolveBotBankId({ id: "assistant", bankId: "Custom Bank!" }, "agy")).toBe(
       "custom-bank",
@@ -39,6 +41,18 @@ describe("longTermMemory shared contract", () => {
     expect(
       resolveProjectBankId({ id: "proj-1", longTermMemoryBankId: "team-shared-bank" }, "agy"),
     ).toBe("team-shared-bank");
+  });
+
+  it("hashes non-ASCII custom bank ids deterministically without colliding onto default", () => {
+    const architect = sanitizeMemoryBankSegment("架构师");
+    const coach = sanitizeMemoryBankSegment("生活助理");
+    expect(architect).toMatch(/^u-[0-9a-f]{8}$/);
+    expect(coach).toMatch(/^u-[0-9a-f]{8}$/);
+    expect(architect).not.toBe("default");
+    expect(architect).not.toBe(coach);
+    expect(sanitizeMemoryBankSegment("架构师")).toBe(architect);
+    expect(resolveBotBankId({ id: "b1", bankId: "架构师" }, "agy")).toBe(architect);
+    expect(resolveBotBankId({ id: "b2", bankId: "生活助理" }, "agy")).toBe(coach);
   });
 
   it("defaults ProjectSchema and SessionSchema memory fields cleanly", () => {
@@ -96,5 +110,37 @@ describe("longTermMemory shared contract", () => {
     for (const preset of MEMORY_BOT_DISPOSITION_PRESETS) {
       expect(() => MemoryBotDispositionSchema.parse(preset.disposition)).not.toThrow();
     }
+  });
+
+  it("parses MemoryAttribution safely from TranscriptBlock payload", () => {
+    expect(extractMemoryAttributionFromPayload({ text: "plain message" })).toBeNull();
+    expect(
+      extractMemoryAttributionFromPayload({
+        text: "empty",
+        memoryAttribution: { recalledCount: 0, mentalModelCount: 0, items: [] },
+      }),
+    ).toBeNull();
+    const parsed = extractMemoryAttributionFromPayload({
+      text: "hello",
+      memoryAttribution: {
+        recalledCount: 2,
+        mentalModelCount: 1,
+        mentalModelNames: ["User Profile"],
+        bankIds: ["hermes"],
+        items: [
+          {
+            id: "m1",
+            text: "Prefers pnpm",
+            type: "fact",
+            bankId: "hermes",
+            source: "bot",
+            score: 0.88,
+          },
+        ],
+      },
+    });
+    expect(parsed?.recalledCount).toBe(2);
+    expect(parsed?.mentalModelNames).toEqual(["User Profile"]);
+    expect(parsed?.items[0]?.text).toBe("Prefers pnpm");
   });
 });
