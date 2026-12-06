@@ -670,6 +670,12 @@ export const enSettings = {
   ltmBotStarterPromptsLabel: "Custom Starter Prompts (optional, one per line, max 6)",
   ltmBotStarterPromptsPlaceholder:
     "Leave blank for smart role-based starters, e.g.:\nReview this architecture proposal for risks\nSummarize my saved preferences",
+  ltmBotAutoFilledBadge: "Auto-filled",
+  ltmBotAiGenerateBtn: "AI Generate",
+  ltmBotAiGeneratingBtn: "Generating…",
+  ltmBotAiGenerateNeedName: "Enter a Bot name first",
+  ltmBotAiGeneratedSuccess: 'AI generated tailored prompt, mission & starters for "{{name}}"',
+  ltmBotAiGeneratedFallback: 'Smart-filled prompt for "{{name}}" (AI temporarily unavailable)',
   ltmDispPresetCoach: "Sharp Coach",
   ltmDispPresetCoachDesc: "High skepticism to challenge assumptions and stress-test plans",
   ltmDispPresetCreative: "Creative Partner",

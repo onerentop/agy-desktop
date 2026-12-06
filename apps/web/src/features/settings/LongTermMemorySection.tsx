@@ -1,4 +1,5 @@
 import {
+  buildAutoBotDraft,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_DISPOSITION,
   DEFAULT_MEMORY_BOT_ID,
@@ -21,15 +22,17 @@ import {
   Check,
   CheckCircle2,
   KeyRound,
+  Loader2,
   Pencil,
   Plus,
   RefreshCw,
   ShieldCheck,
   Sparkles,
   Trash2,
+  Wand2,
   XCircle,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -69,6 +72,14 @@ export function LongTermMemorySection() {
   const [botMemoryEnabled, setBotMemoryEnabled] = useState(true);
   const [botPinned, setBotPinned] = useState(false);
   const [syncingBotId, setSyncingBotId] = useState<string | null>(null);
+  const [generatingBotDraft, setGeneratingBotDraft] = useState(false);
+  const [botAutoFilled, setBotAutoFilled] = useState(false);
+
+  const botPromptTouchedRef = useRef(false);
+  const botMissionTouchedRef = useRef(false);
+  const botStartersTouchedRef = useRef(false);
+  const botDispTouchedRef = useRef(false);
+  const botGenSeqRef = useRef(0);
 
   useEffect(() => {
     setBaseUrlDraft(cfg.baseUrl);
@@ -197,6 +208,9 @@ export function LongTermMemorySection() {
 
   const openBotEditor = (target: MemoryBotProfile | "new") => {
     setEditingBot(target);
+    botGenSeqRef.current += 1;
+    setGeneratingBotDraft(false);
+    setBotAutoFilled(false);
     setSelectedTemplateId(null);
     if (target === "new") {
       setBotName("");
@@ -208,6 +222,10 @@ export function LongTermMemorySection() {
       setBotDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setBotMemoryEnabled(true);
       setBotPinned(false);
+      botPromptTouchedRef.current = false;
+      botMissionTouchedRef.current = false;
+      botStartersTouchedRef.current = false;
+      botDispTouchedRef.current = false;
     } else {
       setBotName(target.name);
       setBotDesc(target.description);
@@ -222,7 +240,44 @@ export function LongTermMemorySection() {
       });
       setBotMemoryEnabled(target.memoryEnabled);
       setBotPinned(target.pinned);
+      botPromptTouchedRef.current = true;
+      botMissionTouchedRef.current = true;
+      botStartersTouchedRef.current = true;
+      botDispTouchedRef.current = true;
     }
+  };
+
+  const botLocaleTag = isZh ? "zh-CN" : "en-US";
+
+  const syncBotLocalAutoDraft = (nextName: string, nextDesc: string) => {
+    if (editingBot !== "new") return;
+    const trimmed = nextName.trim();
+    if (!trimmed) {
+      if (!botPromptTouchedRef.current) setBotPrompt("");
+      if (!botMissionTouchedRef.current) setBotMission("");
+      if (!botStartersTouchedRef.current) setBotStarterPromptsDraft("");
+      if (!botDispTouchedRef.current) setBotDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
+      setBotAutoFilled(false);
+      return;
+    }
+    if (
+      botPromptTouchedRef.current &&
+      botMissionTouchedRef.current &&
+      botStartersTouchedRef.current &&
+      botDispTouchedRef.current
+    ) {
+      return;
+    }
+    const draft = buildAutoBotDraft({
+      name: trimmed,
+      description: nextDesc,
+      locale: botLocaleTag,
+    });
+    if (!botPromptTouchedRef.current) setBotPrompt(draft.systemPrompt);
+    if (!botMissionTouchedRef.current) setBotMission(draft.mission);
+    if (!botStartersTouchedRef.current) setBotStarterPromptsDraft(draft.starterPrompts.join("\n"));
+    if (!botDispTouchedRef.current) setBotDisposition({ ...draft.disposition });
+    setBotAutoFilled(true);
   };
 
   const handleApplyPersonaTemplate = (tpl: MemoryBotPersonaTemplate) => {
@@ -234,8 +289,66 @@ export function LongTermMemorySection() {
     setBotDesc(copy.description);
     setBotPrompt(copy.systemPrompt);
     setBotMission(copy.mission);
+    setBotStarterPromptsDraft(copy.starterPrompts.join("\n"));
     setBotDisposition({ ...tpl.disposition });
+    botPromptTouchedRef.current = true;
+    botMissionTouchedRef.current = true;
+    botStartersTouchedRef.current = true;
+    botDispTouchedRef.current = true;
+    setBotAutoFilled(false);
     showToast(t("ltmBotTemplateApplied", { name: copy.label }), "info");
+  };
+
+  const handleGenerateBotDraft = async () => {
+    const trimmedName = botName.trim();
+    if (!trimmedName || generatingBotDraft) {
+      if (!trimmedName) showToast(t("ltmBotAiGenerateNeedName"), "info");
+      return;
+    }
+    const seq = ++botGenSeqRef.current;
+    setGeneratingBotDraft(true);
+    try {
+      const res = await window.agyDesktop.longTermMemory.generateBotDraft({
+        name: trimmedName,
+        description: botDesc.trim() || undefined,
+        locale: botLocaleTag,
+      });
+      if (seq !== botGenSeqRef.current) return;
+      if (!botDesc.trim() && res.description) setBotDesc(res.description);
+      setBotPrompt(res.systemPrompt);
+      setBotMission(res.mission);
+      setBotStarterPromptsDraft(res.starterPrompts.join("\n"));
+      setBotDisposition({ ...res.disposition });
+      botPromptTouchedRef.current = true;
+      botMissionTouchedRef.current = true;
+      botStartersTouchedRef.current = true;
+      botDispTouchedRef.current = true;
+      setBotAutoFilled(true);
+      showToast(
+        res.source === "ai"
+          ? t("ltmBotAiGeneratedSuccess", { name: trimmedName })
+          : t("ltmBotAiGeneratedFallback", { name: trimmedName }),
+        res.source === "ai" ? "success" : "info",
+      );
+    } catch {
+      if (seq !== botGenSeqRef.current) return;
+      const fallback = buildAutoBotDraft({
+        name: trimmedName,
+        description: botDesc.trim(),
+        locale: botLocaleTag,
+      });
+      if (!botDesc.trim()) setBotDesc(fallback.description);
+      setBotPrompt(fallback.systemPrompt);
+      setBotMission(fallback.mission);
+      setBotStarterPromptsDraft(fallback.starterPrompts.join("\n"));
+      setBotDisposition({ ...fallback.disposition });
+      setBotAutoFilled(true);
+      showToast(t("ltmBotAiGeneratedFallback", { name: trimmedName }), "info");
+    } finally {
+      if (seq === botGenSeqRef.current) {
+        setGeneratingBotDraft(false);
+      }
+    }
   };
 
   const handleSaveBot = () => {
@@ -246,14 +359,20 @@ export function LongTermMemorySection() {
     const existing = latest.bots.length > 0 ? latest.bots : [DEFAULT_MEMORY_BOT_PROFILE];
 
     if (editingBot === "new") {
+      const fallbackDraft = buildAutoBotDraft({
+        name: trimmedName,
+        description: botDesc.trim(),
+        locale: botLocaleTag,
+      });
+      const parsedStarters = parseStarterPromptsDraft(botStarterPromptsDraft);
       const nextBot: MemoryBotProfile = {
         id: generateMemoryBotId(trimmedName),
         name: trimmedName,
-        description: botDesc.trim(),
+        description: botDesc.trim() || fallbackDraft.description,
         avatar: "bot",
-        systemPrompt: botPrompt.trim(),
-        mission: botMission.trim(),
-        starterPrompts: parseStarterPromptsDraft(botStarterPromptsDraft),
+        systemPrompt: botPrompt.trim() || fallbackDraft.systemPrompt,
+        mission: botMission.trim() || fallbackDraft.mission,
+        starterPrompts: parsedStarters.length > 0 ? parsedStarters : fallbackDraft.starterPrompts,
         disposition: { ...botDisposition },
         memoryEnabled: botMemoryEnabled,
         bankId: botBankId.trim(),
@@ -785,7 +904,12 @@ export function LongTermMemorySection() {
                   id="ltm-bot-name"
                   type="text"
                   value={botName}
-                  onChange={(e) => setBotName(e.target.value)}
+                  onChange={(e) => {
+                    const nextName = e.target.value;
+                    setBotName(nextName);
+                    setSelectedTemplateId(null);
+                    syncBotLocalAutoDraft(nextName, botDesc);
+                  }}
                   placeholder={t("ltmBotNamePlaceholder")}
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
                 />
@@ -818,22 +942,55 @@ export function LongTermMemorySection() {
                 id="ltm-bot-desc"
                 type="text"
                 value={botDesc}
-                onChange={(e) => setBotDesc(e.target.value)}
+                onChange={(e) => {
+                  const nextDesc = e.target.value;
+                  setBotDesc(nextDesc);
+                  syncBotLocalAutoDraft(botName, nextDesc);
+                }}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
             <div className="mt-2.5">
-              <label
-                htmlFor="ltm-bot-prompt"
-                className="mb-1 block text-[11px] text-[var(--text-secondary)]"
-              >
-                {t("ltmBotPromptLabel")}
-              </label>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5">
+                  <label
+                    htmlFor="ltm-bot-prompt"
+                    className="text-[11px] text-[var(--text-secondary)]"
+                  >
+                    {t("ltmBotPromptLabel")}
+                  </label>
+                  {botAutoFilled ? (
+                    <span className="rounded-full border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-1.5 py-px text-[10px] font-medium text-[var(--status-accent)]">
+                      {t("ltmBotAutoFilledBadge")}
+                    </span>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  disabled={!botName.trim() || generatingBotDraft}
+                  onClick={() => void handleGenerateBotDraft()}
+                  title={!botName.trim() ? t("ltmBotAiGenerateNeedName") : t("ltmBotAiGenerateBtn")}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-accent)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  {generatingBotDraft ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Wand2 className="h-3 w-3" />
+                  )}
+                  <span>
+                    {generatingBotDraft ? t("ltmBotAiGeneratingBtn") : t("ltmBotAiGenerateBtn")}
+                  </span>
+                </button>
+              </div>
               <textarea
                 id="ltm-bot-prompt"
-                rows={3}
+                rows={4}
                 value={botPrompt}
-                onChange={(e) => setBotPrompt(e.target.value)}
+                onChange={(e) => {
+                  botPromptTouchedRef.current = true;
+                  setBotAutoFilled(false);
+                  setBotPrompt(e.target.value);
+                }}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
             </div>
@@ -848,7 +1005,10 @@ export function LongTermMemorySection() {
                 id="ltm-bot-mission"
                 rows={2}
                 value={botMission}
-                onChange={(e) => setBotMission(e.target.value)}
+                onChange={(e) => {
+                  botMissionTouchedRef.current = true;
+                  setBotMission(e.target.value);
+                }}
                 placeholder={t("ltmBotMissionPlaceholder")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
@@ -864,7 +1024,10 @@ export function LongTermMemorySection() {
                 id="ltm-bot-starters"
                 rows={3}
                 value={botStarterPromptsDraft}
-                onChange={(e) => setBotStarterPromptsDraft(e.target.value)}
+                onChange={(e) => {
+                  botStartersTouchedRef.current = true;
+                  setBotStarterPromptsDraft(e.target.value);
+                }}
                 placeholder={t("ltmBotStarterPromptsPlaceholder")}
                 className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-xs text-[var(--text-primary)]"
               />
@@ -893,7 +1056,10 @@ export function LongTermMemorySection() {
                       type="button"
                       aria-pressed={isActive}
                       title={`${copy.desc} (${preset.disposition.skepticism}/${preset.disposition.literalism}/${preset.disposition.empathy})`}
-                      onClick={() => setBotDisposition({ ...preset.disposition })}
+                      onClick={() => {
+                        botDispTouchedRef.current = true;
+                        setBotDisposition({ ...preset.disposition });
+                      }}
                       className={`rounded-full border px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
                         isActive
                           ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] text-[var(--status-accent)]"

@@ -640,5 +640,11 @@ export const zhCNSettings = {
   ltmBotStarterPromptsLabel: "自定义开场白（可选，每行一条，最多 6 条）",
   ltmBotStarterPromptsPlaceholder:
     "留空将按角色自动推荐开场白，例如：\n帮我评审一段架构方案的风险\n总结你记住的我的偏好与习惯",
+  ltmBotAutoFilledBadge: "已自动填充",
+  ltmBotAiGenerateBtn: "AI 生成提示词",
+  ltmBotAiGeneratingBtn: "AI 生成中…",
+  ltmBotAiGenerateNeedName: "请先输入 Bot 名称",
+  ltmBotAiGeneratedSuccess: "AI 已生成「{{name}}」专属提示词、Mission 与开场白",
+  ltmBotAiGeneratedFallback: "已按角色智能填充「{{name}}」提示词（AI 暂不可用）",
   defaultLabel: "默认",
 };
