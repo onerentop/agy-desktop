@@ -75,7 +75,7 @@ function expandIpv6ToWords(rawIp: string): number[] | null {
   return words;
 }
 
-function isBlockedIpAddress(rawIp: string): boolean {
+export function isBlockedIpAddress(rawIp: string): boolean {
   const cleaned =
     rawIp
       .trim()

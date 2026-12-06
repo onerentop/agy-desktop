@@ -460,11 +460,24 @@ export function resolveAllowedCorsOrigin(
   if (allowedCorsOrigins.has(normalizedOrigin)) {
     return { origin: parsed.origin, allowed: true, sameHost: false };
   }
-  // Allow local loopback dev origins (e.g. Vite dev server http://localhost:5173)
+  // Allow loopback dev origins ONLY when explicitly running in dev mode (or matching ELECTRON_RENDERER_URL)
   const hostname = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
-  if (
+  const isLoopbackHttp =
     parsed.protocol === "http:" &&
-    (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1")
+    (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1");
+  const rendererDevOrigin = (() => {
+    const raw = process.env.ELECTRON_RENDERER_URL?.trim();
+    if (!raw) return null;
+    try {
+      return new URL(raw).origin.toLowerCase();
+    } catch {
+      return null;
+    }
+  })();
+  if (
+    isLoopbackHttp &&
+    (process.env.NODE_ENV === "development" ||
+      (rendererDevOrigin !== null && normalizedOrigin === rendererDevOrigin))
   ) {
     return { origin: parsed.origin, allowed: true, sameHost: false };
   }

@@ -248,6 +248,14 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
   if (method === "POST" && pathname === "/api/push-settings/test") {
     const body = await readJsonBody(req);
     const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : "";
+    const barkUrl = typeof body.barkUrl === "string" ? body.barkUrl.trim() : "";
+    // Custom target overrides can probe arbitrary URLs; require remote full access (saved-config test remains allowed)
+    if (
+      (webhookUrl || barkUrl) &&
+      ctx.rejectFullAccessIfDisabled(res, authed, "push_settings_test_override")
+    ) {
+      return;
+    }
     const result = webhookUrl
       ? await store.testPush({
           webhookUrl,
@@ -262,7 +270,7 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
               ? body.webhookSecret.trim()
               : undefined,
         })
-      : await store.testPush(typeof body.barkUrl === "string" ? body.barkUrl : undefined);
+      : await store.testPush(barkUrl || undefined);
     sendJson(res, result.ok ? 200 : 400, result);
     return;
   }

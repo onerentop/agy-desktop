@@ -17,10 +17,12 @@ import {
 } from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { sanitizeInjectedMemorySnippet } from "./memory/sanitizeMemoryText.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const MAX_TRIGGERS = 64;
 const FILE_WATCH_DEBOUNCE_MS = 600;
+const WEBHOOK_REPLAY_WINDOW_MS = 5 * 60 * 1000;
 const HEARTBEAT_SILENT_PREFIX = [
   "[Event-Driven Trigger Execution]",
   "You were triggered automatically by an external webhook or local file change.",
@@ -316,11 +318,26 @@ export class EventTriggerService {
     }
 
     // 3. GitHub / standard HMAC-SHA256 (`X-Hub-Signature-256: sha256=<hex>`)
+    // When `X-AGY-Timestamp` is supplied, enforce ±5 minute replay window and bind timestamp into HMAC.
     const sigHeader = getHeader("x-hub-signature-256") || getHeader("x-agy-signature-256");
     if (sigHeader) {
       const providedHex = sigHeader.toLowerCase().startsWith("sha256=")
         ? sigHeader.slice(7).trim().toLowerCase()
         : sigHeader.trim().toLowerCase();
+      const tsHeader = getHeader("x-agy-timestamp");
+      if (tsHeader) {
+        const parsedTs = Number(tsHeader);
+        if (!Number.isFinite(parsedTs)) return false;
+        const tsMs = parsedTs > 1e12 ? parsedTs : parsedTs * 1000;
+        if (Math.abs(Date.now() - tsMs) > WEBHOOK_REPLAY_WINDOW_MS) {
+          return false;
+        }
+        const computedWithTs = crypto
+          .createHmac("sha256", expected)
+          .update(`${tsHeader}.${rawBody}`, "utf8")
+          .digest("hex");
+        return Boolean(providedHex && timingSafeCompareStrings(providedHex, computedWithTs));
+      }
       const computedHex = crypto
         .createHmac("sha256", expected)
         .update(rawBody, "utf8")
@@ -438,7 +455,7 @@ export class EventTriggerService {
         return { ok: false, triggerId: trigger.id, status: "failed", error: trigger.lastSummary };
       }
 
-      const effectivePerm = clampPermissionMode("auto", resolveBotPermissionCeiling(bot));
+      const effectivePerm = clampPermissionMode("accept-edits", resolveBotPermissionCeiling(bot));
       const session = await this.host.call("session.create", {
         projectId: trigger.projectId ?? null,
         title: `[Event] ${trigger.name}`,
@@ -450,10 +467,13 @@ export class EventTriggerService {
         isScheduled: true,
       });
 
+      const safePayload = ctx.payload
+        ? `<untrusted_event_payload trust="data_only">\n${sanitizeInjectedMemorySnippet(ctx.payload).slice(0, 8_000)}\n</untrusted_event_payload>`
+        : "";
       const renderedPrompt = renderEventTriggerPrompt(trigger.promptTemplate, {
         triggerName: trigger.name,
         event: ctx.event,
-        payload: ctx.payload,
+        payload: safePayload,
         file: ctx.file,
       });
 

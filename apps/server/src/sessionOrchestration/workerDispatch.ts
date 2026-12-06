@@ -20,6 +20,7 @@ import {
   asNumber,
   asPermissionMode,
   asString,
+  assertTargetWithinCallerLimits,
   clampDelegateTimeout,
   type DelegatedTaskRecord,
   extractEmptyReplyDiagnostics,
@@ -93,7 +94,7 @@ async function launchSingleDelegatedTask(
     defaultIsolation,
     defaultPriority,
     releaseOneReservation,
-    emitOpenWorkPanel = true,
+    emitOpenWorkPanel = false,
     signal,
     startCancelEpoch,
   } = params;
@@ -296,7 +297,7 @@ async function launchSingleDelegatedTask(
       throw new Error("Cancelled before child session creation");
     }
 
-    // P0: 60-minute Prompt-Cache warm worker reuse pool
+    // P0: 60-minute Prompt-Cache warm worker reuse pool (bound to exact mode + permissionMode)
     reuseFingerprint = {
       parentSessionId: caller.id,
       backendId: effectiveWorkerBackendId,
@@ -305,13 +306,25 @@ async function launchSingleDelegatedTask(
       modelId,
       thoughtLevel: effectiveThoughtLevel,
       isolation,
+      mode,
+      permissionMode,
     };
 
     if (fleet && fleetCfg.workerReuseEnabled && !freshSession && isolation === "shared") {
       const claimed = fleet.reusePool.claim(reuseFingerprint);
       if (claimed) {
         const existingSession = await ctx.deps.getSession(claimed.sessionId).catch(() => null);
+        let withinCallerLimits = false;
         if (existingSession && !existingSession.archived) {
+          try {
+            assertTargetWithinCallerLimits(caller, existingSession);
+            withinCallerLimits =
+              existingSession.mode === mode && existingSession.permissionMode === permissionMode;
+          } catch {
+            withinCallerLimits = false;
+          }
+        }
+        if (existingSession && !existingSession.archived && withinCallerLimits) {
           childSession = existingSession;
           worktreePath = existingSession.worktreePath ?? null;
           isWorkerRecord = true;
@@ -661,7 +674,7 @@ export async function executeDelegateTask(
     waitMode,
     itemArgs: args,
     releaseOneReservation: releaseReservation,
-    emitOpenWorkPanel: true,
+    emitOpenWorkPanel: false,
     signal,
     startCancelEpoch,
   });
@@ -865,7 +878,7 @@ async function executeDelegateTaskBatch(
         defaultIsolation,
         defaultPriority,
         releaseOneReservation: () => releaseSlot(idx),
-        emitOpenWorkPanel: idx === 0,
+        emitOpenWorkPanel: false,
         signal,
         startCancelEpoch,
       }),

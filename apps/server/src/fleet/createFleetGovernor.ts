@@ -49,22 +49,25 @@ export function createFleetGovernorService(options: {
     },
   });
 
-  const unsubToolCall = agent.onToolCall((event) => {
-    if (event.status !== "pending" && event.status !== "in_progress") return;
-    void (async () => {
-      const cfg = await agent.getConfig().catch(() => null);
-      const autoSteerEnabled =
-        cfg?.fleet?.autoSteerOnFileConflict ?? DEFAULT_FLEET_CONFIG.autoSteerOnFileConflict;
-      await fleetGovernor.conflictGuard.observeToolCall({
-        sessionId: event.sessionId,
-        title: event.title,
-        kind: event.kind,
-        rawInput: event.rawInput,
-        changedPaths: event.changedPaths,
-        autoSteerEnabled,
-      });
-    })().catch(() => {});
-  });
+  const unsubToolCall =
+    typeof agent.onToolCall === "function"
+      ? agent.onToolCall((event) => {
+          if (event.status !== "pending" && event.status !== "in_progress") return;
+          void (async () => {
+            const cfg = await agent.getConfig().catch(() => null);
+            const autoSteerEnabled =
+              cfg?.fleet?.autoSteerOnFileConflict ?? DEFAULT_FLEET_CONFIG.autoSteerOnFileConflict;
+            await fleetGovernor.conflictGuard.observeToolCall({
+              sessionId: event.sessionId,
+              title: event.title,
+              kind: event.kind,
+              rawInput: event.rawInput,
+              changedPaths: event.changedPaths,
+              autoSteerEnabled,
+            });
+          })().catch(() => {});
+        })
+      : undefined;
 
   if (startMonitor) {
     fleetGovernor.start();
@@ -73,7 +76,9 @@ export function createFleetGovernorService(options: {
   return {
     fleetGovernor,
     dispose: () => {
-      unsubToolCall();
+      if (typeof unsubToolCall === "function") {
+        unsubToolCall();
+      }
       fleetGovernor.stop();
     },
   };

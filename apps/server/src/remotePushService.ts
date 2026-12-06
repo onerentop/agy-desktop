@@ -1,9 +1,12 @@
 import crypto from "node:crypto";
+import dns from "node:dns";
+import net from "node:net";
 import type { RemotePushConfig, RemotePushWebhookType } from "@agy-desktop/shared";
+import { isBlockedIpAddress } from "./botGateway/webhookSecurity.ts";
 import {
   assertSafeHttpsWebhookUrl,
-  postPinnedHttpsJson,
   type PinnedHttpsWebhookTarget,
+  postPinnedHttpsJson,
 } from "./botGatewayService.ts";
 import { proxyFetch } from "./networkProxy.ts";
 
@@ -103,8 +106,11 @@ export function normalizeBarkEndpoint(rawUrl: string): string {
   if (!trimmed) {
     throw new Error("请填写 Bark 推送地址");
   }
-  if (/[\s\u0000-\u001f\u007f]/.test(trimmed)) {
-    throw new Error("Bark 推送地址不能包含空白或控制字符");
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      throw new Error("Bark 推送地址不能包含空白或控制字符");
+    }
   }
 
   let parsed: URL;
@@ -116,6 +122,19 @@ export function normalizeBarkEndpoint(rawUrl: string): string {
 
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
     throw new Error("Bark 推送地址仅支持 http 或 https 协议");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("Bark 推送地址不能包含内嵌凭据");
+  }
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !bareHost ||
+    bareHost === "localhost" ||
+    bareHost.endsWith(".localhost") ||
+    bareHost.endsWith(".local") ||
+    (net.isIP(bareHost) !== 0 && isBlockedIpAddress(bareHost))
+  ) {
+    throw new Error("Bark 推送地址不允许指向本地或内网地址");
   }
 
   const segments = parsed.pathname.split("/").filter(Boolean);
@@ -302,7 +321,12 @@ export class RemotePushService {
 
     if (pinned) {
       try {
-        const res = await this.pinnedPostImpl(pinned, payloadJson, PUSH_REQUEST_TIMEOUT_MS, headers);
+        const res = await this.pinnedPostImpl(
+          pinned,
+          payloadJson,
+          PUSH_REQUEST_TIMEOUT_MS,
+          headers,
+        );
         if (res.status < 200 || res.status >= 300) {
           return { ok: false, error: `Webhook HTTP ${res.status}` };
         }
@@ -369,6 +393,25 @@ export class RemotePushService {
     endpoint: string,
     payload: Record<string, string>,
   ): Promise<RemotePushSendResult> {
+    if (!this.hasCustomFetch) {
+      try {
+        const parsed = new URL(endpoint);
+        const bareHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (net.isIP(bareHost) === 0) {
+          const records = await dns.promises.lookup(bareHost, { all: true, verbatim: true });
+          if (!records || records.length === 0) {
+            return { ok: false, error: "Bark 推送域名解析失败" };
+          }
+          for (const rec of records) {
+            if (isBlockedIpAddress(rec.address)) {
+              return { ok: false, error: "Bark 推送地址解析到受限内网 IP，已拒绝请求" };
+            }
+          }
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), PUSH_REQUEST_TIMEOUT_MS);
     try {
@@ -378,6 +421,7 @@ export class RemotePushService {
           "Content-Type": "application/json; charset=utf-8",
         },
         body: JSON.stringify(payload),
+        redirect: "error",
         signal: controller.signal,
       });
 

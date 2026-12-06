@@ -1,4 +1,4 @@
-import type { FleetReusableWorkerInfo } from "@agy-desktop/shared";
+import type { FleetReusableWorkerInfo, PermissionMode, SessionMode } from "@agy-desktop/shared";
 
 export interface WorkerReuseFingerprint {
   parentSessionId: string;
@@ -8,6 +8,8 @@ export interface WorkerReuseFingerprint {
   modelId: string | null;
   thoughtLevel: string | null;
   isolation: "shared" | "worktree";
+  mode?: SessionMode;
+  permissionMode?: PermissionMode;
 }
 
 interface PooledWorkerEntry {
@@ -38,6 +40,8 @@ export function buildWorkerReuseKey(fp: WorkerReuseFingerprint): string {
     (fp.modelId ?? "").trim().toLowerCase(),
     (fp.thoughtLevel ?? "").trim().toLowerCase(),
     fp.isolation,
+    fp.mode ?? "agent",
+    fp.permissionMode ?? "ask",
   ].join("|");
 }
 

@@ -188,6 +188,10 @@ export async function handleLanWebUiRequest(
       method === "GET" &&
       (pathname === "/.well-known/agent-card.json" || pathname === "/.well-known/agent-cards.json")
     ) {
+      if (!deps.auth.isTrustedHost(req.headers.host)) {
+        sendJson(res, 403, { error: "Untrusted Host header" });
+        return;
+      }
       if (!deps.agentCardHandler) {
         sendJson(res, 404, { error: "A2A Agent Card discovery is not configured" });
         return;

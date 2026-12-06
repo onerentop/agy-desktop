@@ -361,7 +361,7 @@ export class LanWebUiServer {
       tunnel: tunnelState,
       selectedQrUrl: validSelected,
       allowRemoteFullAccess: this.isRemoteFullAccessAllowed(),
-      pushConfig: this.getPushConfig(),
+      pushConfig: this.store.getPublicPushConfig(),
     };
   }
 

@@ -183,8 +183,14 @@ export function formatRecalledMemoriesBlock(
     const metaParts: string[] = [];
     if (item.source === "bot") metaParts.push("bot");
     else if (item.source === "project") metaParts.push("project");
-    if (item.type) metaParts.push(item.type);
-    if (item.occurredStart) metaParts.push(item.occurredStart.slice(0, 10));
+    if (item.type) {
+      const safeType = item.type.replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 24);
+      if (safeType) metaParts.push(safeType);
+    }
+    if (item.occurredStart) {
+      const safeDate = item.occurredStart.slice(0, 10).replace(/[^0-9-]/g, "");
+      if (safeDate) metaParts.push(safeDate);
+    }
 
     const prefix = metaParts.length > 0 ? `[${metaParts.join("|")}] ` : "";
     const remaining = maxChars - usedChars;
