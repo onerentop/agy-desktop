@@ -53,7 +53,7 @@ export const createChatSlice: AppSliceCreator<ChatSlice> = (set, get) => ({
     const listSeq = ++storeRuntime.sessionsListSeq;
     const includeArchived = get().showArchivedSessions;
     const keepPaged = get().transcriptHasMoreBlocks;
-    const pageLimit = keepPaged ? Math.max(120, get().blocks.length + 24) : undefined;
+    const pageLimit = keepPaged ? Math.max(180, get().blocks.length + 80) : undefined;
     const [data, sessions] = await Promise.all([
       window.agyDesktop.sessions.getTranscript(sid, pageLimit ? { limit: pageLimit } : undefined),
       window.agyDesktop.sessions.list(undefined, includeArchived),

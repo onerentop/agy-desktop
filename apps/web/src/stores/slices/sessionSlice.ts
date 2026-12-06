@@ -98,7 +98,7 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
       worktreeStatusBySession: pruneRecordBySession(state.worktreeStatusBySession, keepSessionIds),
     });
 
-    const INITIAL_TRANSCRIPT_BLOCK_LIMIT = 120;
+    const INITIAL_TRANSCRIPT_BLOCK_LIMIT = 180;
     let data: Awaited<ReturnType<typeof window.agyDesktop.sessions.getTranscript>>;
     try {
       data = await window.agyDesktop.sessions.getTranscript(sessionId, {

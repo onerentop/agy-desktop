@@ -139,12 +139,14 @@ export interface TranscriptWindowResult<T> {
 /**
  * Keeps only the trailing `visibleCount` transcript segments mounted in DOM by default so
  * long multi-hour sessions avoid mounting hundreds of historical Markdown/image nodes at once.
- * Automatically expands backward when `forceIncludeIndex` targets an earlier collapsed segment.
+ * Automatically expands backward when `forceIncludeIndex` targets an earlier collapsed segment,
+ * and supports optional start-index alignment (e.g., snapping to a complete Turn boundary).
  */
 export function computeTranscriptWindow<T>(
   segments: readonly T[],
   visibleCount: number,
   forceIncludeIndex?: number | null,
+  alignStartIndex?: (segments: readonly T[], startIndex: number) => number,
 ): TranscriptWindowResult<T> {
   const total = segments.length;
   const safeVisible = Math.max(1, Math.floor(visibleCount));
@@ -155,6 +157,12 @@ export function computeTranscriptWindow<T>(
     forceIncludeIndex < startIndex
   ) {
     startIndex = Math.max(0, forceIncludeIndex - 2);
+  }
+  if (startIndex > 0 && alignStartIndex) {
+    const aligned = alignStartIndex(segments, startIndex);
+    if (Number.isFinite(aligned)) {
+      startIndex = Math.max(0, Math.min(startIndex, Math.floor(aligned)));
+    }
   }
   return {
     startIndex,

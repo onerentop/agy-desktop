@@ -1,4 +1,8 @@
-import { collectToolViewedImages, type ToolImageSource, type TurnStatus } from "@agy-desktop/shared";
+import {
+  collectToolViewedImages,
+  type ToolImageSource,
+  type TurnStatus,
+} from "@agy-desktop/shared";
 import {
   ChevronRight,
   FileCode2,
@@ -929,7 +933,13 @@ export function TurnProcessDisclosure({
               listPinnedRef.current = true;
             }
           }}
-          className={`mt-2 ml-1.5 ${isActive ? "max-h-60 overflow-y-auto pr-1" : ""}`}
+          className={`mt-2 ml-1.5 ${
+            isActive
+              ? hasSubagentDelegation
+                ? "max-h-[min(62vh,540px)] overflow-y-auto pr-1"
+                : "max-h-[min(45vh,360px)] overflow-y-auto pr-1"
+              : ""
+          }`}
         >
           <div
             ref={listContentRef}

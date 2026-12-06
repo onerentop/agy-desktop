@@ -691,10 +691,16 @@ export function ChatPane() {
               <div className="flex flex-col gap-4">
                 {(transcriptWindow.hiddenCount > 0 || transcriptHasMoreBlocks) &&
                   (() => {
+                    let memoryHiddenBlocks = 0;
+                    for (let idx = 0; idx < transcriptWindow.startIndex; idx += 1) {
+                      const seg = transcriptSegments[idx];
+                      if (!seg) continue;
+                      memoryHiddenBlocks += seg.type === "process" ? seg.blockIds.length : 1;
+                    }
                     const dbHiddenCount = transcriptHasMoreBlocks
                       ? Math.max(1, transcriptTotalBlockCount - blocks.length)
                       : 0;
-                    const collapsedTotal = transcriptWindow.hiddenCount + dbHiddenCount;
+                    const collapsedTotal = memoryHiddenBlocks + dbHiddenCount;
                     const loadStep =
                       transcriptWindow.hiddenCount > 0
                         ? Math.min(TRANSCRIPT_WINDOW_STEP, transcriptWindow.hiddenCount)

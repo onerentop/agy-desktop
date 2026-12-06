@@ -1109,6 +1109,73 @@ fn transcript_list_page_paginates_tail_to_head() {
 }
 
 #[test]
+fn transcript_list_page_aligns_to_complete_turn_boundary() {
+    let dir = std::env::temp_dir().join(format!("agy_page_turn_align_{}", Uuid::new_v4()));
+    std::fs::create_dir_all(&dir).expect("mkdir");
+    let db = Database::open(&dir.join("test.sqlite")).expect("open db");
+    let session = db
+        .session_create(None, Some("Long Turn Chat"), None, None, None, None)
+        .expect("create session");
+
+    let t1 = db.turn_start(&session.id, None).expect("turn 1");
+    db.transcript_append_block(&session.id, Some(&t1.id), "user", "text", &json!({ "text": "Q1" }))
+        .expect("t1 user");
+    db.transcript_append_block(
+        &session.id,
+        Some(&t1.id),
+        "assistant",
+        "tool_call",
+        &json!({ "toolCallId": "c1", "title": "Read a.ts", "kind": "read", "status": "completed" }),
+    )
+    .expect("t1 tool");
+    db.transcript_append_block(
+        &session.id,
+        Some(&t1.id),
+        "assistant",
+        "text",
+        &json!({ "text": "A1" }),
+    )
+    .expect("t1 ans");
+
+    let t2 = db.turn_start(&session.id, None).expect("turn 2");
+    db.transcript_append_block(&session.id, Some(&t2.id), "user", "text", &json!({ "text": "Q2" }))
+        .expect("t2 user");
+    for idx in 0..5 {
+        db.transcript_append_block(
+            &session.id,
+            Some(&t2.id),
+            "assistant",
+            "tool_call",
+            &json!({ "toolCallId": format!("c2-{idx}"), "title": format!("Step {idx}"), "kind": "execute", "status": "completed" }),
+        )
+        .expect("t2 tool");
+    }
+
+    // Requesting only 4 trailing blocks would slice turn 2 mid-way (seq 6..=9), dropping Q2 (seq 4).
+    // Alignment must pull the complete turn 2 (seq 4..=9) including its user prompt.
+    let p1 = db
+        .transcript_list_page(&session.id, 4, None)
+        .expect("page 1");
+    assert_eq!(p1.total_count, 9);
+    assert!(p1.has_more);
+    assert_eq!(p1.oldest_seq, Some(4));
+    let seqs1: Vec<i64> = p1.blocks.iter().map(|b| b.seq).collect();
+    assert_eq!(seqs1, vec![4, 5, 6, 7, 8, 9]);
+    assert_eq!(p1.blocks[0].role, "user");
+
+    // Next page before seq 4 returns complete turn 1 (seq 1..=3) with zero gaps or duplicates.
+    let p2 = db
+        .transcript_list_page(&session.id, 4, p1.oldest_seq)
+        .expect("page 2");
+    assert!(!p2.has_more);
+    assert_eq!(p2.oldest_seq, Some(1));
+    let seqs2: Vec<i64> = p2.blocks.iter().map(|b| b.seq).collect();
+    assert_eq!(seqs2, vec![1, 2, 3]);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn sqlite_performance_pragmas_are_applied() {
     let db = Database::open_in_memory().expect("open in-memory db");
     let sync_mode: i64 = db

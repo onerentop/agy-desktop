@@ -1,5 +1,6 @@
 import type { TranscriptBlock, Turn } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
+import { alignSegmentWindowStartToTurn } from "../src/features/chat/hooks/useChatScrollSync.ts";
 import {
   buildProcessEntries,
   extractToolDiffSummary,
@@ -14,6 +15,7 @@ import {
   splitPathForDisplay,
   toProjectRelativePath,
 } from "../src/features/chat/turnProcessModel.ts";
+import { computeTranscriptWindow } from "../src/lib/markdownStreaming.ts";
 
 describe("Turn process presentation & deduplication", () => {
   it("normalizes Windows leading-slash and file:/// paths and deduplicates relative chips", () => {
@@ -781,5 +783,87 @@ describe("Turn process presentation & deduplication", () => {
     expect(procSegs[2]?.summary.thinkingCount).toBe(1);
     expect(procSegs[2]?.startedAt).toBe(760_000);
     expect(procSegs[2]?.endedAt).toBe(763_000);
+  });
+
+  it("aligns collapsed transcript window start to the beginning of a Turn so user prompts are never clipped", () => {
+    const mk = (
+      id: string,
+      turnId: string,
+      role: TranscriptBlock["role"],
+      kind: TranscriptBlock["kind"],
+      seq: number,
+      payload: Record<string, unknown>,
+    ): TranscriptBlock => ({
+      id,
+      sessionId: "s-win",
+      turnId,
+      seq,
+      role,
+      kind,
+      payload,
+      createdAt: seq * 1000,
+    });
+
+    const turns = new Map<string, Turn>([
+      [
+        "t1",
+        {
+          id: "t1",
+          sessionId: "s-win",
+          seq: 1,
+          mode: "agent",
+          status: "completed",
+          startedAt: 1000,
+          endedAt: 3000,
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      ],
+      [
+        "t2",
+        {
+          id: "t2",
+          sessionId: "s-win",
+          seq: 2,
+          mode: "agent",
+          status: "running",
+          startedAt: 4000,
+          endedAt: null,
+          inputTokens: 0,
+          outputTokens: 0,
+        },
+      ],
+    ]);
+
+    const blocks: TranscriptBlock[] = [
+      mk("u1", "t1", "user", "text", 1, { text: "First question" }),
+      mk("a1", "t1", "assistant", "text", 2, { text: "First answer" }),
+      mk("u2", "t2", "user", "text", 3, { text: "Long running request" }),
+      mk("p2", "t2", "assistant", "tool_call", 4, {
+        toolCallId: "tc-a",
+        title: "Read a.ts",
+        kind: "read",
+        status: "completed",
+      }),
+      mk("a2", "t2", "assistant", "text", 5, { text: "Working update" }),
+    ];
+
+    const segments = projectTranscriptSegments(blocks, {
+      projectPath: null,
+      turnById: turns,
+      showThinking: true,
+    });
+    expect(segments).toHaveLength(5);
+
+    // Asking for only 2 trailing segments would slice turn 2 at index 3 (dropping u2 at index 2).
+    // Turn alignment must snap startIndex back to index 2 so u2 + p2 + a2 stay intact.
+    const win = computeTranscriptWindow(segments, 2, null, alignSegmentWindowStartToTurn);
+    expect(win.startIndex).toBe(2);
+    expect(win.hiddenCount).toBe(2);
+    expect(win.visibleSegments).toHaveLength(3);
+    expect(win.visibleSegments[0]?.type).toBe("block");
+    if (win.visibleSegments[0]?.type === "block") {
+      expect(win.visibleSegments[0].block.id).toBe("u2");
+    }
   });
 });

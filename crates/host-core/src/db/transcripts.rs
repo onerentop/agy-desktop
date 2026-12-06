@@ -65,12 +65,75 @@ impl Database {
             }
         }
 
-        let has_more = (rows_desc.len() as i64) > clamped_limit;
+        let mut has_more = (rows_desc.len() as i64) > clamped_limit;
         if has_more {
             rows_desc.truncate(clamped_limit as usize);
         }
         rows_desc.reverse();
+
+        // Keep pagination aligned to complete Turn boundaries so long multi-tool turns
+        // (e.g. >120 thinking/tool_call blocks) never split mid-turn and hide the user prompt.
+        // Fetch a contiguous `[aligned_start_seq, first_seq)` slice so `oldest_seq` cursor
+        // pagination remains gap-free and deterministic.
+        const MAX_TURN_ALIGNMENT_EXTRA: i64 = 600;
+        if has_more {
+            if let Some((first_seq, Some(first_turn_id))) = rows_desc
+                .first()
+                .map(|b| (b.seq, b.turn_id.as_deref()))
+            {
+                let min_turn_seq: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT MIN(seq) FROM transcript_blocks
+                         WHERE session_id = ?1 AND turn_id = ?2 AND seq < ?3",
+                        params![session_id, first_turn_id, first_seq],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .flatten();
+
+                if let Some(target_start_seq) = min_turn_seq {
+                    let aligned_start_seq =
+                        target_start_seq.max(first_seq - MAX_TURN_ALIGNMENT_EXTRA);
+                    if aligned_start_seq < first_seq {
+                        let mut stmt = self.conn.prepare(
+                            "SELECT id, session_id, turn_id, role, kind, payload_json, seq, created_at
+                             FROM transcript_blocks
+                             WHERE session_id = ?1 AND seq >= ?2 AND seq < ?3
+                             ORDER BY seq ASC",
+                        )?;
+                        let mapped = stmt.query_map(
+                            params![session_id, aligned_start_seq, first_seq],
+                            map_block_row,
+                        )?;
+                        let mut prefix: Vec<TranscriptBlockRow> = Vec::new();
+                        for row in mapped {
+                            prefix.push(row?);
+                        }
+                        if !prefix.is_empty() {
+                            prefix.extend(rows_desc);
+                            rows_desc = prefix;
+                        }
+                    }
+                }
+            }
+        }
+
         let oldest_seq = rows_desc.first().map(|b| b.seq);
+        if has_more {
+            if let Some(cur_oldest) = oldest_seq {
+                has_more = self.conn.query_row(
+                    "SELECT EXISTS(
+                        SELECT 1 FROM transcript_blocks
+                        WHERE session_id = ?1 AND seq < ?2
+                    )",
+                    params![session_id, cur_oldest],
+                    |row| row.get::<_, i64>(0),
+                )? != 0;
+            } else {
+                has_more = false;
+            }
+        }
 
         Ok(TranscriptPageResult {
             blocks: rows_desc,

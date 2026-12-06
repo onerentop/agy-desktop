@@ -46,6 +46,29 @@ export interface UseChatScrollSyncResult {
   handleOutlineHighlightBlock: (bid: string) => void;
 }
 
+function getSegmentTurnId(seg: TranscriptSegment | undefined): string | null {
+  if (!seg) return null;
+  if (seg.type === "block") return seg.block.turnId ?? null;
+  return seg.turnId ?? null;
+}
+
+/**
+ * Prevents the trailing transcript window from slicing a Turn in half (which would hide
+ * the Turn's user prompt bubble while leaving a dangling process disclosure or reply).
+ */
+export function alignSegmentWindowStartToTurn(
+  segments: readonly TranscriptSegment[],
+  startIndex: number,
+): number {
+  let idx = startIndex;
+  const turnId = getSegmentTurnId(segments[idx]);
+  if (!turnId) return idx;
+  while (idx > 0 && getSegmentTurnId(segments[idx - 1]) === turnId) {
+    idx -= 1;
+  }
+  return idx;
+}
+
 export function useChatScrollSync({
   activeSessionId,
   blocks,
@@ -100,7 +123,13 @@ export function useChatScrollSync({
   }, [pendingScrollTarget, highlightBlockId, findSegmentIndexForBlockId]);
 
   const transcriptWindow = useMemo(
-    () => computeTranscriptWindow(transcriptSegments, visibleSegmentLimit, forcedSegmentIndex),
+    () =>
+      computeTranscriptWindow(
+        transcriptSegments,
+        visibleSegmentLimit,
+        forcedSegmentIndex,
+        alignSegmentWindowStartToTurn,
+      ),
     [transcriptSegments, visibleSegmentLimit, forcedSegmentIndex],
   );
 
