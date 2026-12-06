@@ -4,6 +4,8 @@ import { BuiltInBrowserMcpServer } from "@agy-desktop/server/builtInBrowserMcp";
 import { ComputerUseService } from "@agy-desktop/server/computerUseService";
 import type { DiagnosticsLogger } from "@agy-desktop/server/diagnosticsLogger";
 import { ExtensionsService } from "@agy-desktop/server/extensionsService";
+import { createFleetGovernorService } from "@agy-desktop/server/fleet/createFleetGovernor";
+import type { FleetGovernorService } from "@agy-desktop/server/fleet/fleetGovernorService";
 import { RustHostClient } from "@agy-desktop/server/hostClient";
 import type { LanWebUiServer } from "@agy-desktop/server/lanWebUiServer";
 import { LongTermMemoryService } from "@agy-desktop/server/longTermMemoryService";
@@ -54,6 +56,8 @@ export interface AssembledServices {
   builtInBrowserMcp: BuiltInBrowserMcpServer;
   mcpStartPromise: Promise<unknown>;
   teamCoordination: TeamCoordinationService;
+  fleetGovernor: FleetGovernorService;
+  disposeFleetGovernor: () => void;
   agentBridge: AgentBridge;
   schedulerService: SchedulerService;
   vaultSync: VaultSyncService;
@@ -228,6 +232,13 @@ export async function assembleCoreServices(params: {
   });
   state.agentBridge = agentBridge;
 
+  const { fleetGovernor, dispose: disposeFleetGovernor } = createFleetGovernorService({
+    host: hostClient,
+    agent: agentBridge,
+    team: teamCoordination,
+    emitEvent,
+  });
+
   const sessionOrchestrationMcp = new SessionOrchestrationMcpService({
     getConfig: () => agentBridge.getConfig(),
     getSession: (id) => hostClient.call("session.get", { id }),
@@ -259,6 +270,7 @@ export async function assembleCoreServices(params: {
     waitForSessionIdle: (sessionId, timeoutMs) =>
       agentBridge.waitForSessionIdle(sessionId, timeoutMs),
     teamCoordination,
+    fleetGovernor,
     emitEvent,
   });
   sessionOrchestrationMcpRef = sessionOrchestrationMcp;
@@ -548,6 +560,8 @@ export async function assembleCoreServices(params: {
     builtInBrowserMcp,
     mcpStartPromise,
     teamCoordination,
+    fleetGovernor,
+    disposeFleetGovernor,
     agentBridge,
     schedulerService,
     vaultSync,

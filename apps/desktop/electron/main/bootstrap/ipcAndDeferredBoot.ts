@@ -84,6 +84,7 @@ export function wireDesktopIpcAndRelay(params: {
     remoteSsh: services.remoteSsh,
     computerUse: services.computerUse,
     teamCoordination: services.teamCoordination,
+    fleetGovernor: services.fleetGovernor,
     visualRenderStore: services.visualRenderStore,
     diagnosticsLogger,
     terminalService: services.terminalService,
@@ -111,7 +112,10 @@ export function wireDesktopIpcAndRelay(params: {
   bindDesktopControlPlaneIpc({
     router: ipcHandles.router,
     remoteControlPlaneProxy,
-    onDispose: ipcHandles.dispose,
+    onDispose: () => {
+      services.disposeFleetGovernor();
+      ipcHandles.dispose();
+    },
   });
   services.lanWebUiServer.setControlPlaneRouter(ipcHandles.router);
   state.stopIssueTriggerService = ipcHandles.stopIssueTriggers;
