@@ -15,6 +15,7 @@ import {
   ThoughtLevelOptionSchema,
   WindowBoundsSchema,
 } from "./common.ts";
+import { DEFAULT_FLEET_CONFIG, FleetConfigSchema } from "./fleet.ts";
 import { DEFAULT_LONG_TERM_MEMORY_CONFIG, LongTermMemoryConfigSchema } from "./memory.ts";
 import {
   DEFAULT_ORCHESTRATOR_SETTINGS,
@@ -125,5 +126,6 @@ export const AppConfigSchema = z.object({
     respectPiSystemFiles: false,
   }),
   longTermMemory: LongTermMemoryConfigSchema.default(DEFAULT_LONG_TERM_MEMORY_CONFIG),
+  fleet: FleetConfigSchema.default(DEFAULT_FLEET_CONFIG),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

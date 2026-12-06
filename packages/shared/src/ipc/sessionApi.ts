@@ -10,6 +10,9 @@ import type {
   BackgroundTaskSummary,
   ContextCheckpoint,
   CustomMode,
+  FleetPolicyMode,
+  FleetReusableWorkerInfo,
+  FleetSnapshot,
   ImportSourceKind,
   ModeRun,
   PermissionMode,
@@ -385,5 +388,17 @@ export interface AgyDesktopSessionApi {
       note?: string;
     }) => Promise<IdleNotifySubscription>;
     unsubscribeIdle: (subscriptionId: string) => Promise<{ ok: boolean }>;
+  };
+  fleet: {
+    getSnapshot: (options?: { includeExternalProcesses?: boolean }) => Promise<FleetSnapshot>;
+    setPolicy: (policyMode: FleetPolicyMode) => Promise<FleetSnapshot>;
+    pauseAgent: (sessionId: string) => Promise<{ ok: boolean; frozen?: boolean; error?: string }>;
+    resumeAgent: (sessionId: string) => Promise<{ ok: boolean; error?: string }>;
+    listReusableWorkers: () => Promise<FleetReusableWorkerInfo[]>;
+    clearReusableWorkers: () => Promise<{ cleared: number }>;
+    cleanupExternalProcesses: (targets: Array<{ pid: number; expectedName: string }>) => Promise<{
+      terminated: number[];
+      failed: Array<{ pid: number; error: string }>;
+    }>;
   };
 }

@@ -598,5 +598,15 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       delete: (id) => transport.invoke("eventTriggers:delete", [id]),
       testFire: (input) => transport.invoke("eventTriggers:testFire", [input]),
     },
+    fleet: {
+      getSnapshot: (options) => transport.invoke("fleet:getSnapshot", [options]),
+      setPolicy: (policyMode) => transport.invoke("fleet:setPolicy", [policyMode]),
+      pauseAgent: (sessionId) => transport.invoke("fleet:pauseAgent", [sessionId]),
+      resumeAgent: (sessionId) => transport.invoke("fleet:resumeAgent", [sessionId]),
+      listReusableWorkers: () => transport.invoke("fleet:listReusableWorkers", []),
+      clearReusableWorkers: () => transport.invoke("fleet:clearReusableWorkers", []),
+      cleanupExternalProcesses: (targets) =>
+        transport.invoke("fleet:cleanupExternalProcesses", [targets]),
+    },
   };
 }

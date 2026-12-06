@@ -19,6 +19,7 @@ import type {
   ContextCheckpoint,
   CustomMode,
   CustomSubagent,
+  ExternalCliProcess,
   FileTreeNode,
   GitBranchCheckoutResult,
   GitBranchesResult,
@@ -62,6 +63,7 @@ import type {
   SessionStrategy,
   SessionTodo,
   SkillState,
+  SystemResourceSnapshot,
   TodoInput,
   TokenUsageStats,
   TranscriptBlock,
@@ -133,6 +135,26 @@ export interface RollbackResult {
 export interface HostRpcMethods {
   "host.ping": { params: Record<string, never>; result: HostPingResult };
   "host.shutdown": { params: Record<string, never>; result: { ok: true } };
+  "host.systemResources": {
+    params: { warningFreePercent?: number; criticalFreePercent?: number };
+    result: SystemResourceSnapshot;
+  };
+  "host.listExternalCliProcesses": {
+    params: { excludePids?: number[] };
+    result: ExternalCliProcess[];
+  };
+  "host.suspendProcessTree": {
+    params: { pid: number };
+    result: { ok: boolean; affectedPids: number[]; error?: string };
+  };
+  "host.resumeProcessTree": {
+    params: { pid: number };
+    result: { ok: boolean; affectedPids: number[]; error?: string };
+  };
+  "host.terminateExternalProcess": {
+    params: { pid: number; expectedName: string };
+    result: { ok: boolean; error?: string };
+  };
 
   "config.getAll": { params: Record<string, never>; result: Record<string, unknown> };
   "config.set": { params: { key: string; value: unknown }; result: { ok: true } };
@@ -583,6 +605,7 @@ export interface HostRpcMethods {
       projectPath: string;
       baseBranch?: string | null;
       branchName?: string | null;
+      cloneIgnoredDeps?: boolean;
     };
     result: {
       worktreePath: string;
@@ -598,6 +621,7 @@ export interface HostRpcMethods {
       sessionTitle?: string;
       baseBranch?: string | null;
       branchName?: string | null;
+      cloneIgnoredDeps?: boolean;
       mode?: SessionMode;
       permissionMode?: PermissionMode;
       modelId?: string | null;

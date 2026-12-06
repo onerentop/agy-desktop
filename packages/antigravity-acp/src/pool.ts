@@ -891,6 +891,25 @@ export class AcpSessionPool {
     }
   }
 
+  getAllManagedPids(): number[] {
+    const pids = new Set<number>();
+    for (const rt of this.runtimes.values()) {
+      if (rt.hostPid && rt.hostPid > 0) pids.add(rt.hostPid);
+    }
+    for (const standby of this.projectStandbys.values()) {
+      if (standby.runtime.hostPid && standby.runtime.hostPid > 0) {
+        pids.add(standby.runtime.hostPid);
+      }
+    }
+    for (const entry of this.sharedHosts.values()) {
+      if (entry.host.pid && entry.host.pid > 0) pids.add(entry.host.pid);
+    }
+    for (const host of this.retiredHosts) {
+      if (host.pid && host.pid > 0) pids.add(host.pid);
+    }
+    return [...pids];
+  }
+
   async stopAll(): Promise<void> {
     this.standbyGeneration++;
     const prevProjects = [...this.projectStandbys.values()];
