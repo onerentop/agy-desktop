@@ -9,14 +9,18 @@ import {
   type MemoryBotDisposition,
   type MemoryBotPersonaTemplate,
   type MemoryBotProfile,
+  type PortableBotCard,
   parseStarterPromptsDraft,
   previewBotBankId,
 } from "@agy-desktop/shared";
-import { Bot, Check, Loader2, Sparkles, Wand2, X } from "lucide-react";
+import { Bot, Check, Loader2, Sparkles, Upload, Wand2, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { BotCapabilitiesFields } from "./BotCapabilitiesFields.tsx";
+import { BotImportModal } from "./BotImportModal.tsx";
+import { portableCardToMemoryBot } from "./BotPortabilityActions.tsx";
 
 export function CreateBotModal() {
   const { t, i18n } = useTranslation();
@@ -29,12 +33,6 @@ export function CreateBotModal() {
   const openCreateBotModal = useAppStore((s) => s.openCreateBotModal);
   const showToast = useAppStore((s) => s.showToast);
 
-  const dialogRef = useRef<HTMLDivElement>(null);
-  useFocusTrap(dialogRef, {
-    active: open,
-    onEscape: () => openCreateBotModal(false),
-  });
-
   const [name, setName] = useState("");
   const [bankId, setBankId] = useState("");
   const [description, setDescription] = useState("");
@@ -46,10 +44,21 @@ export function CreateBotModal() {
   });
   const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [pinned, setPinned] = useState(false);
+  const [backendId, setBackendId] = useState<string | null>(null);
+  const [modelId, setModelId] = useState<string | null>(null);
+  const [enabledMcpServers, setEnabledMcpServers] = useState<string[] | null>(null);
+  const [enabledSkills, setEnabledSkills] = useState<string[] | null>(null);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
   const [autoFilled, setAutoFilled] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
+
+  const dialogRef = useRef<HTMLDivElement>(null);
+  useFocusTrap(dialogRef, {
+    active: open && !importModalOpen,
+    onEscape: () => openCreateBotModal(false),
+  });
 
   const promptTouchedRef = useRef(false);
   const missionTouchedRef = useRef(false);
@@ -69,9 +78,14 @@ export function CreateBotModal() {
     setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
     setMemoryEnabled(true);
     setPinned(false);
+    setBackendId(null);
+    setModelId(null);
+    setEnabledMcpServers(null);
+    setEnabledSkills(null);
     setSelectedTemplateId(null);
     setGeneratingAi(false);
     setAutoFilled(false);
+    setImportModalOpen(false);
     promptTouchedRef.current = false;
     missionTouchedRef.current = false;
     startersTouchedRef.current = false;
@@ -141,6 +155,42 @@ export function CreateBotModal() {
     dispositionTouchedRef.current = true;
     setAutoFilled(false);
     showToast(t("ltmBotTemplateApplied", { name: copy.label }), "info");
+  };
+
+  const handleFillFromImport = (card: PortableBotCard) => {
+    setSelectedTemplateId(null);
+    setName(card.name);
+    setDescription(card.description);
+    setSystemPrompt(card.systemPrompt);
+    setMission(card.mission);
+    setStarterPromptsDraft(card.starterPrompts.join("\n"));
+    setDisposition({ ...card.disposition });
+    setEnabledSkills(card.enabledSkills ? [...card.enabledSkills] : null);
+    setEnabledMcpServers(card.enabledMcpServers ? [...card.enabledMcpServers] : null);
+    setMemoryEnabled(card.memoryEnabled);
+    promptTouchedRef.current = true;
+    missionTouchedRef.current = true;
+    startersTouchedRef.current = true;
+    dispositionTouchedRef.current = true;
+    setAutoFilled(false);
+    showToast(t("ltmBotFilledFormToast", { name: card.name }), "success");
+  };
+
+  const handleDirectImportBots = async (cards: PortableBotCard[]) => {
+    if (cards.length === 0) return;
+    const now = Date.now();
+    const latestCfg =
+      useAppStore.getState().config.longTermMemory ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const existing = latestCfg.bots.length > 0 ? latestCfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const imported = cards.map((card, i) => portableCardToMemoryBot(card, now + i));
+    await updateConfig({
+      longTermMemory: {
+        ...latestCfg,
+        bots: [...existing, ...imported],
+      },
+    });
+    openCreateBotModal(false);
+    showToast(t("ltmBotImportedToast", { count: imported.length }), "success");
   };
 
   const handleAiGenerateDraft = async () => {
@@ -225,8 +275,10 @@ export function CreateBotModal() {
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
-        backendId: null,
-        modelId: null,
+        backendId,
+        modelId,
+        enabledSkills,
+        enabledMcpServers,
         pinned,
         isDefault: false,
         createdAt: now,
@@ -243,6 +295,8 @@ export function CreateBotModal() {
         reuseEmpty: true,
         botId: nextBot.id,
         title: nextBot.name,
+        backendId: nextBot.backendId ?? undefined,
+        modelId: nextBot.modelId ?? undefined,
       });
       showToast(t("ltmBotSaved"), "success");
     } catch (err) {
@@ -290,13 +344,23 @@ export function CreateBotModal() {
           {/* 5 Persona Templates */}
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-              <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
-                <Sparkles className="h-3.5 w-3.5 text-[var(--status-accent)]" />
-                <span>{t("ltmBotTemplatesTitle")}</span>
-              </span>
-              <span className="text-[10.5px] text-[var(--text-muted)]">
-                {t("ltmBotTemplatesHint")}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="inline-flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+                  <Sparkles className="h-3.5 w-3.5 text-[var(--status-accent)]" />
+                  <span>{t("ltmBotTemplatesTitle")}</span>
+                </span>
+                <span className="text-[10.5px] text-[var(--text-muted)]">
+                  {t("ltmBotTemplatesHint")}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => setImportModalOpen(true)}
+                className="inline-flex items-center gap-1 rounded-md border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <Upload className="h-3 w-3 text-[var(--status-accent)]" />
+                <span>{t("ltmBotImportBtn")}</span>
+              </button>
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 lg:grid-cols-3">
               {MEMORY_BOT_PERSONA_TEMPLATES.map((tpl) => {
@@ -509,6 +573,18 @@ export function CreateBotModal() {
             </div>
           </div>
 
+          <BotCapabilitiesFields
+            idPrefix="create-bot"
+            backendId={backendId}
+            onBackendIdChange={setBackendId}
+            modelId={modelId}
+            onModelIdChange={setModelId}
+            enabledMcpServers={enabledMcpServers}
+            onEnabledMcpServersChange={setEnabledMcpServers}
+            enabledSkills={enabledSkills}
+            onEnabledSkillsChange={setEnabledSkills}
+          />
+
           <div className="flex flex-wrap items-center gap-4">
             <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]">
               <input
@@ -550,6 +626,12 @@ export function CreateBotModal() {
           </button>
         </div>
       </div>
+      <BotImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onFillForm={handleFillFromImport}
+        onImportBots={handleDirectImportBots}
+      />
     </div>
   );
 }

@@ -1,11 +1,13 @@
-import type { ScheduledTask } from "@agy-desktop/shared";
-import { CalendarClock, Clock, Play } from "lucide-react";
+import type { MemoryBotProfile, ScheduledTask } from "@agy-desktop/shared";
+import { Bot, CalendarClock, Clock, Play } from "lucide-react";
+import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { RunStatusBadge } from "./ScheduledShared.tsx";
 import { describeSchedule, formatAbsoluteTime, formatRelativeFuture } from "./scheduledUtils.ts";
 
 export interface ScheduledTaskListProps {
   tasks: ScheduledTask[];
+  bots: MemoryBotProfile[];
   creatingNew: boolean;
   selectedTaskId: string | null;
   locale: string;
@@ -16,6 +18,7 @@ export interface ScheduledTaskListProps {
 
 export function ScheduledTaskList({
   tasks,
+  bots,
   creatingNew,
   selectedTaskId,
   locale,
@@ -24,6 +27,11 @@ export function ScheduledTaskList({
   onToggleTask,
 }: ScheduledTaskListProps) {
   const { t } = useTranslation();
+  const botNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const b of bots) map.set(b.id, b.name);
+    return map;
+  }, [bots]);
 
   return (
     <aside className="flex w-80 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
@@ -52,8 +60,18 @@ export function ScheduledTaskList({
                       onClick={() => onSelectTask(task.id)}
                       className="min-w-0 flex-1 text-left"
                     >
-                      <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
-                        {task.name}
+                      <div className="flex items-center gap-1.5">
+                        <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                          {task.name}
+                        </span>
+                        {task.botId && (
+                          <span className="inline-flex max-w-[110px] shrink-0 items-center gap-1 rounded-full border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-1.5 py-px text-[10px] font-medium text-[var(--status-accent)]">
+                            <Bot className="h-2.5 w-2.5 shrink-0" />
+                            <span className="truncate">
+                              {botNameById.get(task.botId) ?? task.botId}
+                            </span>
+                          </span>
+                        )}
                       </div>
                       <div className="mt-1 text-[11px] text-[var(--text-secondary)]">
                         {describeSchedule(task, t)}

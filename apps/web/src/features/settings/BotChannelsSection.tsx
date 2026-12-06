@@ -1,6 +1,12 @@
-import type { BotChannelKind, BotGatewayConfig, BotGatewayStatus } from "@agy-desktop/shared";
+import {
+  type BotChannelKind,
+  type BotGatewayConfig,
+  type BotGatewayStatus,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type MemoryBotProfile,
+} from "@agy-desktop/shared";
 import { Bot, CheckCircle2, Loader2, RefreshCw, Send, Shield, XCircle } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 
@@ -8,7 +14,13 @@ export function BotChannelsSection() {
   const { i18n } = useTranslation();
   const isZh = i18n.language.startsWith("zh");
   const allProjects = useAppStore((s) => s.allProjects);
+  const ltmBots = useAppStore((s) => s.config.longTermMemory?.bots);
   const showToast = useAppStore((s) => s.showToast);
+
+  const memoryBots = useMemo<MemoryBotProfile[]>(
+    () => (ltmBots && ltmBots.length > 0 ? ltmBots : [DEFAULT_MEMORY_BOT_PROFILE]),
+    [ltmBots],
+  );
 
   const [config, setConfig] = useState<BotGatewayConfig | null>(null);
   const [status, setStatus] = useState<BotGatewayStatus | null>(null);
@@ -222,6 +234,39 @@ export function BotChannelsSection() {
           </label>
         </div>
 
+        <div className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              {isZh ? "默认绑定 Bot（可选）" : "Default Bot (Optional)"}
+            </span>
+            <select
+              value={config.telegram.defaultBotId ?? ""}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  telegram: {
+                    ...config.telegram,
+                    defaultBotId: e.target.value || null,
+                  },
+                })
+              }
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+            >
+              <option value="">{isZh ? "（跟随默认路由）" : "(Default Routing)"}</option>
+              {memoryBots.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="text-[11px] text-[var(--text-muted)]">
+            {isZh
+              ? "在群/私聊中可发送 /bot list 或 /bot <名称> 随时切换 Bot"
+              : "Send /bot list or /bot <name> in group/DM anytime to switch Bots"}
+          </span>
+        </div>
+
         <div className="flex flex-wrap items-end justify-between gap-2">
           <label className="flex min-w-[240px] flex-1 flex-col gap-1 text-xs">
             <span className="flex items-center gap-1 text-[var(--text-secondary)]">
@@ -304,6 +349,39 @@ export function BotChannelsSection() {
               className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none"
             />
           </label>
+        </div>
+
+        <div className="flex flex-col gap-1">
+          <label className="flex flex-col gap-1 text-xs">
+            <span className="text-[var(--text-secondary)]">
+              {isZh ? "默认绑定 Bot（可选）" : "Default Bot (Optional)"}
+            </span>
+            <select
+              value={config.feishu.defaultBotId ?? ""}
+              onChange={(e) =>
+                setConfig({
+                  ...config,
+                  feishu: {
+                    ...config.feishu,
+                    defaultBotId: e.target.value || null,
+                  },
+                })
+              }
+              className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+            >
+              <option value="">{isZh ? "（跟随默认路由）" : "(Default Routing)"}</option>
+              {memoryBots.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.name}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="text-[11px] text-[var(--text-muted)]">
+            {isZh
+              ? "在群/私聊中可发送 /bot list 或 /bot <名称> 随时切换 Bot"
+              : "Send /bot list or /bot <name> in group/DM anytime to switch Bots"}
+          </span>
         </div>
 
         <div className="flex flex-wrap items-end justify-between gap-2">

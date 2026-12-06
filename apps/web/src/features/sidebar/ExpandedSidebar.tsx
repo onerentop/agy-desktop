@@ -10,17 +10,13 @@ import {
 import {
   Archive,
   ArrowUpDown,
-  Bot,
-  Brain,
   ChevronDown,
   ChevronRight,
   Download,
   FileUp,
   FolderPlus,
-  MoreHorizontal,
   PanelLeftClose,
   Plus,
-  RotateCcw,
   Search,
   Settings,
 } from "lucide-react";
@@ -31,10 +27,10 @@ import { useAppStore } from "../../stores/appStore.ts";
 import { ProjectSectionItem } from "./ProjectSectionItem.tsx";
 import { SessionHoverCard } from "./SessionHoverCard.tsx";
 import { SessionRow } from "./SessionRow.tsx";
+import { SidebarBotsSection } from "./SidebarBotsSection.tsx";
 import {
   buildFooterNavItems,
   EMPTY_SESSIONS,
-  MENU_ITEM_CLS,
   PAGE_LIMIT,
   type SessionRowUiActions,
   sortSessions,
@@ -113,7 +109,6 @@ export function ExpandedSidebar() {
 
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
   const [archivedSectionExpanded, setArchivedSectionExpanded] = useState(true);
-  const [botsSectionExpanded, setBotsSectionExpanded] = useState(true);
   const [hoveredSession, setHoveredSession] = useState<{
     session: Session;
     rect: DOMRect;
@@ -351,6 +346,7 @@ export function ExpandedSidebar() {
           (s) =>
             s.projectId === null &&
             (!s.botId || !validBotIdSet.has(s.botId)) &&
+            !(s.participantBotIds && s.participantBotIds.length >= 2) &&
             !s.pinned &&
             !s.archived,
         ),
@@ -359,10 +355,23 @@ export function ExpandedSidebar() {
     [visibleRegularSessions, validBotIdSet, sessionSort],
   );
 
+  const botGroupSessions = useMemo(
+    () =>
+      sortSessions(
+        visibleRegularSessions.filter(
+          (s) => Boolean(s.participantBotIds && s.participantBotIds.length >= 2) && !s.archived,
+        ),
+        sessionSort,
+      ),
+    [visibleRegularSessions, sessionSort],
+  );
+
   const sessionsByBotId = useMemo(() => {
     const map = new Map<string, Session[]>();
     for (const s of visibleRegularSessions) {
-      if (s.archived || !s.botId) continue;
+      if (s.archived || !s.botId || (s.participantBotIds && s.participantBotIds.length >= 2)) {
+        continue;
+      }
       const list = map.get(s.botId);
       if (list) list.push(s);
       else map.set(s.botId, [s]);
@@ -704,175 +713,26 @@ export function ExpandedSidebar() {
           </div>
         )}
 
-        {/* Bots Section (Personal Long-Term Memory Assistants) */}
-        <div className="mb-3">
-          <div className="group/bots-sec mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-            <button
-              type="button"
-              onClick={() => setBotsSectionExpanded((prev) => !prev)}
-              className="flex items-center gap-1 uppercase tracking-wider transition-colors hover:text-[var(--text-primary)]"
-            >
-              {botsSectionExpanded ? (
-                <ChevronDown className="h-3 w-3" />
-              ) : (
-                <ChevronRight className="h-3 w-3" />
-              )}
-              <span>{t("ltmSidebarBots")}</span>
-            </button>
-            <div className="flex items-center gap-0.5">
-              <button
-                type="button"
-                onClick={() => openCreateBotModal(true)}
-                title={t("ltmAddBot")}
-                aria-label={t("ltmAddBot")}
-                className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-              </button>
-              <button
-                type="button"
-                onClick={() => openSettings("long-term-memory")}
-                title={t("ltmManageBotsTitle")}
-                aria-label={t("ltmManageBotsTitle")}
-                className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-              >
-                <Settings className="h-3 w-3" />
-              </button>
-            </div>
-          </div>
-          {botsSectionExpanded && (
-            <div className="flex flex-col gap-0.5">
-              {memoryBots.map((bot) => {
-                const botSessions = sessionsByBotId.get(bot.id) ?? EMPTY_SESSIONS;
-                const hasActiveSession = botSessions.some((s) => s.id === activeSessionId);
-                const isBotRunning = botSessions.some((s) => runningSessions[s.id]);
-                const ltmActive = Boolean(
-                  ltmConfig?.enabled && ltmConfig?.baseUrl?.trim() && bot.memoryEnabled,
-                );
-                return (
-                  <div
-                    key={bot.id}
-                    className={`group/bot flex items-center gap-1.5 rounded-xl px-2 py-1.5 text-xs transition-colors ${
-                      hasActiveSession
-                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <Bot
-                      className={`h-3.5 w-3.5 shrink-0 ${
-                        hasActiveSession
-                          ? "text-[var(--status-accent)]"
-                          : "text-[var(--text-muted)]"
-                      }`}
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleOpenBot(bot)}
-                      className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                    >
-                      <span className="truncate font-medium">{bot.name}</span>
-                      {isBotRunning ? (
-                        <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--status-running)]" />
-                      ) : ltmActive ? (
-                        <span
-                          title={t("ltmMemoryActiveDot")}
-                          className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--status-success)]"
-                        />
-                      ) : null}
-                    </button>
-                    <div className="relative flex shrink-0 items-center gap-0.5" data-sidebar-menu>
-                      <button
-                        type="button"
-                        onClick={() => openBotMemoryModal(bot.id)}
-                        title={t("ltmOpenBotMemoryTitle", { name: bot.name })}
-                        aria-label={t("ltmOpenBotMemoryTitle", { name: bot.name })}
-                        className="rounded-md p-1 text-[var(--text-muted)] opacity-0 transition-opacity hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] group-hover/bot:opacity-100 group-focus-within/bot:opacity-100 focus-visible:opacity-100"
-                      >
-                        <Brain className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setConfirmResetBotId(null);
-                          setOpenBotMenuId((prev) => (prev === bot.id ? null : bot.id));
-                        }}
-                        title={t("ltmBotMenuMore")}
-                        aria-label={t("ltmBotMenuMore")}
-                        aria-expanded={openBotMenuId === bot.id}
-                        className={`rounded-md p-1 text-[var(--text-muted)] transition-opacity hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] ${
-                          openBotMenuId === bot.id
-                            ? "opacity-100 bg-[var(--bg-surface)] text-[var(--text-primary)]"
-                            : "opacity-0 group-hover/bot:opacity-100 group-focus-within/bot:opacity-100 focus-visible:opacity-100"
-                        }`}
-                      >
-                        <MoreHorizontal className="h-3.5 w-3.5" />
-                      </button>
-
-                      {openBotMenuId === bot.id && (
-                        <div
-                          role="menu"
-                          className="absolute top-full right-0 z-30 mt-1 w-52 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-elevated)] p-1 shadow-[var(--ds-shadow-popover)]"
-                        >
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenBotMenuId(null);
-                              openBotMemoryModal(bot.id);
-                            }}
-                            className={MENU_ITEM_CLS}
-                          >
-                            <Brain className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                            <span>{t("ltmOpenBotMemoryTitle", { name: bot.name })}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            role="menuitem"
-                            disabled={resettingBotId === bot.id}
-                            title={t("ltmBotResetChatHint")}
-                            onClick={() => {
-                              if (confirmResetBotId !== bot.id) {
-                                setConfirmResetBotId(bot.id);
-                                return;
-                              }
-                              void handleResetBotConversation(bot);
-                            }}
-                            className={`${MENU_ITEM_CLS} ${
-                              confirmResetBotId === bot.id
-                                ? "bg-[var(--status-warning)]/12 font-medium text-[var(--status-warning)]"
-                                : ""
-                            }`}
-                          >
-                            <RotateCcw className="h-3.5 w-3.5 shrink-0" />
-                            <span>
-                              {confirmResetBotId === bot.id
-                                ? t("ltmBotResetChatConfirm")
-                                : t("ltmBotResetChat")}
-                            </span>
-                          </button>
-
-                          <button
-                            type="button"
-                            role="menuitem"
-                            onClick={() => {
-                              setOpenBotMenuId(null);
-                              openSettings("long-term-memory");
-                            }}
-                            className={MENU_ITEM_CLS}
-                          >
-                            <Settings className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
-                            <span>{t("ltmBotEditPersonaBtn")}</span>
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
+        {/* Bots Section (Personal Long-Term Memory Assistants & Multi-Bot Groups) */}
+        <SidebarBotsSection
+          memoryBots={memoryBots}
+          sessionsByBotId={sessionsByBotId}
+          botGroupSessions={botGroupSessions}
+          activeSessionId={activeSessionId}
+          runningSessions={runningSessions}
+          ltmConfig={ltmConfig}
+          openBotMenuId={openBotMenuId}
+          confirmResetBotId={confirmResetBotId}
+          resettingBotId={resettingBotId}
+          onSetOpenBotMenuId={setOpenBotMenuId}
+          onSetConfirmResetBotId={setConfirmResetBotId}
+          onOpenBot={(bot) => void handleOpenBot(bot)}
+          onResetBotConversation={(bot) => void handleResetBotConversation(bot)}
+          onSelectSession={(id) => void selectSession(id)}
+          onOpenCreateBotModal={() => openCreateBotModal(true)}
+          onOpenBotMemoryModal={(botId) => openBotMemoryModal(botId)}
+          onOpenBotSettings={() => openSettings("long-term-memory")}
+        />
 
         {/* Projects Section */}
         <div className="group/sec mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">

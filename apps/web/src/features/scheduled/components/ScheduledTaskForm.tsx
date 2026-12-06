@@ -1,4 +1,5 @@
 import type {
+  MemoryBotProfile,
   ModelOption,
   PermissionMode,
   Project,
@@ -7,7 +8,7 @@ import type {
   SessionMode,
   SessionStrategy,
 } from "@agy-desktop/shared";
-import { AlertTriangle, Play, Save, Trash2 } from "lucide-react";
+import { AlertTriangle, Bot, Play, Save, Trash2 } from "lucide-react";
 import type { Dispatch, SetStateAction } from "react";
 import { useTranslation } from "react-i18next";
 import { ThemedSelect } from "./ScheduledShared.tsx";
@@ -23,12 +24,15 @@ export interface ScheduledTaskFormProps {
   creatingNew: boolean;
   selectedTask: ScheduledTask | null;
   allProjects: Project[];
+  bots: MemoryBotProfile[];
   models: ModelOption[];
   locale: string;
   name: string;
   onNameChange: (v: string) => void;
   projectId: string;
   onProjectIdChange: (v: string) => void;
+  botId: string;
+  onBotIdChange: (v: string) => void;
   prompt: string;
   onPromptChange: (v: string) => void;
   scheduleKind: ScheduleKind;
@@ -61,12 +65,15 @@ export function ScheduledTaskForm({
   creatingNew,
   selectedTask,
   allProjects,
+  bots,
   models,
   locale,
   name,
   onNameChange,
   projectId,
   onProjectIdChange,
+  botId,
+  onBotIdChange,
   prompt,
   onPromptChange,
   scheduleKind,
@@ -94,7 +101,8 @@ export function ScheduledTaskForm({
   onDelete,
   onSave,
 }: ScheduledTaskFormProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? "zh-CN").toLowerCase().startsWith("zh");
 
   return (
     <section className="rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-5">
@@ -165,6 +173,33 @@ export function ScheduledTaskForm({
             })),
           ]}
         />
+      </div>
+
+      <div className="mt-3 grid grid-cols-1 gap-3 md:grid-cols-2">
+        <ThemedSelect
+          label={isZh ? "绑定 Bot（可选）" : "Bind Bot (Optional)"}
+          value={botId}
+          onChange={onBotIdChange}
+          options={[
+            { value: "", label: isZh ? "不绑定（普通定时任务）" : "None (General Routine)" },
+            ...bots.map((b) => ({
+              value: b.id,
+              label: b.name,
+            })),
+          ]}
+        />
+        {botId && !projectId && (
+          <div className="flex items-end">
+            <div className="inline-flex w-full items-center gap-1.5 rounded-lg border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-3 py-1.5 text-[11px] text-[var(--status-accent)]">
+              <Bot className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">
+                {isZh
+                  ? "纯 Bot Routine：无需项目即可定时运行"
+                  : "Pure Bot Routine: runs without a project"}
+              </span>
+            </div>
+          </div>
+        )}
       </div>
 
       <label className="mt-4 flex flex-col gap-1 text-xs">

@@ -1,0 +1,399 @@
+import type { McpServer, ModelOption, SkillEntry } from "@agy-desktop/shared";
+import { Check, ChevronDown, ChevronRight, Cpu, Loader2, Plug, Sparkles } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { useAppStore } from "../../stores/appStore.ts";
+
+export interface BotCapabilitiesFieldsProps {
+  idPrefix: string;
+  backendId: string | null;
+  onBackendIdChange: (next: string | null) => void;
+  modelId: string | null;
+  onModelIdChange: (next: string | null) => void;
+  enabledMcpServers: string[] | null;
+  onEnabledMcpServersChange: (next: string[] | null) => void;
+  enabledSkills: string[] | null;
+  onEnabledSkillsChange: (next: string[] | null) => void;
+}
+
+const EMPTY_MODELS: ModelOption[] = [];
+
+export function BotCapabilitiesFields({
+  idPrefix,
+  backendId,
+  onBackendIdChange,
+  modelId,
+  onModelIdChange,
+  enabledMcpServers,
+  onEnabledMcpServersChange,
+  enabledSkills,
+  onEnabledSkillsChange,
+}: BotCapabilitiesFieldsProps) {
+  const { i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? "zh-CN").toLowerCase().startsWith("zh");
+
+  const backends = useAppStore((s) => s.backends);
+  const backendModels = useAppStore((s) => s.backendModels);
+  const models = useAppStore((s) => s.models);
+  const cachedModels = useAppStore((s) => s.config.cachedModels);
+
+  const hasCustomScope = enabledMcpServers !== null || enabledSkills !== null;
+  const [scopeOpen, setScopeOpen] = useState(hasCustomScope);
+  const [loadingTools, setLoadingTools] = useState(false);
+  const [mcpList, setMcpList] = useState<McpServer[]>([]);
+  const [skillList, setSkillList] = useState<SkillEntry[]>([]);
+  const [toolsLoaded, setToolsLoaded] = useState(false);
+
+  useEffect(() => {
+    if (hasCustomScope) {
+      setScopeOpen(true);
+    }
+  }, [hasCustomScope]);
+
+  useEffect(() => {
+    if (!scopeOpen || toolsLoaded) return;
+    let active = true;
+    setLoadingTools(true);
+    void Promise.all([
+      window.agyDesktop.mcp.list(undefined).catch(() => [] as McpServer[]),
+      window.agyDesktop.skills.list(null).catch(() => [] as SkillEntry[]),
+    ])
+      .then(([mcps, skills]) => {
+        if (!active) return;
+        setMcpList(mcps);
+        setSkillList(skills);
+        setToolsLoaded(true);
+      })
+      .finally(() => {
+        if (active) setLoadingTools(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, [scopeOpen, toolsLoaded]);
+
+  const availableModels = useMemo<ModelOption[]>(() => {
+    if (backendId) {
+      const forBackend = backendModels[backendId];
+      if (forBackend && forBackend.length > 0) return forBackend;
+    }
+    if (models.length > 0) return models;
+    if (cachedModels.length > 0) return cachedModels;
+    return EMPTY_MODELS;
+  }, [backendId, backendModels, models, cachedModels]);
+
+  const modelOptionMissing = useMemo(
+    () => Boolean(modelId && !availableModels.some((m) => m.id === modelId)),
+    [availableModels, modelId],
+  );
+
+  const uniqueMcpNames = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const srv of mcpList) {
+      const n = srv.name.trim();
+      if (!n) continue;
+      const lower = n.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      names.push(n);
+    }
+    if (enabledMcpServers) {
+      for (const n of enabledMcpServers) {
+        const trimmed = n.trim();
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          names.push(trimmed);
+        }
+      }
+    }
+    return names;
+  }, [mcpList, enabledMcpServers]);
+
+  const uniqueSkillNames = useMemo(() => {
+    const seen = new Set<string>();
+    const names: string[] = [];
+    for (const sk of skillList) {
+      const n = sk.name.trim();
+      if (!n) continue;
+      const lower = n.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      names.push(n);
+    }
+    if (enabledSkills) {
+      for (const n of enabledSkills) {
+        const trimmed = n.trim();
+        if (!trimmed) continue;
+        const lower = trimmed.toLowerCase();
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          names.push(trimmed);
+        }
+      }
+    }
+    return names;
+  }, [skillList, enabledSkills]);
+
+  const handleBackendChange = (nextVal: string) => {
+    const nextBackendId = nextVal || null;
+    onBackendIdChange(nextBackendId);
+    if (modelId && nextBackendId) {
+      const nextCatalog = backendModels[nextBackendId];
+      if (nextCatalog && nextCatalog.length > 0 && !nextCatalog.some((m) => m.id === modelId)) {
+        onModelIdChange(null);
+      }
+    }
+  };
+
+  const toggleMcp = (name: string) => {
+    if (enabledMcpServers === null) {
+      onEnabledMcpServersChange([name]);
+      return;
+    }
+    const lower = name.toLowerCase();
+    const exists = enabledMcpServers.some((item) => item.toLowerCase() === lower);
+    if (exists) {
+      onEnabledMcpServersChange(enabledMcpServers.filter((item) => item.toLowerCase() !== lower));
+    } else {
+      onEnabledMcpServersChange([...enabledMcpServers, name]);
+    }
+  };
+
+  const toggleSkill = (name: string) => {
+    if (enabledSkills === null) {
+      onEnabledSkillsChange([name]);
+      return;
+    }
+    const lower = name.toLowerCase();
+    const exists = enabledSkills.some((item) => item.toLowerCase() === lower);
+    if (exists) {
+      onEnabledSkillsChange(enabledSkills.filter((item) => item.toLowerCase() !== lower));
+    } else {
+      onEnabledSkillsChange([...enabledSkills, name]);
+    }
+  };
+
+  const scopeBadgeText = useMemo(() => {
+    const parts: string[] = [];
+    if (enabledMcpServers !== null) {
+      parts.push(`MCP ${enabledMcpServers.length}`);
+    }
+    if (enabledSkills !== null) {
+      parts.push(`Skills ${enabledSkills.length}`);
+    }
+    return parts.join(" · ");
+  }, [enabledMcpServers, enabledSkills]);
+
+  return (
+    <div className="flex flex-col gap-2.5">
+      {/* Dedicated Engine & Model */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3">
+        <div className="mb-2 flex items-center gap-1.5 text-[11px] font-semibold text-[var(--text-primary)]">
+          <Cpu className="h-3.5 w-3.5 text-[var(--status-accent)]" />
+          <span>{isZh ? "专属引擎与模型（可选）" : "Dedicated Engine & Model (Optional)"}</span>
+        </div>
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor={`${idPrefix}-backend`}
+              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              {isZh ? "专属引擎 (Backend)" : "Engine (Backend)"}
+            </label>
+            <select
+              id={`${idPrefix}-backend`}
+              value={backendId ?? ""}
+              onChange={(e) => handleBackendChange(e.target.value)}
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            >
+              <option value="">{isZh ? "跟随全局默认" : "Follow global default"}</option>
+              {backends.map((b) => (
+                <option key={b.id} value={b.id}>
+                  {b.label}
+                </option>
+              ))}
+              {backendId && !backends.some((b) => b.id === backendId) && (
+                <option value={backendId}>{backendId}</option>
+              )}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor={`${idPrefix}-model`}
+              className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              {isZh ? "专属模型 (Model)" : "Model"}
+            </label>
+            <select
+              id={`${idPrefix}-model`}
+              value={modelId ?? ""}
+              onChange={(e) => onModelIdChange(e.target.value || null)}
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            >
+              <option value="">{isZh ? "跟随全局默认" : "Follow global default"}</option>
+              {availableModels.map((m) => (
+                <option key={m.id} value={m.id}>
+                  {m.name}
+                </option>
+              ))}
+              {modelOptionMissing && modelId && <option value={modelId}>{modelId}</option>}
+            </select>
+          </div>
+        </div>
+      </div>
+
+      {/* Collapsible MCP & Skills Allowlist */}
+      <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+        <button
+          type="button"
+          onClick={() => setScopeOpen((prev) => !prev)}
+          aria-expanded={scopeOpen}
+          className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+        >
+          <span className="inline-flex items-center gap-1.5">
+            {scopeOpen ? (
+              <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>
+              {isZh
+                ? "工具与技能范围（默认不限制）"
+                : "Tools & Skills Scope (Unrestricted by default)"}
+            </span>
+          </span>
+          {scopeBadgeText ? (
+            <span className="rounded-full border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-2 py-px text-[10px] font-medium text-[var(--status-accent)]">
+              {scopeBadgeText}
+            </span>
+          ) : (
+            <span className="text-[10px] text-[var(--text-muted)]">
+              {isZh ? "全部允许" : "All allowed"}
+            </span>
+          )}
+        </button>
+
+        {scopeOpen && (
+          <div className="flex flex-col gap-3 border-t border-[var(--border-subtle)] px-3 py-2.5">
+            {loadingTools ? (
+              <div className="flex items-center gap-1.5 py-2 text-[11px] text-[var(--text-muted)]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                <span>{isZh ? "正在加载 MCP 与技能列表…" : "Loading MCP servers & skills…"}</span>
+              </div>
+            ) : (
+              <>
+                {/* MCP Allowlist */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)]">
+                      <Plug className="h-3 w-3 text-[var(--text-muted)]" />
+                      <span>{isZh ? "MCP 服务器" : "MCP Servers"}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onEnabledMcpServersChange(null)}
+                      aria-pressed={enabledMcpServers === null}
+                      className={`rounded-full border px-2 py-px text-[10.5px] font-medium transition-colors ${
+                        enabledMcpServers === null
+                          ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] text-[var(--status-accent)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {isZh ? "全部允许（默认）" : "Allow all (default)"}
+                    </button>
+                  </div>
+                  {uniqueMcpNames.length === 0 ? (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {isZh ? "暂无已配置的用户 MCP 服务器" : "No user MCP servers configured"}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {uniqueMcpNames.map((name) => {
+                        const selected = Boolean(
+                          enabledMcpServers?.some(
+                            (item) => item.toLowerCase() === name.toLowerCase(),
+                          ),
+                        );
+                        return (
+                          <button
+                            key={name}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => toggleMcp(name)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                              selected
+                                ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] font-medium text-[var(--status-accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {selected && <Check className="h-3 w-3 shrink-0" />}
+                            <span className="max-w-[160px] truncate">{name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+
+                {/* Skills Allowlist */}
+                <div>
+                  <div className="mb-1.5 flex items-center justify-between gap-2">
+                    <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)]">
+                      <Sparkles className="h-3 w-3 text-[var(--text-muted)]" />
+                      <span>{isZh ? "技能 (Skills)" : "Skills"}</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onEnabledSkillsChange(null)}
+                      aria-pressed={enabledSkills === null}
+                      className={`rounded-full border px-2 py-px text-[10.5px] font-medium transition-colors ${
+                        enabledSkills === null
+                          ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] text-[var(--status-accent)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {isZh ? "全部允许（默认）" : "Allow all (default)"}
+                    </button>
+                  </div>
+                  {uniqueSkillNames.length === 0 ? (
+                    <div className="text-[11px] text-[var(--text-muted)]">
+                      {isZh ? "暂无已安装的技能" : "No skills installed"}
+                    </div>
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {uniqueSkillNames.map((name) => {
+                        const selected = Boolean(
+                          enabledSkills?.some((item) => item.toLowerCase() === name.toLowerCase()),
+                        );
+                        return (
+                          <button
+                            key={name}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => toggleSkill(name)}
+                            className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] transition-colors ${
+                              selected
+                                ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] font-medium text-[var(--status-accent)]"
+                                : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                            }`}
+                          >
+                            {selected && <Check className="h-3 w-3 shrink-0" />}
+                            <span className="max-w-[160px] truncate">{name}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              </>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}

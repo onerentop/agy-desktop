@@ -1,9 +1,11 @@
-import type {
-  PermissionMode,
-  ScheduledTask,
-  ScheduleKind,
-  SessionMode,
-  SessionStrategy,
+import {
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type MemoryBotProfile,
+  type PermissionMode,
+  type ScheduledTask,
+  type ScheduleKind,
+  type SessionMode,
+  type SessionStrategy,
 } from "@agy-desktop/shared";
 import { ArrowLeft, Calendar, CalendarClock, ChevronDown, List, Plus } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -23,6 +25,7 @@ import { formatDurationMs } from "./components/scheduledUtils.ts";
 export function ScheduledPage() {
   const { t } = useTranslation();
   const config = useAppStore((s) => s.config);
+  const ltmBots = useAppStore((s) => s.config.longTermMemory?.bots);
   const projects = useAppStore((s) => s.projects);
   const allProjects = useAppStore((s) => s.allProjects);
   const models = useAppStore((s) => s.models);
@@ -49,6 +52,7 @@ export function ScheduledPage() {
 
   const [name, setName] = useState("");
   const [projectId, setProjectId] = useState<string>("");
+  const [botId, setBotId] = useState<string>("");
   const [prompt, setPrompt] = useState("");
   const [scheduleKind, setScheduleKind] = useState<ScheduleKind>("daily");
   const [intervalMinutes, setIntervalMinutes] = useState(60);
@@ -102,6 +106,11 @@ export function ScheduledPage() {
       window.removeEventListener("keydown", onKey, true);
     };
   }, [filterMenuOpen]);
+
+  const memoryBots = useMemo<MemoryBotProfile[]>(
+    () => (ltmBots && ltmBots.length > 0 ? ltmBots : [DEFAULT_MEMORY_BOT_PROFILE]),
+    [ltmBots],
+  );
 
   const filteredTasks = useMemo(
     () =>
@@ -170,6 +179,7 @@ export function ScheduledPage() {
     if (!selectedTask) return;
     setName(selectedTask.name);
     setProjectId(selectedTask.projectId ?? "");
+    setBotId(selectedTask.botId ?? "");
     setPrompt(selectedTask.prompt);
     setScheduleKind(selectedTask.scheduleKind);
     setIntervalMinutes(selectedTask.intervalMinutes ?? 60);
@@ -224,6 +234,7 @@ export function ScheduledPage() {
     setConfirmDelete(false);
     setName("");
     setProjectId(projects[0]?.id ?? "");
+    setBotId("");
     setPrompt("");
     setScheduleKind("daily");
     setIntervalMinutes(60);
@@ -248,6 +259,7 @@ export function ScheduledPage() {
       const payload = {
         name: name.trim(),
         projectId: projectId || null,
+        botId: botId || null,
         prompt: prompt.trim(),
         scheduleKind,
         intervalMinutes: scheduleKind === "interval" ? intervalMinutes : null,
@@ -502,6 +514,7 @@ export function ScheduledPage() {
         <div className="flex min-h-0 flex-1 overflow-hidden">
           <ScheduledTaskList
             tasks={filteredTasks}
+            bots={memoryBots}
             creatingNew={creatingNew}
             selectedTaskId={selectedTask?.id ?? null}
             locale={config.locale}
@@ -534,12 +547,15 @@ export function ScheduledPage() {
                   creatingNew={creatingNew}
                   selectedTask={selectedTask}
                   allProjects={allProjects}
+                  bots={memoryBots}
                   models={models}
                   locale={config.locale}
                   name={name}
                   onNameChange={setName}
                   projectId={projectId}
                   onProjectIdChange={setProjectId}
+                  botId={botId}
+                  onBotIdChange={setBotId}
                   prompt={prompt}
                   onPromptChange={setPrompt}
                   scheduleKind={scheduleKind}

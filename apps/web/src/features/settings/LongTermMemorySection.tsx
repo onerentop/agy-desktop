@@ -13,6 +13,7 @@ import {
   type MemoryBotDisposition,
   type MemoryBotPersonaTemplate,
   type MemoryBotProfile,
+  type PortableBotCard,
   parseStarterPromptsDraft,
   resolveBotBankId,
 } from "@agy-desktop/shared";
@@ -35,6 +36,13 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import {
+  BotCapabilitiesFields,
+  BotCardExportButtons,
+  BotImportModal,
+  BotListPortabilityButtons,
+  portableCardToMemoryBot,
+} from "../projects/index.ts";
 
 export function LongTermMemorySection() {
   const { t, i18n } = useTranslation();
@@ -71,9 +79,14 @@ export function LongTermMemorySection() {
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [botMemoryEnabled, setBotMemoryEnabled] = useState(true);
   const [botPinned, setBotPinned] = useState(false);
+  const [botBackendId, setBotBackendId] = useState<string | null>(null);
+  const [botModelId, setBotModelId] = useState<string | null>(null);
+  const [botEnabledMcpServers, setBotEnabledMcpServers] = useState<string[] | null>(null);
+  const [botEnabledSkills, setBotEnabledSkills] = useState<string[] | null>(null);
   const [syncingBotId, setSyncingBotId] = useState<string | null>(null);
   const [generatingBotDraft, setGeneratingBotDraft] = useState(false);
   const [botAutoFilled, setBotAutoFilled] = useState(false);
+  const [importModalOpen, setImportModalOpen] = useState(false);
 
   const botPromptTouchedRef = useRef(false);
   const botMissionTouchedRef = useRef(false);
@@ -222,6 +235,10 @@ export function LongTermMemorySection() {
       setBotDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setBotMemoryEnabled(true);
       setBotPinned(false);
+      setBotBackendId(null);
+      setBotModelId(null);
+      setBotEnabledMcpServers(null);
+      setBotEnabledSkills(null);
       botPromptTouchedRef.current = false;
       botMissionTouchedRef.current = false;
       botStartersTouchedRef.current = false;
@@ -240,6 +257,10 @@ export function LongTermMemorySection() {
       });
       setBotMemoryEnabled(target.memoryEnabled);
       setBotPinned(target.pinned);
+      setBotBackendId(target.backendId ?? null);
+      setBotModelId(target.modelId ?? null);
+      setBotEnabledMcpServers(target.enabledMcpServers ? [...target.enabledMcpServers] : null);
+      setBotEnabledSkills(target.enabledSkills ? [...target.enabledSkills] : null);
       botPromptTouchedRef.current = true;
       botMissionTouchedRef.current = true;
       botStartersTouchedRef.current = true;
@@ -376,8 +397,10 @@ export function LongTermMemorySection() {
         disposition: { ...botDisposition },
         memoryEnabled: botMemoryEnabled,
         bankId: botBankId.trim(),
-        backendId: null,
-        modelId: null,
+        backendId: botBackendId,
+        modelId: botModelId,
+        enabledSkills: botEnabledSkills,
+        enabledMcpServers: botEnabledMcpServers,
         pinned: botPinned,
         isDefault: false,
         createdAt: now,
@@ -396,6 +419,10 @@ export function LongTermMemorySection() {
               starterPrompts: parseStarterPromptsDraft(botStarterPromptsDraft),
               disposition: { ...botDisposition },
               bankId: botBankId.trim(),
+              backendId: botBackendId,
+              modelId: botModelId,
+              enabledSkills: botEnabledSkills,
+              enabledMcpServers: botEnabledMcpServers,
               memoryEnabled: botMemoryEnabled,
               pinned: botPinned,
               updatedAt: now,
@@ -447,6 +474,16 @@ export function LongTermMemorySection() {
     } finally {
       setSyncingBotId(null);
     }
+  };
+
+  const handleImportBots = (cards: PortableBotCard[]) => {
+    if (cards.length === 0) return;
+    const now = Date.now();
+    const latest = getLatestLtmConfig();
+    const existing = latest.bots.length > 0 ? latest.bots : [DEFAULT_MEMORY_BOT_PROFILE];
+    const imported = cards.map((card, i) => portableCardToMemoryBot(card, now + i));
+    patchLtm({ bots: [...existing, ...imported] });
+    showToast(t("ltmBotImportedToast", { count: imported.length }), "success");
   };
 
   const bots = cfg.bots.length > 0 ? cfg.bots : [DEFAULT_MEMORY_BOT_PROFILE];
@@ -740,14 +777,17 @@ export function LongTermMemorySection() {
               {t("ltmBotsSubtitle")}
             </p>
           </div>
-          <button
-            type="button"
-            onClick={() => openBotEditor("new")}
-            className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t("ltmAddBot")}</span>
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <BotListPortabilityButtons bots={bots} onOpenImport={() => setImportModalOpen(true)} />
+            <button
+              type="button"
+              onClick={() => openBotEditor("new")}
+              className="inline-flex items-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--bg-surface)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t("ltmAddBot")}</span>
+            </button>
+          </div>
         </div>
 
         <div className="flex flex-col gap-2">
@@ -801,6 +841,7 @@ export function LongTermMemorySection() {
                       <span>{t("ltmSyncMissionBtn")}</span>
                     </button>
                   )}
+                  <BotCardExportButtons bot={bot} />
                   <button
                     type="button"
                     onClick={() => {
@@ -1073,6 +1114,20 @@ export function LongTermMemorySection() {
               </div>
             </div>
 
+            <div className="mt-2.5">
+              <BotCapabilitiesFields
+                idPrefix="ltm-bot"
+                backendId={botBackendId}
+                onBackendIdChange={setBotBackendId}
+                modelId={botModelId}
+                onModelIdChange={setBotModelId}
+                enabledMcpServers={botEnabledMcpServers}
+                onEnabledMcpServersChange={setBotEnabledMcpServers}
+                enabledSkills={botEnabledSkills}
+                onEnabledSkillsChange={setBotEnabledSkills}
+              />
+            </div>
+
             <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-4">
                 <label className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]">
@@ -1115,6 +1170,11 @@ export function LongTermMemorySection() {
           </div>
         )}
       </div>
+      <BotImportModal
+        open={importModalOpen}
+        onClose={() => setImportModalOpen(false)}
+        onImportBots={handleImportBots}
+      />
     </div>
   );
 }

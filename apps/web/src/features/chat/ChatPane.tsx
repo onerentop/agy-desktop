@@ -427,6 +427,20 @@ export function ChatPane() {
     return botId === DEFAULT_MEMORY_BOT_ID ? DEFAULT_MEMORY_BOT_PROFILE : null;
   }, [activeSession?.botId, ltmConfig]);
 
+  const groupParticipantBots = useMemo<Array<{ id: string; name: string }>>(() => {
+    const ids = activeSession?.participantBotIds;
+    if (!ids || ids.length < 2) return [];
+    const cfg = ltmConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    return ids.map((id) => {
+      const found = cfg.bots.find((b) => b.id === id);
+      if (found) return { id: found.id, name: found.name };
+      if (id === DEFAULT_MEMORY_BOT_ID) {
+        return { id: DEFAULT_MEMORY_BOT_PROFILE.id, name: DEFAULT_MEMORY_BOT_PROFILE.name };
+      }
+      return { id, name: id };
+    });
+  }, [activeSession?.participantBotIds, ltmConfig]);
+
   if (!activeSession) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center">
@@ -859,6 +873,31 @@ export function ChatPane() {
             void window.agyDesktop.agent.sendPrompt({ sessionId: activeSession.id, text })
           }
         />
+        {groupParticipantBots.length >= 2 && (
+          <div
+            className="mx-auto mb-1.5 flex w-full flex-wrap items-center gap-1.5 px-1"
+            style={{ maxWidth: liveChatWidth }}
+          >
+            <button
+              type="button"
+              onClick={() => insertComposerText("@全体 ")}
+              className="inline-flex items-center gap-1 rounded-full border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--status-accent)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <span>@全体</span>
+            </button>
+            {groupParticipantBots.map((bot) => (
+              <button
+                key={bot.id}
+                type="button"
+                onClick={() => insertComposerText(`@${bot.name} `)}
+                className="inline-flex max-w-[160px] items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Bot className="h-3 w-3 shrink-0 text-[var(--status-accent)]" />
+                <span className="truncate">@{bot.name}</span>
+              </button>
+            ))}
+          </div>
+        )}
         <Composer
           session={activeSession}
           projectPath={effectiveWorkspacePath}

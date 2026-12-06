@@ -1,6 +1,7 @@
 import {
   type CustomSubagent,
   extractMemoryAttributionFromPayload,
+  extractSpeakerBotFromPayload,
   type ModelOption,
   parseSessionContextRefs,
   type Session,
@@ -728,12 +729,21 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
               );
             }
             const memoryAttribution = extractMemoryAttributionFromPayload(payload);
+            const speakerBot = extractSpeakerBotFromPayload(payload);
             return (
               <div
                 key={block.id}
                 ref={setBlockRef}
                 className={`group ${highlightClass ? highlightClass : "agy-transcript-item"}`}
               >
+                {speakerBot && (
+                  <div className="mb-1.5 flex items-center gap-1.5">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-2 py-0.5 text-[11px] font-medium text-[var(--status-accent)]">
+                      <Bot className="h-3 w-3 shrink-0" />
+                      <span>{speakerBot.botName}</span>
+                    </span>
+                  </div>
+                )}
                 {memoryAttribution && <MemoryAttributionBadge attribution={memoryAttribution} />}
                 <MarkdownRenderer content={text} />
                 {turnFooter ? (
