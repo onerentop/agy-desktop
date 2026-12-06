@@ -15,6 +15,7 @@ import { getConnectionKindLabel, getConnectionStatusMeta } from "../utils/format
 import { AppearanceCard, VoiceSettingsCard } from "./hosts/AppearanceAndVoiceCards.tsx";
 import { CAPABILITY_ITEMS, getLatencyTextClass } from "./hosts/hostConstants.ts";
 import { LongTermMemoryCard } from "./hosts/LongTermMemoryCard.tsx";
+import { MobileFleetCard } from "./hosts/MobileFleetCard.tsx";
 import { NotificationAndPushCard } from "./hosts/NotificationAndPushCard.tsx";
 import { PairedHostsSection } from "./hosts/PairedHostsSection.tsx";
 import { SecurityAndCapabilitiesCard } from "./hosts/SecurityAndCapabilitiesCard.tsx";
@@ -325,6 +326,8 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
         />
 
         <LongTermMemoryCard activeHostAuthed={activeHostAuthed} />
+
+        <MobileFleetCard activeHostAuthed={activeHostAuthed} />
 
         <SecurityAndCapabilitiesCard
           activeHost={activeHost}
