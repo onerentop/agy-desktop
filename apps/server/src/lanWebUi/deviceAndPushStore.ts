@@ -23,6 +23,7 @@ import type { RemoteSseManager } from "../remote/sseManager.ts";
 import {
   DEFAULT_REMOTE_PUSH_CONFIG,
   normalizeBarkEndpoint,
+  normalizeNtfyEndpoint,
   RemotePushService,
 } from "../remotePushService.ts";
 import type { LanWebUiDelegate } from "./types.ts";
@@ -340,11 +341,16 @@ export class DeviceAndPushStore {
   /**
    * Returns a redacted push config safe for remote/mobile HTTP clients without exposing webhookSecret.
    */
-  getPublicPushConfig(): RemotePushConfig & { hasWebhookSecret: boolean } {
+  getPublicPushConfig(): RemotePushConfig & {
+    hasWebhookSecret: boolean;
+    hasNtfyToken: boolean;
+  } {
     return {
       ...this.pushConfig,
       webhookSecret: "",
+      ntfyToken: "",
       hasWebhookSecret: Boolean(this.pushConfig.webhookSecret?.trim()),
+      hasNtfyToken: Boolean(this.pushConfig.ntfyToken?.trim()),
     };
   }
 
@@ -354,6 +360,14 @@ export class DeviceAndPushStore {
     let normalizedUrl = nextUrlRaw;
     if (nextUrlRaw) {
       normalizedUrl = normalizeBarkEndpoint(nextUrlRaw);
+    }
+    const nextNtfyRaw =
+      typeof patch.ntfyUrl === "string"
+        ? patch.ntfyUrl.trim()
+        : (this.pushConfig.ntfyUrl ?? "").trim();
+    let normalizedNtfyUrl = nextNtfyRaw;
+    if (nextNtfyRaw) {
+      normalizedNtfyUrl = normalizeNtfyEndpoint(nextNtfyRaw);
     }
     this.pushConfig = {
       barkEnabled:
@@ -377,6 +391,19 @@ export class DeviceAndPushStore {
         typeof patch.webhookSecret === "string"
           ? patch.webhookSecret.trim()
           : (this.pushConfig.webhookSecret ?? ""),
+      ntfyEnabled:
+        patch.ntfyEnabled !== undefined
+          ? Boolean(patch.ntfyEnabled)
+          : Boolean(this.pushConfig.ntfyEnabled),
+      ntfyUrl: normalizedNtfyUrl,
+      ntfyToken:
+        typeof patch.ntfyToken === "string"
+          ? patch.ntfyToken.trim()
+          : (this.pushConfig.ntfyToken ?? ""),
+      privacySilentMode:
+        patch.privacySilentMode !== undefined
+          ? Boolean(patch.privacySilentMode)
+          : Boolean(this.pushConfig.privacySilentMode),
       onApproval:
         patch.onApproval !== undefined ? Boolean(patch.onApproval) : this.pushConfig.onApproval,
       onComplete:
@@ -390,11 +417,13 @@ export class DeviceAndPushStore {
     if (options?.audit !== false) {
       this.delegate.onAudit?.(
         "lan.update_push_settings",
-        `Updated remote push barkEnabled=${this.pushConfig.barkEnabled} webhookEnabled=${Boolean(this.pushConfig.webhookEnabled)} webhookType=${this.pushConfig.webhookType ?? "generic"}`,
+        `Updated remote push barkEnabled=${this.pushConfig.barkEnabled} webhookEnabled=${Boolean(this.pushConfig.webhookEnabled)} ntfyEnabled=${Boolean(this.pushConfig.ntfyEnabled)} privacySilentMode=${Boolean(this.pushConfig.privacySilentMode)}`,
         {
           barkEnabled: this.pushConfig.barkEnabled,
           webhookEnabled: Boolean(this.pushConfig.webhookEnabled),
           webhookType: this.pushConfig.webhookType ?? "generic",
+          ntfyEnabled: Boolean(this.pushConfig.ntfyEnabled),
+          privacySilentMode: Boolean(this.pushConfig.privacySilentMode),
           onlyWhenOffline: this.pushConfig.onlyWhenOffline,
         },
         "info",
@@ -411,9 +440,32 @@ export class DeviceAndPushStore {
           webhookUrl?: string;
           webhookType?: "generic" | "dingtalk" | "wecom";
           webhookSecret?: string;
+          ntfyUrl?: string;
+          ntfyToken?: string;
+          privacySilentMode?: boolean;
         },
   ): Promise<{ ok: boolean; error?: string }> {
     const normalized = typeof override === "string" ? { barkUrl: override } : (override ?? {});
+    if (typeof normalized.ntfyUrl === "string" && normalized.ntfyUrl.trim()) {
+      const res = await this.pushService.sendNtfyTest({
+        url: normalized.ntfyUrl.trim(),
+        token:
+          normalized.ntfyToken !== undefined ? normalized.ntfyToken : this.pushConfig.ntfyToken,
+        privacySilentMode:
+          normalized.privacySilentMode !== undefined
+            ? normalized.privacySilentMode
+            : Boolean(this.pushConfig.privacySilentMode),
+      });
+      if (!res.ok) {
+        this.delegate.onAudit?.(
+          "lan.push_test_failed",
+          `ntfy push test failed: ${res.error ?? "unknown error"}`,
+          { channel: "ntfy" },
+          "warn",
+        );
+      }
+      return res;
+    }
     if (typeof normalized.webhookUrl === "string" && normalized.webhookUrl.trim()) {
       const res = await this.pushService.sendWebhookTest({
         url: normalized.webhookUrl.trim(),
@@ -438,6 +490,13 @@ export class DeviceAndPushStore {
       typeof normalized.barkUrl === "string" && normalized.barkUrl.trim()
         ? normalized.barkUrl.trim()
         : this.pushConfig.barkUrl;
+    if (!targetUrl.trim() && (this.pushConfig.ntfyUrl ?? "").trim()) {
+      return this.pushService.sendNtfyTest({
+        url: (this.pushConfig.ntfyUrl ?? "").trim(),
+        token: this.pushConfig.ntfyToken,
+        privacySilentMode: Boolean(this.pushConfig.privacySilentMode),
+      });
+    }
     const res = await this.pushService.sendTest(targetUrl);
     if (!res.ok) {
       this.delegate.onAudit?.(
@@ -450,9 +509,17 @@ export class DeviceAndPushStore {
     return res;
   }
 
+  private hasAnyEnabledPushChannel(cfg: RemotePushConfig): boolean {
+    return Boolean(
+      (cfg.barkEnabled && cfg.barkUrl.trim()) ||
+        (cfg.webhookEnabled && (cfg.webhookUrl ?? "").trim()) ||
+        (cfg.ntfyEnabled && (cfg.ntfyUrl ?? "").trim()),
+    );
+  }
+
   async dispatchPushForEvent(event: AcpNormalizedEvent): Promise<void> {
     const cfg = this.pushConfig;
-    if (!cfg.barkEnabled || !cfg.barkUrl.trim()) return;
+    if (!this.hasAnyEnabledPushChannel(cfg)) return;
     const hasOnlineClients = this.sseManager.hasOnlineClients();
     const sid =
       "sessionId" in event && typeof event.sessionId === "string" ? event.sessionId : null;
@@ -557,7 +624,7 @@ export class DeviceAndPushStore {
 
   async dispatchPushForComputerGrant(ev: ComputerGrantNeededEvent): Promise<void> {
     const cfg = this.pushConfig;
-    if (!cfg.barkEnabled || !cfg.barkUrl.trim() || !cfg.onApproval) return;
+    if (!this.hasAnyEnabledPushChannel(cfg) || !cfg.onApproval) return;
     const res = await this.pushService.sendNotification(cfg, {
       dedupKey: `computer_grant:${ev.sessionId ?? "global"}:${ev.timestamp}`,
       title: "需要桌面操控授权",

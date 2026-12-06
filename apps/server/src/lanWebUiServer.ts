@@ -219,6 +219,9 @@ export class LanWebUiServer {
           webhookUrl?: string;
           webhookType?: "generic" | "dingtalk" | "wecom";
           webhookSecret?: string;
+          ntfyUrl?: string;
+          ntfyToken?: string;
+          privacySilentMode?: boolean;
         },
   ): Promise<{ ok: boolean; error?: string }> {
     return this.store.testPush(override);

@@ -1037,6 +1037,7 @@ export class TurnExecutionRunner {
             cfg,
             host: deps.host,
             vault: deps.vault,
+            secrets: deps.secrets,
             logger: deps.logger,
             appliedSystemPromptBySession: deps.appliedSystemPromptBySession,
             appliedSubagentRosterBySession: deps.appliedSubagentRosterBySession,
@@ -1156,20 +1157,14 @@ export class TurnExecutionRunner {
             res.stopReason,
           );
         } catch (err) {
-          if (acc.finalized) {
-            return;
-          }
+          if (acc.finalized) return;
           const message = err instanceof Error ? err.message : String(err);
           deps.logger?.log(
             "acp",
             "error",
             `Turn ${turn.id} error (session=${session.id}): ${message}`,
           );
-          deps.emitEvent({
-            type: "error",
-            sessionId: input.sessionId,
-            message,
-          });
+          deps.emitEvent({ type: "error", sessionId: input.sessionId, message });
           await deps.host.call("transcript.appendBlock", {
             sessionId: input.sessionId,
             turnId: turn.id,

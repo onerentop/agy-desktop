@@ -16,6 +16,8 @@ import { evaluateSubagentToolPolicy } from "../builtinSubagents.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
 import { runLifecycleHooks } from "../lifecycleHooksService.ts";
+import { sharedOutboundSecretGuard } from "../security/outboundSecretGuard.ts";
+import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
 import {
   MAX_ORCHESTRATOR_HANDOFFS,
   ORCHESTRATOR_REVIEW_CADENCE_CALLS,
@@ -244,6 +246,18 @@ export class StreamPersistenceService {
             backendId || "antigravity",
           );
         }
+        if (
+          (outgoingEvent.type === "text_delta" || outgoingEvent.type === "thinking_delta") &&
+          sharedOutboundSecretGuard.hasSessionMappings(outgoingEvent.sessionId)
+        ) {
+          const restoredDelta = sharedOutboundSecretGuard.rehydrateForSession(
+            outgoingEvent.sessionId,
+            outgoingEvent.delta,
+          );
+          if (restoredDelta !== outgoingEvent.delta) {
+            outgoingEvent = { ...outgoingEvent, delta: restoredDelta };
+          }
+        }
         this.ctx.emitEvent(outgoingEvent);
         if (
           outgoingEvent.type === "text_delta" ||
@@ -397,42 +411,62 @@ export class StreamPersistenceService {
           res.decision === "allow" &&
           (res.reason === "read-only tool" ||
             res.reason === "read-only inspection command in plan mode");
+        let finalDecision = res;
         if (turnOverride === "ask" && res.decision === "allow" && !isSafeReadOnlyApproval) {
-          return {
+          finalDecision = {
             ...res,
             decision: "ask" as const,
             reason: "Active subagent/mode requires ask permission",
           };
-        }
-        if (turnOverride === "accept-edits" && res.decision === "ask") {
+        } else if (turnOverride === "accept-edits" && res.decision === "ask") {
           if (isAcceptEditsAllowedToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
-            return {
+            finalDecision = {
               ...res,
               decision: "allow" as const,
               reason: "Active subagent/mode accept-edits policy",
             };
           }
-        }
-        if (turnOverride === "auto" && res.decision === "ask") {
+        } else if (turnOverride === "auto" && res.decision === "ask") {
           if (!isDangerousAutoToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
-            return {
+            finalDecision = {
               ...res,
               decision: "allow" as const,
               reason: "Active subagent/mode auto policy",
             };
           }
-        }
-        if (turnOverride === "full-access" && res.decision === "ask") {
-          return {
+        } else if (turnOverride === "full-access" && res.decision === "ask") {
+          finalDecision = {
             ...res,
             decision: "allow" as const,
             reason: "Active subagent/mode full-access policy",
           };
         }
-        if (res.decision === "deny") {
-          recordPolicyDeny(res.toolKey, res.reason);
+
+        const cachedCfg = this.ctx.getCachedConfig();
+        const taintGuardEnabled = cachedCfg?.securityPrivacy?.taintGuardEnabled ?? true;
+        if (finalDecision.decision === "allow" && !isSafeReadOnlyApproval) {
+          const taintDowngrade = sharedTurnTaintTracker.evaluateDowngrade({
+            sessionId: input.sessionId,
+            enabled: taintGuardEnabled,
+            permissionMode: turnOverride ?? null,
+            currentDecision: finalDecision.decision,
+            toolKind: input.toolKind,
+            toolTitle: input.toolTitle,
+            rawInput: input.rawInput,
+          });
+          if (taintDowngrade.downgradeToAsk && taintDowngrade.reason) {
+            finalDecision = {
+              ...finalDecision,
+              decision: "ask" as const,
+              reason: taintDowngrade.reason,
+            };
+          }
         }
-        return res;
+
+        if (finalDecision.decision === "deny") {
+          recordPolicyDeny(finalDecision.toolKey, finalDecision.reason);
+        }
+        return finalDecision;
       },
       awaitUserPermission: async (request: PendingPermissionRequest) => {
         const active = this.ctx.activeTurns.get(request.sessionId);
@@ -532,7 +566,10 @@ export class StreamPersistenceService {
   async sealActiveTextSegment(acc: TurnAccumulator): Promise<void> {
     if (!acc.textBlockId) return;
     const blockId = acc.textBlockId;
-    const content = acc.textContent;
+    const rawContent = acc.textContent;
+    const content = sharedOutboundSecretGuard.hasSessionMappings(acc.sessionId)
+      ? sharedOutboundSecretGuard.rehydrateForSession(acc.sessionId, rawContent)
+      : rawContent;
     acc.textBlockId = null;
     acc.textContent = "";
     if (content) {
@@ -626,9 +663,14 @@ export class StreamPersistenceService {
           : (existing?.payload.title ?? event.title);
       const nextKind =
         event.kind && event.kind !== "other" ? event.kind : (existing?.payload.kind ?? event.kind);
-      if (isMutatingToolCall(nextKind, nextTitle)) {
+      const mutating = isMutatingToolCall(nextKind, nextTitle);
+      if (mutating) {
         acc.hasFileSystemMutation = true;
       }
+      sharedTurnTaintTracker.observeToolCall(event.sessionId, nextKind, nextTitle, {
+        rawInput: event.rawInput ?? existing?.payload.rawInput,
+        isMutating: mutating,
+      });
       let resolvedOutput = event.output ?? existing?.payload.output;
       let backfilledFromPending = false;
       if (

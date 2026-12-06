@@ -36,6 +36,14 @@ export interface FleetGovernorHostPort {
   }) => Promise<{ ok: boolean; error?: string }>;
 }
 
+export interface ExternalCliSettledItem {
+  pid: number;
+  name: string;
+  cliKind: string;
+  cwd: string | null;
+  reason: "idle" | "exited";
+}
+
 export interface FleetGovernorDeps {
   host: FleetGovernorHostPort;
   team: TeamCoordinationService;
@@ -51,6 +59,7 @@ export interface FleetGovernorDeps {
   getPendingAttentionForSession?: (sessionId: string) => string | null;
   getFocusedSessionId?: () => string | null;
   onFleetChanged?: () => void;
+  onExternalCliSettled?: (items: ExternalCliSettledItem[]) => void;
 }
 
 interface FrozenSessionEntry {
@@ -60,12 +69,21 @@ interface FrozenSessionEntry {
   autoFrozen: boolean;
 }
 
+interface ObservedExternalCli {
+  name: string;
+  cliKind: string;
+  cwd: string | null;
+  idle: boolean;
+  lastSeenAt: number;
+}
+
 const DEFAULT_SAMPLE_INTERVAL_MS = 5_000;
 const CRITICAL_FREEZE_COOLDOWN_MS = 10_000;
 const NORMAL_THAW_STABLE_MS = 30_000;
 const THAW_STEP_INTERVAL_MS = 20_000;
 const WARNING_IDLE_RECYCLE_MS = 60_000;
 const EXTERNAL_CACHE_TTL_MS = 8_000;
+const EXTERNAL_CLI_SETTLE_DEBOUNCE_MS = 1_500;
 
 const EMPTY_RESOURCES: SystemResourceSnapshot = {
   sampledAt: 0,
@@ -96,6 +114,10 @@ export class FleetGovernorService {
 
   private readonly deps: FleetGovernorDeps;
   private readonly frozenSessions = new Map<string, FrozenSessionEntry>();
+  private readonly observedExternalClis = new Map<number, ObservedExternalCli>();
+  private readonly pendingSettledExternalClis = new Map<number, ExternalCliSettledItem>();
+  private hasBaselineExternalScan = false;
+  private externalSettledTimer: ReturnType<typeof setTimeout> | null = null;
   private lastResources: SystemResourceSnapshot = EMPTY_RESOURCES;
   private lastExternalProcesses: ExternalCliProcess[] = [];
   private lastExternalSampledAt = 0;
@@ -135,6 +157,11 @@ export class FleetGovernorService {
       clearInterval(this.timer);
       this.timer = null;
     }
+    if (this.externalSettledTimer) {
+      clearTimeout(this.externalSettledTimer);
+      this.externalSettledTimer = null;
+    }
+    this.pendingSettledExternalClis.clear();
     // Best-effort resume any processes we auto-froze so no orphaned suspended children remain on shutdown
     for (const entry of [...this.frozenSessions.values()]) {
       void this.deps.host.resumeProcessTree({ pid: entry.pid }).catch(() => {});
@@ -248,6 +275,8 @@ export class FleetGovernorService {
         });
         if (res.ok) {
           terminated.push(target.pid);
+          this.observedExternalClis.delete(target.pid);
+          this.pendingSettledExternalClis.delete(target.pid);
         } else {
           failed.push({ pid: target.pid, error: res.error ?? "Termination failed" });
         }
@@ -281,6 +310,13 @@ export class FleetGovernorService {
         cpuUsagePercent: sampled.cpuUsagePercent,
         cpuThrottlePercent: fleet.cpuThrottlePercent,
       });
+
+      if (
+        this.deps.onExternalCliSettled &&
+        now - this.lastExternalSampledAt >= EXTERNAL_CACHE_TTL_MS
+      ) {
+        await this.refreshExternalProcesses(now);
+      }
 
       if (!fleet.memoryGovernorEnabled) {
         return sampled;
@@ -379,12 +415,7 @@ export class FleetGovernorService {
       options?.includeExternalProcesses !== false &&
       now - this.lastExternalSampledAt >= EXTERNAL_CACHE_TTL_MS
     ) {
-      const managedPids = this.deps.getManagedProcessPids();
-      externalProcesses = await this.deps.host
-        .listExternalCliProcesses({ excludePids: managedPids })
-        .catch(() => this.lastExternalProcesses);
-      this.lastExternalProcesses = externalProcesses;
-      this.lastExternalSampledAt = now;
+      externalProcesses = await this.refreshExternalProcesses(now);
     }
 
     const stats = this.scheduler.getStats();
@@ -517,5 +548,98 @@ export class FleetGovernorService {
       recentConflicts: this.conflictGuard.getRecentConflicts(),
       updatedAt: now,
     };
+  }
+
+  private async refreshExternalProcesses(now: number): Promise<ExternalCliProcess[]> {
+    const managedPids = this.deps.getManagedProcessPids();
+    try {
+      const externalProcesses = await this.deps.host.listExternalCliProcesses({
+        excludePids: managedPids,
+      });
+      this.lastExternalProcesses = externalProcesses;
+      this.lastExternalSampledAt = now;
+      this.reconcileExternalProcesses(externalProcesses, now);
+      return externalProcesses;
+    } catch {
+      return this.lastExternalProcesses;
+    }
+  }
+
+  private reconcileExternalProcesses(processes: ExternalCliProcess[], now: number): void {
+    const unmanaged = processes.filter((p) => !p.managedByAgy);
+    if (!this.hasBaselineExternalScan) {
+      this.observedExternalClis.clear();
+      for (const proc of unmanaged) {
+        this.observedExternalClis.set(proc.pid, {
+          name: proc.name,
+          cliKind: proc.cliKind,
+          cwd: proc.cwd ?? null,
+          idle: proc.idle,
+          lastSeenAt: now,
+        });
+      }
+      this.hasBaselineExternalScan = true;
+      return;
+    }
+
+    const currentPids = new Set<number>();
+    const settled: ExternalCliSettledItem[] = [];
+
+    for (const proc of unmanaged) {
+      currentPids.add(proc.pid);
+      const prev = this.observedExternalClis.get(proc.pid);
+      if (prev && !prev.idle && proc.idle) {
+        settled.push({
+          pid: proc.pid,
+          name: proc.name,
+          cliKind: proc.cliKind,
+          cwd: proc.cwd ?? prev.cwd,
+          reason: "idle",
+        });
+      }
+      this.observedExternalClis.set(proc.pid, {
+        name: proc.name,
+        cliKind: proc.cliKind,
+        cwd: proc.cwd ?? null,
+        idle: proc.idle,
+        lastSeenAt: now,
+      });
+    }
+
+    for (const [pid, prev] of [...this.observedExternalClis.entries()]) {
+      if (currentPids.has(pid)) continue;
+      this.observedExternalClis.delete(pid);
+      if (!prev.idle) {
+        settled.push({
+          pid,
+          name: prev.name,
+          cliKind: prev.cliKind,
+          cwd: prev.cwd,
+          reason: "exited",
+        });
+      }
+    }
+
+    if (settled.length > 0) {
+      this.enqueueSettledExternalClis(settled);
+    }
+  }
+
+  private enqueueSettledExternalClis(items: ExternalCliSettledItem[]): void {
+    for (const item of items) {
+      this.pendingSettledExternalClis.set(item.pid, item);
+    }
+    if (this.externalSettledTimer) {
+      clearTimeout(this.externalSettledTimer);
+    }
+    this.externalSettledTimer = setTimeout(() => {
+      this.externalSettledTimer = null;
+      const batch = [...this.pendingSettledExternalClis.values()];
+      this.pendingSettledExternalClis.clear();
+      if (batch.length > 0) {
+        this.deps.onExternalCliSettled?.(batch);
+      }
+    }, EXTERNAL_CLI_SETTLE_DEBOUNCE_MS);
+    this.externalSettledTimer.unref?.();
   }
 }

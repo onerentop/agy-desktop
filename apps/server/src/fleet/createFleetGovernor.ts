@@ -19,9 +19,18 @@ export function createFleetGovernorService(options: {
   agent: AgentBridge;
   team: TeamCoordinationService;
   emitEvent?: (event: AcpNormalizedEvent) => void;
+  onExternalCliSettled?: (
+    items: Array<{
+      pid: number;
+      name: string;
+      cliKind: string;
+      cwd: string | null;
+      reason: "idle" | "exited";
+    }>,
+  ) => void;
   startMonitor?: boolean;
 }): CreatedFleetGovernor {
-  const { host, agent, team, emitEvent, startMonitor = true } = options;
+  const { host, agent, team, emitEvent, onExternalCliSettled, startMonitor = true } = options;
 
   const fleetGovernor = new FleetGovernorService({
     host: {
@@ -47,6 +56,7 @@ export function createFleetGovernorService(options: {
     onFleetChanged: () => {
       emitEvent?.({ type: "fleet_updated" });
     },
+    onExternalCliSettled,
   });
 
   const unsubToolCall =

@@ -17,6 +17,10 @@ export const DEFAULT_REMOTE_PUSH_CONFIG: RemotePushConfig = {
   webhookUrl: "",
   webhookType: "generic",
   webhookSecret: "",
+  ntfyEnabled: false,
+  ntfyUrl: "",
+  ntfyToken: "",
+  privacySilentMode: false,
   onApproval: true,
   onComplete: true,
   onError: true,
@@ -160,6 +164,75 @@ export function normalizeBarkEndpoint(rawUrl: string): string {
   return `${parsed.origin}/${keptSegments.join("/")}`;
 }
 
+export function normalizeNtfyEndpoint(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    throw new Error("请填写 ntfy 推送地址");
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x20 || code === 0x7f) {
+      throw new Error("ntfy 推送地址不能包含空白或控制字符");
+    }
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("ntfy 推送地址格式无效，请输入完整 http(s)://服务器/主题 地址");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("ntfy 推送地址仅支持 http 或 https 协议");
+  }
+  if (parsed.username || parsed.password) {
+    throw new Error("ntfy 推送地址不能包含内嵌凭据，请使用 Token 字段");
+  }
+  const bareHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+  if (
+    !bareHost ||
+    bareHost === "localhost" ||
+    bareHost.endsWith(".localhost") ||
+    bareHost.endsWith(".local") ||
+    (net.isIP(bareHost) !== 0 && isBlockedIpAddress(bareHost))
+  ) {
+    throw new Error("ntfy 推送地址不允许指向本地或内网地址");
+  }
+  const segments = parsed.pathname.split("/").filter(Boolean);
+  if (segments.length === 0) {
+    throw new Error("ntfy 推送地址缺少主题（topic）路径段");
+  }
+  return `${parsed.origin}/${segments.join("/")}`;
+}
+
+export function resolveSilentPushContent(input: RemotePushNotificationInput): {
+  title: string;
+  body: string;
+  deepLink: string;
+  sessionId: string | null;
+} {
+  const isApproval =
+    input.tab === "approvals" ||
+    Boolean(input.dedupKey?.startsWith("perm:")) ||
+    Boolean(input.dedupKey?.startsWith("ask:")) ||
+    Boolean(input.dedupKey?.startsWith("plan:")) ||
+    Boolean(input.dedupKey?.startsWith("computer_grant:"));
+  const isError =
+    Boolean(input.dedupKey?.startsWith("turn_err:")) || Boolean(input.dedupKey?.startsWith("err:"));
+
+  const body = isApproval
+    ? "有一个操作正在等待你批准"
+    : isError
+      ? "有一个会话执行遇到异常"
+      : "有一个会话本轮已完成";
+
+  return {
+    title: "AGY Desktop",
+    body,
+    deepLink: buildMobileOpenDeepLink({ tab: isApproval ? "approvals" : "chat" }),
+    sessionId: null,
+  };
+}
+
 export function buildMobileOpenDeepLink(input: {
   sessionId?: string | null;
   tab?: "chat" | "approvals";
@@ -216,7 +289,8 @@ export class RemotePushService {
   ): Promise<RemotePushSendResult> {
     const barkReady = Boolean(config.barkEnabled && config.barkUrl.trim());
     const webhookReady = Boolean(config.webhookEnabled && (config.webhookUrl ?? "").trim());
-    if (!barkReady && !webhookReady) {
+    const ntfyReady = Boolean(config.ntfyEnabled && (config.ntfyUrl ?? "").trim());
+    if (!barkReady && !webhookReady && !ntfyReady) {
       return { ok: false, skipped: true };
     }
     if (config.onlyWhenOffline && input.hasOnlineClients) {
@@ -226,9 +300,13 @@ export class RemotePushService {
       return { ok: true, skipped: true };
     }
 
-    const deepLink = buildMobileOpenDeepLink({ sessionId: input.sessionId, tab: input.tab });
-    const title = input.title.trim() || "AGY Remote";
-    const body = input.body.trim() || "桌面端有新的状态更新";
+    const silentContent = config.privacySilentMode ? resolveSilentPushContent(input) : null;
+    const deepLink =
+      silentContent?.deepLink ??
+      buildMobileOpenDeepLink({ sessionId: input.sessionId, tab: input.tab });
+    const title = silentContent?.title ?? (input.title.trim() || "AGY Remote");
+    const body = silentContent?.body ?? (input.body.trim() || "桌面端有新的状态更新");
+    const safeSessionId = silentContent ? null : (input.sessionId ?? null);
     const tasks: Array<Promise<RemotePushSendResult>> = [];
 
     if (barkReady) {
@@ -259,7 +337,19 @@ export class RemotePushService {
             type: config.webhookType ?? "generic",
             secret: (config.webhookSecret ?? "").trim(),
           },
-          { title, body, deepLink, sessionId: input.sessionId },
+          { title, body, deepLink, sessionId: safeSessionId },
+        ),
+      );
+    }
+
+    if (ntfyReady) {
+      tasks.push(
+        this.postNtfyNotification(
+          {
+            url: (config.ntfyUrl ?? "").trim(),
+            token: (config.ntfyToken ?? "").trim(),
+          },
+          { title, body, priority: input.level === "timeSensitive" ? "high" : "default" },
         ),
       );
     }
@@ -355,6 +445,85 @@ export class RemotePushService {
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  async postNtfyNotification(
+    target: { url: string; token?: string },
+    input: { title: string; body: string; priority?: "high" | "default" },
+  ): Promise<RemotePushSendResult> {
+    let endpoint: string;
+    try {
+      endpoint = normalizeNtfyEndpoint(target.url);
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+    if (!this.hasCustomFetch) {
+      try {
+        const parsed = new URL(endpoint);
+        const bareHost = parsed.hostname.replace(/^\[|\]$/g, "").toLowerCase();
+        if (net.isIP(bareHost) === 0) {
+          const records = await dns.promises.lookup(bareHost, { all: true, verbatim: true });
+          if (!records || records.length === 0) {
+            return { ok: false, error: "ntfy 推送域名解析失败" };
+          }
+          for (const rec of records) {
+            if (isBlockedIpAddress(rec.address)) {
+              return { ok: false, error: "ntfy 推送地址解析到受限内网 IP，已拒绝请求" };
+            }
+          }
+        }
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "text/plain; charset=utf-8",
+      Title: input.title.replace(/[\r\n]+/g, " ").slice(0, 120),
+      Priority: input.priority === "high" ? "4" : "3",
+    };
+    const token = target.token?.trim();
+    if (token) {
+      headers.Authorization = `Bearer ${token}`;
+    }
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PUSH_REQUEST_TIMEOUT_MS);
+    try {
+      const response = await this.fetchImpl(endpoint, {
+        method: "POST",
+        headers,
+        body: input.body,
+        redirect: "error",
+        signal: controller.signal,
+      });
+      if (!response.ok) {
+        return { ok: false, error: `ntfy HTTP ${response.status}` };
+      }
+      return { ok: true };
+    } catch (err) {
+      if (err instanceof Error && err.name === "AbortError") {
+        return { ok: false, error: "ntfy 推送请求超时（8s）" };
+      }
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async sendNtfyTest(target: {
+    url: string;
+    token?: string;
+    privacySilentMode?: boolean;
+  }): Promise<{ ok: boolean; error?: string }> {
+    const res = await this.postNtfyNotification(target, {
+      title: "AGY Desktop",
+      body: target.privacySilentMode
+        ? "推送测试"
+        : "ntfy 静默推送通道配置成功，审批与完成状态将安全送达。",
+      priority: "default",
+    });
+    return res.ok ? { ok: true } : { ok: false, error: res.error ?? "ntfy 推送测试失败" };
   }
 
   async sendWebhookTest(target: {

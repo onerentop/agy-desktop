@@ -1,13 +1,16 @@
+import path from "node:path";
 import {
   buildA2aAgentCard,
   buildA2aAgentCatalog,
   type NotificationKind,
   type Session,
 } from "@agy-desktop/shared";
+import { ModelPricingSyncService } from "./agent/modelPricingSync.ts";
 import { BotGatewayService } from "./botGatewayService.ts";
 import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
 import { EventTriggerService } from "./eventTriggerService.ts";
 import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
+import { SwarmBoardService } from "./fleet/swarmBoardService.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -42,6 +45,7 @@ import { registerLongTermMemoryHandlers } from "./ipc/longTermMemoryHandlers.ts"
 import { registerOrchestrationHandlers } from "./ipc/orchestrationHandlers.ts";
 import { registerProjectHandlers } from "./ipc/projectHandlers.ts";
 import { registerRemoteHandlers } from "./ipc/remoteHandlers.ts";
+import { registerSecurityAndPricingHandlers } from "./ipc/securityAndPricingHandlers.ts";
 import { registerSessionHandlers } from "./ipc/sessionHandlers.ts";
 import {
   buildIssueBootstrapPrompt,
@@ -482,11 +486,31 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
         host,
         agent,
         team: teamCoordination,
+        onExternalCliSettled: (items) => {
+          if (items.length === 0) return;
+          const summary =
+            items.length === 1
+              ? `${items[0]?.cliKind ?? "外部 CLI"}（PID ${items[0]?.pid ?? ""}）${items[0]?.reason === "idle" ? "已进入等待回复状态" : "已结束运行"}`
+              : `${items.length} 个外部 CLI 会话已完成（${items
+                  .slice(0, 3)
+                  .map((i) => i.cliKind)
+                  .join("、")}）`;
+          onNotify?.({
+            kind: "turn_completed",
+            title: "外部 CLI 状态更新",
+            body: summary,
+          });
+        },
       });
   const effectiveFleetGovernor = deps.fleetGovernor ?? ownedFleet?.fleetGovernor;
   if (effectiveFleetGovernor) {
     registerFleetHandlers(ctx, effectiveFleetGovernor);
   }
+  const swarmBoard = new SwarmBoardService({
+    persistPath: path.join(activeDataDir, "swarm-board.json"),
+  });
+  const pricingSync = new ModelPricingSyncService({ userDataDir: activeDataDir });
+  registerSecurityAndPricingHandlers(ctx, { swarmBoard, pricingSync });
   registerRemoteHandlers(ctx);
   registerLongTermMemoryHandlers(ctx);
 

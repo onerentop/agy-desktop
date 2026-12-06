@@ -220,6 +220,7 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
     }
     const body = (await readJsonBody(req)) as Partial<RemotePushConfig> & {
       clearWebhookSecret?: boolean;
+      clearNtfyToken?: boolean;
     };
     // Remote clients receive a redacted empty webhookSecret; preserve stored secret unless
     // a non-empty replacement or explicit clearWebhookSecret=true is sent.
@@ -230,6 +231,13 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
       body.clearWebhookSecret !== true
     ) {
       delete sanitizedPatch.webhookSecret;
+    }
+    if (
+      sanitizedPatch.ntfyToken !== undefined &&
+      !sanitizedPatch.ntfyToken.trim() &&
+      body.clearNtfyToken !== true
+    ) {
+      delete sanitizedPatch.ntfyToken;
     }
     let nextPush: RemotePushConfig;
     try {
@@ -249,28 +257,39 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
     const body = await readJsonBody(req);
     const webhookUrl = typeof body.webhookUrl === "string" ? body.webhookUrl.trim() : "";
     const barkUrl = typeof body.barkUrl === "string" ? body.barkUrl.trim() : "";
+    const ntfyUrl = typeof body.ntfyUrl === "string" ? body.ntfyUrl.trim() : "";
     // Custom target overrides can probe arbitrary URLs; require remote full access (saved-config test remains allowed)
     if (
-      (webhookUrl || barkUrl) &&
+      (webhookUrl || barkUrl || ntfyUrl) &&
       ctx.rejectFullAccessIfDisabled(res, authed, "push_settings_test_override")
     ) {
       return;
     }
-    const result = webhookUrl
+    const result = ntfyUrl
       ? await store.testPush({
-          webhookUrl,
-          webhookType:
-            body.webhookType === "dingtalk" ||
-            body.webhookType === "wecom" ||
-            body.webhookType === "generic"
-              ? body.webhookType
+          ntfyUrl,
+          ntfyToken:
+            typeof body.ntfyToken === "string" && body.ntfyToken.trim()
+              ? body.ntfyToken.trim()
               : undefined,
-          webhookSecret:
-            typeof body.webhookSecret === "string" && body.webhookSecret.trim()
-              ? body.webhookSecret.trim()
-              : undefined,
+          privacySilentMode:
+            typeof body.privacySilentMode === "boolean" ? body.privacySilentMode : undefined,
         })
-      : await store.testPush(barkUrl || undefined);
+      : webhookUrl
+        ? await store.testPush({
+            webhookUrl,
+            webhookType:
+              body.webhookType === "dingtalk" ||
+              body.webhookType === "wecom" ||
+              body.webhookType === "generic"
+                ? body.webhookType
+                : undefined,
+            webhookSecret:
+              typeof body.webhookSecret === "string" && body.webhookSecret.trim()
+                ? body.webhookSecret.trim()
+                : undefined,
+          })
+        : await store.testPush(barkUrl || undefined);
     sendJson(res, result.ok ? 200 : 400, result);
     return;
   }

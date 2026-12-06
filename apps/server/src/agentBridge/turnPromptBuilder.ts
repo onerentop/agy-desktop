@@ -43,6 +43,13 @@ import {
   buildOrchestratorPlanningDirective,
   resolveFileLineReferences,
 } from "../promptContext.ts";
+import type { SecretStore } from "../secrets.ts";
+import {
+  CUSTOM_SECRET_KEY_PREFIX,
+  type CustomSecretEntry,
+  sharedOutboundSecretGuard,
+} from "../security/outboundSecretGuard.ts";
+import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
 import { buildSessionHandoffContext } from "../sessionContextHandoff.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import { buildBotPersonaPromptBlock } from "./botTurnHelpers.ts";
@@ -279,6 +286,7 @@ export interface BuildTurnInitialPromptParams {
   cfg: AppConfig;
   host: RustHostClient;
   vault: BackendConfigVault;
+  secrets?: SecretStore;
   logger?: DiagnosticsLogger;
   appliedSystemPromptBySession: Map<string, string>;
   appliedSubagentRosterBySession: Map<string, string>;
@@ -320,6 +328,7 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     cfg,
     host,
     vault,
+    secrets,
     logger,
     appliedSystemPromptBySession,
     appliedSubagentRosterBySession,
@@ -560,7 +569,12 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
   const promptWithHandoff = backendHandoffContextBlock
     ? `${backendHandoffContextBlock}\n\n${effectivePrompt}`
     : effectivePrompt;
-  const initialPromptToSend = acc.orchestratorState
+  sharedTurnTaintTracker.beginTurn(session.id);
+  if (workingText.includes("<untrusted_event_payload")) {
+    sharedTurnTaintTracker.markTainted(session.id, "untrusted_event_payload");
+  }
+
+  const rawPromptToSend = acc.orchestratorState
     ? `${buildOrchestratorPlanningDirective({
         plannerLabel: acc.orchestratorState.pair.planner.label,
         executorLabel: acc.orchestratorState.pair.executor.label,
@@ -568,6 +582,39 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
         isReview: false,
       })}\n\n---\n\n${promptWithHandoff}`
     : promptWithHandoff;
+
+  const customSecrets: CustomSecretEntry[] = [];
+  const customMetas = cfg.securityPrivacy?.outboundCustomSecrets ?? [];
+  if (secrets && customMetas.length > 0) {
+    for (const meta of customMetas) {
+      const secretVal = secrets.get(`${CUSTOM_SECRET_KEY_PREFIX}${meta.id}`);
+      if (secretVal && secretVal.length >= 8) {
+        customSecrets.push({ id: meta.id, label: meta.label, value: secretVal });
+      }
+    }
+  }
+
+  const redactionResult = sharedOutboundSecretGuard.processOutboundText(rawPromptToSend, {
+    sessionId: session.id,
+    modelOrEndpoint: acc.modelId ?? session.backendId ?? null,
+    config: cfg.securityPrivacy,
+    customSecrets,
+  });
+  if (redactionResult.blocked) {
+    const kinds = [...new Set(redactionResult.matches.map((m) => m.kind))].join(", ");
+    throw new Error(
+      `出站密钥保护已拦截本次发送：检测到敏感凭据（${kinds || "secret"}），未向云端模型发送。可在「设置 → 安全与隐私」中调整处理策略。`,
+    );
+  }
+  if (redactionResult.matches.length > 0) {
+    logger?.log(
+      "main",
+      "info",
+      `[OutboundSecretGuard] session=${session.id} action=${redactionResult.action} matched=${redactionResult.matches.length} kinds=${redactionResult.matches.map((m) => m.kind).join(",")}`,
+    );
+  }
+  const initialPromptToSend =
+    redactionResult.action === "redact" ? redactionResult.redactedText : rawPromptToSend;
 
   return { initialPromptToSend, effectiveCompactionSummary };
 }
