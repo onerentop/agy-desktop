@@ -541,6 +541,9 @@ export const enSettings = {
     "Prepends XML-isolated memory to the user turn without breaking prompt caching.",
   ltmAutoRetainLabel: "Post-Turn Async Retain",
   ltmAutoRetainDesc: "Submits turns with async: true after stripping injected blocks and secrets.",
+  ltmRetainScheduledLabel: "Retain Scheduled Routine Turns",
+  ltmRetainScheduledDesc:
+    "Off by default to prevent noisy cron runs from polluting long-term memory.",
   ltmMcpToolsLabel: "Active MCP Memory Tools",
   ltmMcpToolsDesc:
     "Dynamically exposes memory_recall / retain / reflect only when memory is active.",
@@ -607,6 +610,11 @@ export const enSettings = {
   ltmRecallPlaceholder: "Search semantically via recall, or leave blank to list recent memories…",
   ltmRecallBtn: "Recall",
   ltmNoMemories: "No memories stored in this bank yet",
+  ltmPinToLocalBtn: "Pin to L1",
+  ltmPinnedToLocalBtn: "Pinned",
+  ltmPinToLocalTitle: "Pin to Local Memory (L1) for always-on context injection",
+  ltmPinnedToLocalToast: "Pinned to local memory (L1)",
+  ltmAlreadyPinnedToast: "Already pinned in local memory (L1)",
   ltmInvalidateTitle: "Invalidate this memory item",
   ltmInvalidatedToast: "Memory item invalidated",
   ltmReflectPlaceholder: "Ask Hindsight to synthesize insights across this project bank…",

@@ -1,8 +1,38 @@
-import type { McpServer, ModelOption, SkillEntry } from "@agy-desktop/shared";
-import { Check, ChevronDown, ChevronRight, Cpu, Loader2, Plug, Sparkles } from "lucide-react";
+import type {
+  BotSandboxPolicy,
+  McpServer,
+  ModelOption,
+  PermissionMode,
+  SkillEntry,
+} from "@agy-desktop/shared";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Cpu,
+  Loader2,
+  Pin,
+  Plug,
+  Shield,
+  Sparkles,
+} from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+
+export interface BotSecurityDraft {
+  maxPermissionMode: PermissionMode | null;
+  allowBuiltinMcp: boolean;
+  sandboxPolicy: BotSandboxPolicy;
+  pinnedNotes: string[];
+}
+
+export const DEFAULT_BOT_SECURITY_DRAFT: BotSecurityDraft = {
+  maxPermissionMode: null,
+  allowBuiltinMcp: true,
+  sandboxPolicy: "inherit",
+  pinnedNotes: [],
+};
 
 export interface BotCapabilitiesFieldsProps {
   idPrefix: string;
@@ -14,6 +44,8 @@ export interface BotCapabilitiesFieldsProps {
   onEnabledMcpServersChange: (next: string[] | null) => void;
   enabledSkills: string[] | null;
   onEnabledSkillsChange: (next: string[] | null) => void;
+  security?: BotSecurityDraft;
+  onSecurityChange?: (next: BotSecurityDraft) => void;
 }
 
 const EMPTY_MODELS: ModelOption[] = [];
@@ -28,6 +60,8 @@ export function BotCapabilitiesFields({
   onEnabledMcpServersChange,
   enabledSkills,
   onEnabledSkillsChange,
+  security,
+  onSecurityChange,
 }: BotCapabilitiesFieldsProps) {
   const { i18n } = useTranslation();
   const isZh = (i18n.resolvedLanguage ?? i18n.language ?? "zh-CN").toLowerCase().startsWith("zh");
@@ -39,6 +73,14 @@ export function BotCapabilitiesFields({
 
   const hasCustomScope = enabledMcpServers !== null || enabledSkills !== null;
   const [scopeOpen, setScopeOpen] = useState(hasCustomScope);
+  const hasCustomSecurity = Boolean(
+    security &&
+      (security.maxPermissionMode !== null ||
+        !security.allowBuiltinMcp ||
+        security.sandboxPolicy !== "inherit" ||
+        security.pinnedNotes.length > 0),
+  );
+  const [securityOpen, setSecurityOpen] = useState(hasCustomSecurity);
   const [loadingTools, setLoadingTools] = useState(false);
   const [mcpList, setMcpList] = useState<McpServer[]>([]);
   const [skillList, setSkillList] = useState<SkillEntry[]>([]);
@@ -394,6 +436,160 @@ export function BotCapabilitiesFields({
           </div>
         )}
       </div>
+      {/* Collapsible Security Boundaries & Offline L1 Pinned Notes */}
+      {security && onSecurityChange && (
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)]">
+          <button
+            type="button"
+            onClick={() => setSecurityOpen((prev) => !prev)}
+            aria-expanded={securityOpen}
+            className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:text-[var(--text-primary)]"
+          >
+            <span className="inline-flex items-center gap-1.5">
+              {securityOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+              )}
+              <Shield className="h-3.5 w-3.5 shrink-0 text-[var(--status-accent)]" />
+              <span>
+                {isZh
+                  ? "安全边界与离线 L1 置顶便签"
+                  : "Security Boundaries & Offline L1 Pinned Notes"}
+              </span>
+            </span>
+            <span className="text-[10px] text-[var(--text-muted)]">
+              {security.sandboxPolicy === "read-only"
+                ? isZh
+                  ? "只读模式"
+                  : "Read-only"
+                : security.maxPermissionMode
+                  ? `≤ ${security.maxPermissionMode}`
+                  : security.pinnedNotes.length > 0
+                    ? `L1 · ${security.pinnedNotes.length}`
+                    : isZh
+                      ? "默认"
+                      : "Default"}
+            </span>
+          </button>
+
+          {securityOpen && (
+            <div className="flex flex-col gap-2.5 border-t border-[var(--border-subtle)] px-3 py-2.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-max-perm`}
+                    className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    {isZh ? "权限上限（不可越权）" : "Permission Ceiling"}
+                  </label>
+                  <select
+                    id={`${idPrefix}-max-perm`}
+                    value={security.maxPermissionMode ?? ""}
+                    disabled={security.sandboxPolicy === "read-only"}
+                    onChange={(e) =>
+                      onSecurityChange({
+                        ...security,
+                        maxPermissionMode: (e.target.value || null) as PermissionMode | null,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)] disabled:opacity-55"
+                  >
+                    <option value="">{isZh ? "跟随会话（不限制）" : "Inherit session"}</option>
+                    <option value="ask">{isZh ? "仅询问 (ask)" : "Ask only (ask)"}</option>
+                    <option value="accept-edits">
+                      {isZh ? "最高自动改文件 (accept-edits)" : "Up to accept-edits"}
+                    </option>
+                    <option value="auto">{isZh ? "最高自动执行 (auto)" : "Up to auto"}</option>
+                    <option value="full-access">
+                      {isZh ? "允许完全控制 (full-access)" : "Up to full-access"}
+                    </option>
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor={`${idPrefix}-sandbox`}
+                    className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    {isZh ? "工作区隔离策略" : "Workspace Sandbox Policy"}
+                  </label>
+                  <select
+                    id={`${idPrefix}-sandbox`}
+                    value={security.sandboxPolicy}
+                    onChange={(e) =>
+                      onSecurityChange({
+                        ...security,
+                        sandboxPolicy: e.target.value as BotSandboxPolicy,
+                      })
+                    }
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  >
+                    <option value="inherit">{isZh ? "跟随项目默认" : "Inherit default"}</option>
+                    <option value="read-only">
+                      {isZh ? "只读顾问（强制权限上限 ask）" : "Read-only advisor (clamps to ask)"}
+                    </option>
+                    <option value="worktree">
+                      {isZh ? "偏好隔离 Worktree 分支" : "Prefer isolated Worktree"}
+                    </option>
+                  </select>
+                </div>
+              </div>
+
+              <label className="inline-flex cursor-pointer items-center gap-2 text-[11.5px] text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={security.allowBuiltinMcp}
+                  onChange={(e) =>
+                    onSecurityChange({ ...security, allowBuiltinMcp: e.target.checked })
+                  }
+                  className="h-3.5 w-3.5 rounded accent-[var(--status-accent)]"
+                />
+                <span>
+                  {isZh
+                    ? "允许访问内置 agy-browser（关闭后彻底隔离浏览器 / SSH / Computer Use）"
+                    : "Allow built-in agy-browser MCP (disable to isolate browser / SSH / Computer Use)"}
+                </span>
+              </label>
+
+              <div>
+                <label
+                  htmlFor={`${idPrefix}-pinned-notes`}
+                  className="mb-1 inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  <Pin className="h-3 w-3 text-[var(--text-muted)]" />
+                  <span>
+                    {isZh
+                      ? "Bot 离线 L1 置顶便签（每行 1 条，远端 Hindsight 断网时依然 100% 注入）"
+                      : "Bot Offline L1 Pinned Notes (1 per line, always injected even offline)"}
+                  </span>
+                </label>
+                <textarea
+                  id={`${idPrefix}-pinned-notes`}
+                  rows={3}
+                  value={security.pinnedNotes.join("\n")}
+                  onChange={(e) =>
+                    onSecurityChange({
+                      ...security,
+                      pinnedNotes: e.target.value
+                        .split(/\r?\n/)
+                        .map((line) => line.trim())
+                        .filter(Boolean)
+                        .slice(0, 12),
+                    })
+                  }
+                  placeholder={
+                    isZh
+                      ? "例如：\n始终结论先行，代码路径保留原文\n禁止未经确认执行 git push 或删除文件"
+                      : "e.g.\nAlways lead with conclusions\nNever run destructive commands without approval"
+                  }
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                />
+              </div>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

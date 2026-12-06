@@ -11,9 +11,15 @@ import { HindsightBankWorkbench } from "./HindsightBankWorkbench.tsx";
 
 interface ProjectHindsightPanelProps {
   project: Project;
+  pinnedLocalContents?: ReadonlySet<string>;
+  onPinToLocal?: (input: { text: string; titleHint?: string }) => Promise<void> | void;
 }
 
-export function ProjectHindsightPanel({ project }: ProjectHindsightPanelProps) {
+export function ProjectHindsightPanel({
+  project,
+  pinnedLocalContents,
+  onPinToLocal,
+}: ProjectHindsightPanelProps) {
   const { t } = useTranslation();
   const ltmConfig = useAppStore((s) => s.config.longTermMemory);
   const updateProject = useAppStore((s) => s.updateProject);
@@ -135,6 +141,8 @@ export function ProjectHindsightPanel({ project }: ProjectHindsightPanelProps) {
         globalReady={globalReady}
         scope="project"
         scopeTag={`project:${project.id}`}
+        pinnedLocalContents={pinnedLocalContents}
+        onPinToLocal={onPinToLocal}
         onOpenSettings={() => {
           openMemoryModal(null);
           openSettings("long-term-memory");

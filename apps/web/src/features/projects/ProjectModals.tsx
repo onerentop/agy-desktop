@@ -1,5 +1,7 @@
 import {
+  buildPinnedMemoryDraftFromL2,
   type InstructionsSnapshot,
+  normalizePinnedMemoryText,
   PI_DEFAULT_SYSTEM_PROMPT,
   PI_DEFAULT_SYSTEM_PROMPT_ZH,
   PROJECT_AGENTS_MD_TEMPLATE,
@@ -20,7 +22,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -553,6 +555,32 @@ function ProjectMemoryModal() {
     setMemories(list);
   }, [projectId]);
 
+  const pinnedLocalContents = useMemo(
+    () => new Set(memories.map((m) => normalizePinnedMemoryText(m.content))),
+    [memories],
+  );
+
+  const handlePinFromHindsight = useCallback(
+    async (input: { text: string; titleHint?: string }) => {
+      if (!projectId) return;
+      const draft = buildPinnedMemoryDraftFromL2(input);
+      if (!draft) return;
+      if (pinnedLocalContents.has(normalizePinnedMemoryText(draft.content))) {
+        showToast(t("ltmAlreadyPinnedToast"), "info");
+        return;
+      }
+      await window.agyDesktop.memories.create({
+        projectId,
+        title: draft.title,
+        content: draft.content,
+        enabled: true,
+      });
+      await load();
+      showToast(t("ltmPinnedToLocalToast"), "success");
+    },
+    [projectId, pinnedLocalContents, load, showToast, t],
+  );
+
   useEffect(() => {
     if (projectId) {
       setQuery("");
@@ -635,13 +663,18 @@ function ProjectMemoryModal() {
           <button
             type="button"
             onClick={() => setMemoryTab("local")}
-            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               memoryTab === "local"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
                 : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
             }`}
           >
-            {t("ltmModalTabLocal")}
+            <span>{t("ltmModalTabLocal")}</span>
+            {memories.length > 0 && (
+              <span className="rounded-full bg-[var(--bg-surface)] px-1.5 py-px font-mono text-[10px] text-[var(--text-secondary)]">
+                {memories.length}
+              </span>
+            )}
           </button>
           <button
             type="button"
@@ -661,7 +694,11 @@ function ProjectMemoryModal() {
 
         <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
           {memoryTab === "hindsight" && project ? (
-            <ProjectHindsightPanel project={project} />
+            <ProjectHindsightPanel
+              project={project}
+              pinnedLocalContents={pinnedLocalContents}
+              onPinToLocal={handlePinFromHindsight}
+            />
           ) : (
             <>
               <div className="flex items-center gap-2">

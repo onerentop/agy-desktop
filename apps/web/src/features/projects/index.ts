@@ -1,5 +1,9 @@
 export { BotActivityInboxModal } from "./BotActivityInboxModal.tsx";
-export { BotCapabilitiesFields } from "./BotCapabilitiesFields.tsx";
+export {
+  BotCapabilitiesFields,
+  type BotSecurityDraft,
+  DEFAULT_BOT_SECURITY_DRAFT,
+} from "./BotCapabilitiesFields.tsx";
 export { BotImportModal } from "./BotImportModal.tsx";
 export {
   BotCardExportButtons,

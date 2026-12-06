@@ -18,7 +18,11 @@ import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { useAppStore } from "../../stores/appStore.ts";
-import { BotCapabilitiesFields } from "./BotCapabilitiesFields.tsx";
+import {
+  BotCapabilitiesFields,
+  type BotSecurityDraft,
+  DEFAULT_BOT_SECURITY_DRAFT,
+} from "./BotCapabilitiesFields.tsx";
 import { BotImportModal } from "./BotImportModal.tsx";
 import { portableCardToMemoryBot } from "./BotPortabilityActions.tsx";
 
@@ -48,6 +52,7 @@ export function CreateBotModal() {
   const [modelId, setModelId] = useState<string | null>(null);
   const [enabledMcpServers, setEnabledMcpServers] = useState<string[] | null>(null);
   const [enabledSkills, setEnabledSkills] = useState<string[] | null>(null);
+  const [security, setSecurity] = useState<BotSecurityDraft>({ ...DEFAULT_BOT_SECURITY_DRAFT });
   const [selectedTemplateId, setSelectedTemplateId] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [generatingAi, setGeneratingAi] = useState(false);
@@ -82,6 +87,7 @@ export function CreateBotModal() {
     setModelId(null);
     setEnabledMcpServers(null);
     setEnabledSkills(null);
+    setSecurity({ ...DEFAULT_BOT_SECURITY_DRAFT });
     setSelectedTemplateId(null);
     setGeneratingAi(false);
     setAutoFilled(false);
@@ -279,6 +285,10 @@ export function CreateBotModal() {
         modelId,
         enabledSkills,
         enabledMcpServers,
+        maxPermissionMode: security.maxPermissionMode,
+        allowBuiltinMcp: security.allowBuiltinMcp,
+        sandboxPolicy: security.sandboxPolicy,
+        pinnedNotes: security.pinnedNotes,
         pinned,
         isDefault: false,
         createdAt: now,
@@ -583,6 +593,8 @@ export function CreateBotModal() {
             onEnabledMcpServersChange={setEnabledMcpServers}
             enabledSkills={enabledSkills}
             onEnabledSkillsChange={setEnabledSkills}
+            security={security}
+            onSecurityChange={setSecurity}
           />
 
           <div className="flex flex-wrap items-center gap-4">

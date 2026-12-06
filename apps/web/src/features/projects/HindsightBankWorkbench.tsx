@@ -1,9 +1,24 @@
-import type {
-  LongTermMemoryMentalModel,
-  LongTermMemoryRecallItem,
-  LongTermMemoryReflectResult,
+import {
+  type LongTermMemoryBankHealth,
+  type LongTermMemoryMentalModel,
+  type LongTermMemoryRecallItem,
+  type LongTermMemoryReflectResult,
+  normalizePinnedMemoryText,
 } from "@agy-desktop/shared";
-import { Brain, Plus, RefreshCw, Search, Settings, Sparkles, Trash2 } from "lucide-react";
+import {
+  AlertTriangle,
+  Brain,
+  Check,
+  Clock,
+  Loader2,
+  Pin,
+  Plus,
+  RefreshCw,
+  Search,
+  Settings,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -14,6 +29,8 @@ interface HindsightBankWorkbenchProps {
   scope: "bot" | "project";
   scopeTag?: string;
   reflectPlaceholder?: string;
+  pinnedLocalContents?: ReadonlySet<string>;
+  onPinToLocal?: (input: { text: string; titleHint?: string }) => Promise<void> | void;
   onOpenSettings: () => void;
 }
 
@@ -29,19 +46,24 @@ export function HindsightBankWorkbench({
   scope,
   scopeTag,
   reflectPlaceholder,
+  pinnedLocalContents,
+  onPinToLocal,
   onOpenSettings,
 }: HindsightBankWorkbenchProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? "zh-CN").toLowerCase().startsWith("zh");
   const showToast = useAppStore((s) => s.showToast);
 
   const [query, setQuery] = useState("");
   const [subTab, setSubTab] = useState<"browse" | "reflect" | "models">("browse");
   const [loading, setLoading] = useState(false);
   const [items, setItems] = useState<LongTermMemoryRecallItem[]>([]);
+  const [bankHealth, setBankHealth] = useState<LongTermMemoryBankHealth | null>(null);
   const [reflectQuery, setReflectQuery] = useState("");
   const [reflectResult, setReflectResult] = useState<LongTermMemoryReflectResult | null>(null);
   const [models, setModels] = useState<LongTermMemoryMentalModel[]>([]);
   const [refreshingModelId, setRefreshingModelId] = useState<string | null>(null);
+  const [pinningKey, setPinningKey] = useState<string | null>(null);
 
   // Manual Retain form state
   const [addingMemory, setAddingMemory] = useState(false);
@@ -64,8 +86,17 @@ export function HindsightBankWorkbench({
     setItems([]);
     setModels([]);
     setReflectResult(null);
+    setBankHealth(null);
     setLoading(false);
   }, [bankId]);
+
+  const loadBankHealth = useCallback(async () => {
+    if (!globalReady || !bankId) return;
+    const res = await window.agyDesktop.longTermMemory.getBankHealth({ bankId }).catch(() => null);
+    if (res && res.bankId === bankId) {
+      setBankHealth(res);
+    }
+  }, [globalReady, bankId]);
 
   const loadMemories = useCallback(
     async (searchText: string) => {
@@ -121,12 +152,13 @@ export function HindsightBankWorkbench({
 
   useEffect(() => {
     if (!globalReady || !bankId) return;
+    void loadBankHealth();
     if (subTab === "browse") {
       void loadMemories("");
     } else if (subTab === "models") {
       void loadMentalModels();
     }
-  }, [globalReady, bankId, subTab, loadMemories, loadMentalModels]);
+  }, [globalReady, bankId, subTab, loadBankHealth, loadMemories, loadMentalModels]);
 
   const handleManualRetain = async () => {
     const content = newMemoryContent.trim();
@@ -196,6 +228,18 @@ export function HindsightBankWorkbench({
     }
   };
 
+  const handlePinToLocal = async (key: string, input: { text: string; titleHint?: string }) => {
+    if (!onPinToLocal) return;
+    setPinningKey(key);
+    try {
+      await onPinToLocal(input);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setPinningKey((prev) => (prev === key ? null : prev));
+    }
+  };
+
   const handleRefreshModel = async (modelId: string) => {
     setRefreshingModelId(modelId);
     try {
@@ -239,6 +283,41 @@ export function HindsightBankWorkbench({
 
   return (
     <div className="flex flex-col gap-3">
+      {/* Remote Bank Health / Extraction Failure Backlog Banner */}
+      {bankHealth && (bankHealth.failedCount > 0 || bankHealth.lastRetainError) && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-[11.5px] text-[var(--status-danger)]"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+          <div className="min-w-0 flex-1">
+            <div className="font-semibold">
+              {isZh
+                ? `记忆抽取异常：远端失败 ${bankHealth.failedCount} 条${bankHealth.pendingCount > 0 ? `，排队中 ${bankHealth.pendingCount} 条` : ""}`
+                : `Memory extraction degraded: ${bankHealth.failedCount} failed${bankHealth.pendingCount > 0 ? `, ${bankHealth.pendingCount} pending` : ""}`}
+            </div>
+            {(bankHealth.recentError || bankHealth.lastRetainError) && (
+              <div className="mt-0.5 break-all font-mono text-[10.5px] opacity-90">
+                {bankHealth.recentError || bankHealth.lastRetainError}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+      {bankHealth &&
+        bankHealth.failedCount === 0 &&
+        !bankHealth.lastRetainError &&
+        bankHealth.pendingCount > 0 && (
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[11px] text-[var(--text-secondary)]">
+            <Clock className="h-3.5 w-3.5 shrink-0 text-[var(--status-accent)]" />
+            <span>
+              {isZh
+                ? `Hindsight 后台正在异步抽取 ${bankHealth.pendingCount} 条记忆…`
+                : `Hindsight is asynchronously extracting ${bankHealth.pendingCount} memory batch(es)…`}
+            </span>
+          </div>
+        )}
+
       {/* Sub-tabs: Browse/Recall | Reflect | Mental Models */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] pb-2">
         <div className="flex items-center gap-1">
@@ -355,30 +434,60 @@ export function HindsightBankWorkbench({
             </div>
           ) : (
             <div className="flex max-h-64 flex-col gap-1.5 overflow-y-auto pr-1">
-              {items.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
-                >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs text-[var(--text-primary)]">{item.text}</div>
-                    <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-                      <span>{item.type}</span>
-                      {item.occurredStart && <span>· {item.occurredStart.slice(0, 10)}</span>}
-                      {item.score != null && <span>· {item.score.toFixed(2)}</span>}
+              {items.map((item) => {
+                const isPinned =
+                  pinnedLocalContents?.has(normalizePinnedMemoryText(item.text)) ?? false;
+                const isPinning = pinningKey === item.id;
+                return (
+                  <div
+                    key={item.id}
+                    className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-3 py-2"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs text-[var(--text-primary)]">{item.text}</div>
+                      <div className="mt-1 flex flex-wrap items-center gap-1.5 font-mono text-[10px] text-[var(--text-muted)]">
+                        <span>{item.type}</span>
+                        {item.occurredStart && <span>· {item.occurredStart.slice(0, 10)}</span>}
+                        {item.score != null && <span>· {item.score.toFixed(2)}</span>}
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1">
+                      {onPinToLocal && (
+                        <button
+                          type="button"
+                          disabled={isPinned || isPinning}
+                          onClick={() => void handlePinToLocal(item.id, { text: item.text })}
+                          title={isPinned ? t("ltmPinnedToLocalBtn") : t("ltmPinToLocalTitle")}
+                          aria-label={isPinned ? t("ltmPinnedToLocalBtn") : t("ltmPinToLocalTitle")}
+                          className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                            isPinned
+                              ? "bg-[var(--status-success)]/12 text-[var(--status-success)]"
+                              : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                          }`}
+                        >
+                          {isPinning ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : isPinned ? (
+                            <Check className="h-3 w-3" />
+                          ) : (
+                            <Pin className="h-3 w-3" />
+                          )}
+                          <span>{isPinned ? t("ltmPinnedToLocalBtn") : t("ltmPinToLocalBtn")}</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => void handleInvalidate(item.id)}
+                        title={t("ltmInvalidateTitle")}
+                        aria-label={t("ltmInvalidateTitle")}
+                        className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)]"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleInvalidate(item.id)}
-                    title={t("ltmInvalidateTitle")}
-                    aria-label={t("ltmInvalidateTitle")}
-                    className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--status-danger-soft)] hover:text-[var(--status-danger)]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </button>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -411,6 +520,45 @@ export function HindsightBankWorkbench({
           </div>
           {reflectResult && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3 text-xs text-[var(--text-primary)]">
+              {onPinToLocal && reflectResult.text.trim() && (
+                <div className="mb-2 flex justify-end">
+                  {(() => {
+                    const reflectPinned =
+                      pinnedLocalContents?.has(normalizePinnedMemoryText(reflectResult.text)) ??
+                      false;
+                    const reflectPinning = pinningKey === "reflect";
+                    return (
+                      <button
+                        type="button"
+                        disabled={reflectPinned || reflectPinning}
+                        onClick={() =>
+                          void handlePinToLocal("reflect", {
+                            text: reflectResult.text,
+                            titleHint: reflectQuery.trim() || undefined,
+                          })
+                        }
+                        title={reflectPinned ? t("ltmPinnedToLocalBtn") : t("ltmPinToLocalTitle")}
+                        className={`inline-flex items-center gap-1 rounded-md px-2 py-1 text-[10.5px] font-medium transition-colors ${
+                          reflectPinned
+                            ? "bg-[var(--status-success)]/12 text-[var(--status-success)]"
+                            : "border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-45"
+                        }`}
+                      >
+                        {reflectPinning ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : reflectPinned ? (
+                          <Check className="h-3 w-3" />
+                        ) : (
+                          <Pin className="h-3 w-3" />
+                        )}
+                        <span>
+                          {reflectPinned ? t("ltmPinnedToLocalBtn") : t("ltmPinToLocalBtn")}
+                        </span>
+                      </button>
+                    );
+                  })()}
+                </div>
+              )}
               <div className="whitespace-pre-wrap leading-relaxed">{reflectResult.text}</div>
               {reflectResult.basedOn.length > 0 && (
                 <div className="mt-2.5 border-t border-[var(--border-subtle)] pt-2">

@@ -41,6 +41,8 @@ import {
   BotCardExportButtons,
   BotImportModal,
   BotListPortabilityButtons,
+  type BotSecurityDraft,
+  DEFAULT_BOT_SECURITY_DRAFT,
   portableCardToMemoryBot,
 } from "../projects/index.ts";
 
@@ -83,6 +85,9 @@ export function LongTermMemorySection() {
   const [botModelId, setBotModelId] = useState<string | null>(null);
   const [botEnabledMcpServers, setBotEnabledMcpServers] = useState<string[] | null>(null);
   const [botEnabledSkills, setBotEnabledSkills] = useState<string[] | null>(null);
+  const [botSecurity, setBotSecurity] = useState<BotSecurityDraft>({
+    ...DEFAULT_BOT_SECURITY_DRAFT,
+  });
   const [syncingBotId, setSyncingBotId] = useState<string | null>(null);
   const [generatingBotDraft, setGeneratingBotDraft] = useState(false);
   const [botAutoFilled, setBotAutoFilled] = useState(false);
@@ -239,6 +244,7 @@ export function LongTermMemorySection() {
       setBotModelId(null);
       setBotEnabledMcpServers(null);
       setBotEnabledSkills(null);
+      setBotSecurity({ ...DEFAULT_BOT_SECURITY_DRAFT });
       botPromptTouchedRef.current = false;
       botMissionTouchedRef.current = false;
       botStartersTouchedRef.current = false;
@@ -261,6 +267,12 @@ export function LongTermMemorySection() {
       setBotModelId(target.modelId ?? null);
       setBotEnabledMcpServers(target.enabledMcpServers ? [...target.enabledMcpServers] : null);
       setBotEnabledSkills(target.enabledSkills ? [...target.enabledSkills] : null);
+      setBotSecurity({
+        maxPermissionMode: target.maxPermissionMode ?? null,
+        allowBuiltinMcp: target.allowBuiltinMcp ?? true,
+        sandboxPolicy: target.sandboxPolicy ?? "inherit",
+        pinnedNotes: [...(target.pinnedNotes ?? [])],
+      });
       botPromptTouchedRef.current = true;
       botMissionTouchedRef.current = true;
       botStartersTouchedRef.current = true;
@@ -401,6 +413,7 @@ export function LongTermMemorySection() {
         modelId: botModelId,
         enabledSkills: botEnabledSkills,
         enabledMcpServers: botEnabledMcpServers,
+        ...botSecurity,
         pinned: botPinned,
         isDefault: false,
         createdAt: now,
@@ -423,6 +436,7 @@ export function LongTermMemorySection() {
               modelId: botModelId,
               enabledSkills: botEnabledSkills,
               enabledMcpServers: botEnabledMcpServers,
+              ...botSecurity,
               memoryEnabled: botMemoryEnabled,
               pinned: botPinned,
               updatedAt: now,
@@ -673,6 +687,7 @@ export function LongTermMemorySection() {
             [
               ["autoRecall", "ltmAutoRecallLabel", "ltmAutoRecallDesc"],
               ["autoRetain", "ltmAutoRetainLabel", "ltmAutoRetainDesc"],
+              ["retainScheduledTurns", "ltmRetainScheduledLabel", "ltmRetainScheduledDesc"],
               ["mcpToolsEnabled", "ltmMcpToolsLabel", "ltmMcpToolsDesc"],
               ["injectMentalModels", "ltmMentalModelsLabel", "ltmMentalModelsDesc"],
             ] as const
@@ -1125,6 +1140,8 @@ export function LongTermMemorySection() {
                 onEnabledMcpServersChange={setBotEnabledMcpServers}
                 enabledSkills={botEnabledSkills}
                 onEnabledSkillsChange={setBotEnabledSkills}
+                security={botSecurity}
+                onSecurityChange={setBotSecurity}
               />
             </div>
 

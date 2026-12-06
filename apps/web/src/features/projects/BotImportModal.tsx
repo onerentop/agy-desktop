@@ -22,6 +22,7 @@ export function BotImportModal({ open, onClose, onFillForm, onImportBots }: BotI
     .startsWith("zh")
     ? "zh-CN"
     : "en-US";
+  const isZh = localeTag === "zh-CN";
 
   const dialogRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -245,6 +246,34 @@ export function BotImportModal({ open, onClose, onFillForm, onImportBots }: BotI
             <div className="flex items-start gap-2 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2 text-xs text-[var(--status-danger)]">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span>{parsed.error}</span>
+            </div>
+          )}
+
+          {/* Static Security Risk Findings */}
+          {parsed?.ok && parsed.securityWarnings.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-xl border border-[var(--status-danger-border)] bg-[var(--status-danger-soft)] px-3 py-2.5 text-xs text-[var(--status-danger)]">
+              <div className="flex items-center gap-1.5 font-semibold">
+                <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                <span>
+                  {isZh
+                    ? `静态安全扫描发现 ${parsed.securityWarnings.length} 处高危/可疑指令特征，请务必核对后再导入：`
+                    : `Static security scan detected ${parsed.securityWarnings.length} suspicious pattern(s) — review carefully before importing:`}
+                </span>
+              </div>
+              <ul className="space-y-1 pl-5 text-[11px] list-disc">
+                {parsed.securityWarnings.map((w) => (
+                  <li key={`${w.botName}:${w.code}:${w.excerpt}`}>
+                    <span className="font-mono font-semibold uppercase">[{w.severity}]</span>{" "}
+                    <span>{w.botName}: </span>
+                    <span>{w.message}</span>
+                    {w.excerpt && (
+                      <code className="ml-1 rounded bg-[var(--bg-surface)] px-1 py-px font-mono text-[10.5px]">
+                        {w.excerpt}
+                      </code>
+                    )}
+                  </li>
+                ))}
+              </ul>
             </div>
           )}
 
