@@ -24,7 +24,8 @@ English | [简体中文](./README.zh-CN.md)
   - **4-Tier Memory Controls**: L0 global self-hosted Hindsight endpoint (`SecretStore`-encrypted Bearer token), L1 per-Bot isolated memory banks, L2 per-project opt-in switches with optional read-only default Bot preference sharing, and L3 per-session pause/incognito mode.
   - **Prompt-Cache-Friendly Two-Tier Injection & Dynamic MCP Tools**: Caches static Mental Models on turn 1 (`baseUrl::bankId`), fuses per-turn multi-bank semantic recall into the user turn prefix, and dynamically exposes `memory_recall`, `memory_retain`, and `memory_reflect` MCP tools in both Electron Desktop and standalone headless `agy-server` modes.
   - **Multi-Bot Workspaces, Security Boundaries & Glass-Box Attribution**: Includes 5 structured bilingual persona templates (with auto-filled starter prompts), instant L1 auto-filled prompts + one-click **AI Generate** when creating custom Bots, per-Bot ACP backend/model, MCP/Skill allowlists, hard permission ceilings (`maxPermissionMode`), workspace sandbox policies (`read-only` / `worktree`), independent built-in `agy-browser` isolation, always-on offline L1 `pinnedNotes`, Hindsight Disposition presets/sliders, one-click **L2 → L1 memory pinning**, remote Bank extraction failure/backlog health banners, per-Bot token/cost attribution, and expandable chat bubble attribution badges across Desktop and Mobile.
-  - **Proactive Bot Routines, Heartbeat `NO_REPLY`, IM Channels, Multi-Bot Group Rooms & `SOUL.md` Portability**: Bind scheduled Cron/daily routines directly to any Bot with default scheduled-memory gating (`retainScheduledTurns: false`), Heartbeat `NO_REPLY` silent suppression, proactive Desktop/Mobile notifications & Feishu/Telegram push alerts, and a unified Activity Inbox; route Feishu & Telegram chats to a default Bot (with live `/bot` switching); spin up multi-Bot group chat rooms with `@all` / `@Bot` sequential relay discussions; and import/export sanitized Bot JSON cards/bundles or OpenClaw-compatible `SOUL.md` files with static security risk scanning across Desktop and Mobile.
+  - **Proactive Bot Routines, Heartbeat `NO_REPLY`, IM Channels, Multi-Bot Group Rooms & `SOUL.md` Portability**: Bind scheduled Cron/daily routines directly to any Bot with default scheduled-memory gating (`retainScheduledTurns: false`), Heartbeat `NO_REPLY` silent suppression, proactive Desktop/Mobile notifications & persisted Feishu/Telegram push alerts, and a unified Activity Inbox; route Feishu & Telegram chats to a default Bot (with live `/bot` switching); spin up multi-Bot group chat rooms with `@all` / `@Bot` sequential relay discussions; and import/export sanitized Bot JSON cards/bundles or OpenClaw-compatible `SOUL.md` files (with bidirectional `## Pinned Notes` and static security risk scanning) across Desktop and Mobile.
+  - **Local Knowledge Bases, Bot-to-Bot Delegation (`ask_bot`), Google A2A Cards, Skill Distillation & Event Triggers**: Mount local document folders/files (`.md`/`.txt`/`.pdf`/`.json`/`.csv`/`.yaml`/`.html`) per Bot for on-demand turn injection & `bot_knowledge_search` MCP retrieval; let Bots consult peer specialists autonomously via `list_available_bots` & `ask_bot` (with depth caps and monotonic permission clamping) and publish standard sanitized Google A2A discovery endpoints (`/.well-known/agent-card.json` & `/.well-known/agent-cards.json`) plus one-click A2A Card export/copy; distill any session into a reusable `~/.agents/skills/<slug>/SKILL.md` from Desktop or Mobile; and trigger Bots from external HTTP webhooks (`POST /api/webhooks/bot/:triggerId` with per-trigger encrypted secret / HMAC-SHA256 auth) or local file-change watchers.
 - **Multi-Agent Orchestration**: Built-in specialist subagents (`explorer`, `fixer`, `debugger`, `code-reviewer`, `ui-designer`, `test-runner`) with live worker topology graphs and parallel task delegation.
 - **Native Rust Host Core (`crates/host-core`)**: Local SQLite persistence, fast workspace indexing, audit trail logging, and OS-native automation primitives.
 - **Guarded Computer Use Engine & External Chrome CDP**:
@@ -43,7 +44,7 @@ flowchart LR
     UI["Desktop / Web UI (apps/web + apps/desktop)"] <--> Server["Control-Plane Server (apps/server)"]
     Mobile["Mobile Companion (Capacitor Android/iOS)"] <-->|"LAN WebUI / Reverse Tunnel"| Relay["Self-Hosted Relay (apps/relay)"]
     Relay <--> Server
-    Server <-->|"JSON-RPC over stdio"| Host["Rust Host Core (crates/host-core)<br/>SQLite v16 · Git · WGC/DXGI/UIA"]
+    Server <-->|"JSON-RPC over stdio"| Host["Rust Host Core (crates/host-core)<br/>SQLite v17 · Git · WGC/DXGI/UIA"]
     Server <-->|"ACP stdio + Local HTTP MCP"| ACP["Antigravity ACP Runtime (agy acp)<br/>Isolated Multi-Profile"]
     Server <-->|"REST (Optional, Opt-In)"| Hindsight["Self-Hosted Hindsight<br/>Bot & Project Memory Banks"]
     Server <-->|"Loopback 127.0.0.1 CDP"| Chrome["External Chrome / Edge"]
@@ -53,17 +54,17 @@ flowchart LR
 
 ## Monorepo Structure
 
-| Path | Description |
-| --- | --- |
-| [`apps/desktop`](./apps/desktop) | Electron 45 desktop shell assembling `@agy-desktop/server` and `@agy-desktop/web` |
-| [`apps/server`](./apps/server) | Standalone Node 22 control-plane server (`agy-server` CLI, ACP bridge, Hindsight memory & MCP) |
-| [`apps/web`](./apps/web) | React 19 + Vite + Tailwind v4 web thin client (shared by Desktop and LAN WebUI) |
-| [`apps/mobile`](./apps/mobile) | Capacitor Android & iOS companion remote app ([iOS Build Guide](./apps/mobile/IOS_BUILD.md)) |
-| [`apps/relay`](./apps/relay) | Zero-dependency Node 22 self-hosted cloud relay ([Deployment Guide](./apps/relay/README.md)) |
-| [`crates/host-core`](./crates/host-core) | Native Rust host core (SQLite v16, audit logs, workspace search, WGC/DXGI/UIA) |
-| [`packages/antigravity-acp`](./packages/antigravity-acp) | ACP runtime driver, standby pre-warm pool, profile isolation & OAuth sync |
-| [`packages/client-runtime`](./packages/client-runtime) | Cross-platform HTTP+SSE transport and unified Control-Plane RPC runtime |
-| [`packages/shared`](./packages/shared) | Shared TypeScript domain types, Zod v4 schemas, IPC & JSON-RPC contracts |
+| Path                                                     | Description                                                                                    |
+| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------- |
+| [`apps/desktop`](./apps/desktop)                         | Electron 45 desktop shell assembling `@agy-desktop/server` and `@agy-desktop/web`              |
+| [`apps/server`](./apps/server)                           | Standalone Node 22 control-plane server (`agy-server` CLI, ACP bridge, Hindsight memory & MCP) |
+| [`apps/web`](./apps/web)                                 | React 19 + Vite + Tailwind v4 web thin client (shared by Desktop and LAN WebUI)                |
+| [`apps/mobile`](./apps/mobile)                           | Capacitor Android & iOS companion remote app ([iOS Build Guide](./apps/mobile/IOS_BUILD.md))   |
+| [`apps/relay`](./apps/relay)                             | Zero-dependency Node 22 self-hosted cloud relay ([Deployment Guide](./apps/relay/README.md))   |
+| [`crates/host-core`](./crates/host-core)                 | Native Rust host core (SQLite v17, audit logs, workspace search, WGC/DXGI/UIA)                 |
+| [`packages/antigravity-acp`](./packages/antigravity-acp) | ACP runtime driver, standby pre-warm pool, profile isolation & OAuth sync                      |
+| [`packages/client-runtime`](./packages/client-runtime)   | Cross-platform HTTP+SSE transport and unified Control-Plane RPC runtime                        |
+| [`packages/shared`](./packages/shared)                   | Shared TypeScript domain types, Zod v4 schemas, IPC & JSON-RPC contracts                       |
 
 ---
 
@@ -112,9 +113,10 @@ pnpm run dist:desktop
 ## Security & Safety
 
 AGY Desktop is designed with local-first, fail-closed security boundaries:
+
 - **Computer Use** is disabled by default and requires explicit step/time-bounded user leases.
 - **External CDP** binds strictly to `127.0.0.1` loopback and enforces `http://` / `https://` allowlists.
-- **Long-Term Memory (Hindsight) & Bots** are opt-in by default, encrypt Bearer API keys via OS `SecretStore`, prevent cross-origin credential forwarding and 3xx SSRF redirects, gate scheduled runs from polluting memory by default, enforce per-Bot permission ceilings (`maxPermissionMode` / `read-only` sandbox / optional built-in MCP isolation), run static prompt-injection risk scans on imported `SOUL.md`/JSON Bots, and sanitize injected/retained memory content against OWASP ASI06 prompt-injection and secret leakage.
+- **Long-Term Memory (Hindsight) & Bots** are opt-in by default, encrypt Bearer API keys and per-trigger webhook secrets via OS `SecretStore`, prevent cross-origin credential forwarding and 3xx SSRF redirects, gate scheduled runs from polluting memory by default, enforce per-Bot permission ceilings (`maxPermissionMode` / `read-only` & `worktree` sandboxes / optional built-in MCP isolation) and monotonic permission clamping on `ask_bot` delegation, verify `POST /api/webhooks/bot/:triggerId` fail-closed via constant-time secret/HMAC-SHA256 checks (64 KB cap), publish strictly sanitized A2A Agent Cards, run static prompt-injection risk scans on imported `SOUL.md`/JSON Bots, and sanitize injected/retained memory, knowledge excerpts, and distilled `SKILL.md` outputs against OWASP ASI06 prompt-injection and secret leakage.
 - Production Electron builds enable **Electron Fuses** (`runAsNode: false`, `enableCookieEncryption: true`, `onlyLoadAppFromAsar: true`).
 
 For vulnerability reporting, see [SECURITY.md](./SECURITY.md).
