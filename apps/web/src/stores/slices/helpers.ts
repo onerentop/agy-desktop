@@ -1,5 +1,6 @@
 import {
   type AppConfig,
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
   PI_DEFAULT_SYSTEM_PROMPT,
   type PrismPalette,
   type SlashCommand,
@@ -124,6 +125,7 @@ export const DEFAULT_CONFIG: AppConfig = {
     injectContextFirstTurnOnly: true,
     respectPiSystemFiles: false,
   },
+  longTermMemory: DEFAULT_LONG_TERM_MEMORY_CONFIG,
 };
 
 export function pruneRecordBySession<T>(

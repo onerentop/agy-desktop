@@ -35,6 +35,7 @@ import {
 import { ImageGenPopover } from "../ImageGenPopover.tsx";
 import { ModelPickerPopover } from "../ModelPickerPopover.tsx";
 import { PromptCachePill } from "../PromptCachePill.tsx";
+import { SessionMemoryPill } from "./SessionMemoryPill.tsx";
 
 export interface ComposerToolbarProps {
   session: Session;
@@ -419,6 +420,9 @@ export const ComposerToolbar = memo(function ComposerToolbar({
       </div>
 
       <div className="flex min-w-0 shrink items-center gap-1">
+        {/* Session Long-Term Memory Status & One-Click Pause Pill */}
+        <SessionMemoryPill session={session} disabled={isRunning} />
+
         {/* Ephemeral Prompt Cache TTL Countdown */}
         <PromptCachePill
           sessionId={session.id}

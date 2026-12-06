@@ -9,6 +9,8 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   projectEditorTarget: null,
   instructionsModalProjectId: undefined,
   memoryModalProjectId: null,
+  botMemoryModalBotId: null,
+  createBotModalOpen: false,
   sidebarWidth: 275,
   sidebarCollapsed: false,
   workPanelOpen: false,
@@ -97,6 +99,9 @@ export const createUiSlice: AppSliceCreator<UiSlice> = (set, get) => ({
   openInstructionsModal: (projectId) => set({ instructionsModalProjectId: projectId }),
 
   openMemoryModal: (projectId) => set({ memoryModalProjectId: projectId }),
+
+  openBotMemoryModal: (botId) => set({ botMemoryModalBotId: botId }),
+  openCreateBotModal: (open) => set({ createBotModalOpen: open }),
 
   setSidebarWidth: (width) => {
     if (width < 160) {

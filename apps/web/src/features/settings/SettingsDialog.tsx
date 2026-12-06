@@ -2,6 +2,7 @@ import type { HostPingResult } from "@agy-desktop/shared";
 import {
   BookOpen,
   Bot,
+  Brain,
   FileUp,
   FolderGit2,
   Globe,
@@ -35,6 +36,7 @@ import { BotChannelsSection } from "./BotChannelsSection.tsx";
 import { ComputerUseSection } from "./ComputerUseSection.tsx";
 import { ImportSessionsSection } from "./ImportSessionsSection.tsx";
 import { LanWebUiSection } from "./LanWebUiSection.tsx";
+import { LongTermMemorySection } from "./LongTermMemorySection.tsx";
 import { ModesSection } from "./ModesSection.tsx";
 import { NetworkProxySection } from "./NetworkProxySection.tsx";
 import { RemoteHostsSection } from "./RemoteHostsSection.tsx";
@@ -117,6 +119,14 @@ const NAV_ITEMS: NavItemDef[] = [
     labelKey: "tabModes",
     keywords: "custom modes execution budget turns tokens prompt 自定义 模式 预算 回合",
     icon: Zap,
+  },
+  {
+    id: "long-term-memory",
+    group: "agent",
+    labelKey: "tabLongTermMemory",
+    keywords:
+      "long term memory hindsight recall retain reflect mental model bot bank 长期记忆 记忆 助理 反思 召回",
+    icon: Brain,
   },
   {
     id: "computer-use",
@@ -446,6 +456,9 @@ export function SettingsDialog() {
 
             {/* CUSTOM MODES */}
             {activeSection === "modes" && <ModesSection />}
+
+            {/* LONG-TERM MEMORY (HINDSIGHT & BOTS) */}
+            {activeSection === "long-term-memory" && <LongTermMemorySection />}
 
             {/* SHORTCUTS (Interactive Recorder + Conflict Detection + Global Launcher) */}
             {activeSection === "shortcuts" && <ShortcutsSection />}

@@ -177,8 +177,10 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
 
   createSession: async (projectId, options) => {
     const reuseEmpty = options?.reuseEmpty ?? true;
+    const requestedBotId = options?.botId ?? null;
     const resolvedBackendId = options?.backendId ?? get().config.defaultBackendId ?? "antigravity";
     if (reuseEmpty) {
+      const targetTitle = options?.title ?? "New Session";
       const candidates = get()
         .sessions.filter(
           (s) =>
@@ -187,7 +189,8 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
             !s.parentSessionId &&
             !s.worktreePath &&
             s.projectId === projectId &&
-            s.title === "New Session" &&
+            (s.botId ?? null) === requestedBotId &&
+            (requestedBotId !== null || s.title === targetTitle) &&
             !get().runningSessions[s.id] &&
             (s.backendId ?? get().config.defaultBackendId ?? "antigravity") === resolvedBackendId,
         )
@@ -207,14 +210,21 @@ export const createSessionSlice: AppSliceCreator<SessionSlice> = (set, get) => (
 
     const cfg = get().config;
     const isAgyBackend = resolvedBackendId === "antigravity";
+    const resolvedModelId =
+      options?.modelId !== undefined
+        ? options.modelId
+        : isAgyBackend || isCustomOrchestratorModel(cfg.defaultModelId)
+          ? cfg.defaultModelId
+          : null;
     const created = await window.agyDesktop.sessions.create({
       projectId,
+      ...(options?.title ? { title: options.title } : {}),
       mode: cfg.defaultSessionMode,
       permissionMode: cfg.defaultPermissionMode,
-      modelId:
-        isAgyBackend || isCustomOrchestratorModel(cfg.defaultModelId) ? cfg.defaultModelId : null,
+      modelId: resolvedModelId,
       thoughtLevel: isAgyBackend ? cfg.defaultThoughtLevel : null,
       backendId: resolvedBackendId,
+      ...(requestedBotId ? { botId: requestedBotId } : {}),
     });
     await get().refreshProjectsAndSessions();
     await get().selectSession(created.id);

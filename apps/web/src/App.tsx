@@ -225,7 +225,9 @@ export function App() {
     (s) =>
       s.projectEditorTarget !== null ||
       s.instructionsModalProjectId !== undefined ||
-      s.memoryModalProjectId !== null,
+      s.memoryModalProjectId !== null ||
+      s.botMemoryModalBotId !== null ||
+      s.createBotModalOpen,
   );
   const hasWorktreeModalOpen = useAppStore(
     (s) => s.worktreeDeleteModalSessionId !== null || s.worktreeMergeModalSessionId !== null,
@@ -304,6 +306,16 @@ export function App() {
         if (state.memoryModalProjectId !== null) {
           ev.preventDefault();
           state.openMemoryModal(null);
+          return;
+        }
+        if (state.botMemoryModalBotId !== null) {
+          ev.preventDefault();
+          state.openBotMemoryModal(null);
+          return;
+        }
+        if (state.createBotModalOpen) {
+          ev.preventDefault();
+          state.openCreateBotModal(false);
           return;
         }
         if (state.worktreeDeleteModalSessionId !== null) {

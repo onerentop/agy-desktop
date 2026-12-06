@@ -53,6 +53,8 @@ export function PreviewTab({ suspended }: { suspended?: boolean }) {
       s.projectEditorTarget !== null ||
       s.instructionsModalProjectId !== undefined ||
       s.memoryModalProjectId !== null ||
+      s.botMemoryModalBotId !== null ||
+      s.createBotModalOpen ||
       s.worktreeMergeModalSessionId !== null ||
       s.worktreeDeleteModalSessionId !== null ||
       s.closeModalOpen ||

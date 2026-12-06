@@ -227,7 +227,7 @@ export const SessionRow = memo(function SessionRow({
                       isSelected ? "font-medium text-[var(--text-primary)]" : ""
                     }`}
                   >
-                    {sess.title}
+                    {sess.title === "New Session" ? t("newSession") : sess.title}
                   </span>
                 </div>
 

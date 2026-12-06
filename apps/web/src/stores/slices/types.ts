@@ -73,6 +73,7 @@ export type SettingsSectionId =
   | "security-rules"
   | "subagents"
   | "modes"
+  | "long-term-memory"
   | "computer-use"
   | "instructions"
   | "models-auth"
@@ -279,6 +280,9 @@ export interface ProjectSlice {
     pinned?: boolean;
     archived?: boolean;
     instructionsEnabled?: boolean;
+    longTermMemoryEnabled?: boolean;
+    longTermMemoryBankId?: string | null;
+    shareBotMemory?: boolean;
   }) => Promise<void>;
   revealProjectInFolder: (rootPath: string) => Promise<void>;
   toggleProjectCollapsed: (projectId: string) => void;
@@ -321,7 +325,13 @@ export interface SessionSlice {
   selectSession: (sessionId: string, options?: { pushHistory?: boolean }) => Promise<void>;
   createSession: (
     projectId: string | null,
-    options?: { reuseEmpty?: boolean; backendId?: string | null },
+    options?: {
+      reuseEmpty?: boolean;
+      backendId?: string | null;
+      botId?: string | null;
+      title?: string;
+      modelId?: string | null;
+    },
   ) => Promise<Session>;
   deleteSession: (sessionId: string) => Promise<void>;
   forkSession: (sessionId: string) => Promise<Session | null>;
@@ -337,6 +347,8 @@ export interface SessionSlice {
     fastMode?: boolean;
     titleSource?: "auto" | "user";
     customModeId?: string | null;
+    botId?: string | null;
+    memoryPaused?: boolean;
   }) => Promise<void>;
   switchSessionBackend: (sessionId: string, backendId: string) => Promise<Session>;
   setSessionSort: (sort: SessionSortMode) => void;
@@ -488,6 +500,8 @@ export interface UiSlice {
   projectEditorTarget: { mode: "create" } | { mode: "edit"; projectId: string } | null;
   instructionsModalProjectId: string | null | undefined;
   memoryModalProjectId: string | null;
+  botMemoryModalBotId: string | null;
+  createBotModalOpen: boolean;
   sidebarWidth: number;
   sidebarCollapsed: boolean;
   workPanelOpen: boolean;
@@ -536,6 +550,8 @@ export interface UiSlice {
   ) => void;
   openInstructionsModal: (projectId: string | null | undefined) => void;
   openMemoryModal: (projectId: string | null) => void;
+  openBotMemoryModal: (botId: string | null) => void;
+  openCreateBotModal: (open: boolean) => void;
   setSidebarWidth: (width: number) => void;
   resetSidebarWidth: () => void;
   toggleSidebarCollapsed: () => void;

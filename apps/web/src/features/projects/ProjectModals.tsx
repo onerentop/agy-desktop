@@ -24,6 +24,9 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { BotMemoryModal } from "./BotMemoryModal.tsx";
+import { CreateBotModal } from "./CreateBotModal.tsx";
+import { ProjectHindsightPanel } from "./ProjectHindsightPanel.tsx";
 
 function ProjectEditorModal() {
   const { t } = useTranslation();
@@ -536,6 +539,7 @@ function ProjectMemoryModal() {
   const showToast = useAppStore((s) => s.showToast);
 
   const [memories, setMemories] = useState<ProjectMemory[]>([]);
+  const [memoryTab, setMemoryTab] = useState<"local" | "hindsight">("local");
   const [query, setQuery] = useState("");
   const [editing, setEditing] = useState<ProjectMemory | "new" | null>(null);
   const [title, setTitle] = useState("");
@@ -627,139 +631,173 @@ function ProjectMemoryModal() {
           </button>
         </div>
 
-        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
-          <div className="flex items-center gap-2">
-            <div className="flex flex-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5">
-              <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={t("memorySearchPlaceholder")}
-                className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
-              />
-            </div>
-            <button
-              type="button"
-              onClick={() => openEditor("new")}
-              className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              <span>{t("memoryNew")}</span>
-            </button>
-          </div>
+        <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] px-5 py-2">
+          <button
+            type="button"
+            onClick={() => setMemoryTab("local")}
+            className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              memoryTab === "local"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            {t("ltmModalTabLocal")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setMemoryTab("hindsight")}
+            className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
+              memoryTab === "hindsight"
+                ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <span>{t("ltmModalTabHindsight")}</span>
+            {project?.longTermMemoryEnabled && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-success)]" />
+            )}
+          </button>
+        </div>
 
-          {editing && (
-            <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--ds-tile)] p-4">
-              <div className="flex flex-col gap-3">
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[var(--text-secondary)]">{t("memoryItemTitle")}</span>
+        <div className="flex flex-1 flex-col gap-3 overflow-y-auto p-5">
+          {memoryTab === "hindsight" && project ? (
+            <ProjectHindsightPanel project={project} />
+          ) : (
+            <>
+              <div className="flex items-center gap-2">
+                <div className="flex flex-1 items-center gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5">
+                  <Search className="h-3.5 w-3.5 text-[var(--text-muted)]" />
                   <input
                     type="text"
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder={t("memorySearchPlaceholder")}
+                    className="min-w-0 flex-1 bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
                   />
-                </label>
-                <label className="flex flex-col gap-1 text-xs">
-                  <span className="text-[var(--text-secondary)]">{t("memoryItemContent")}</span>
-                  <textarea
-                    rows={4}
-                    value={content}
-                    onChange={(e) => setContent(e.target.value)}
-                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] outline-none"
-                  />
-                </label>
-                <div className="flex justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setEditing(null)}
-                    className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
-                  >
-                    {t("cancel")}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!title.trim()}
-                    onClick={() => void handleSave()}
-                    className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
-                  >
-                    {t("save")}
-                  </button>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {visible.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
-              {t("memoryEmpty")}
-            </div>
-          ) : (
-            <div className="flex flex-col gap-2">
-              {visible.map((mem) => (
-                <div
-                  key={mem.id}
-                  className={`flex items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3 ${
-                    mem.enabled ? "" : "opacity-60"
-                  }`}
+                <button
+                  type="button"
+                  onClick={() => openEditor("new")}
+                  className="inline-flex items-center gap-1 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
                 >
-                  <div className="min-w-0 flex-1">
-                    <div className="text-xs font-semibold text-[var(--text-primary)]">
-                      {mem.title}
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>{t("memoryNew")}</span>
+                </button>
+              </div>
+
+              {editing && (
+                <div className="rounded-xl border border-[var(--border-strong)] bg-[var(--ds-tile)] p-4">
+                  <div className="flex flex-col gap-3">
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--text-secondary)]">{t("memoryItemTitle")}</span>
+                      <input
+                        type="text"
+                        value={title}
+                        onChange={(e) => setTitle(e.target.value)}
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none"
+                      />
+                    </label>
+                    <label className="flex flex-col gap-1 text-xs">
+                      <span className="text-[var(--text-secondary)]">{t("memoryItemContent")}</span>
+                      <textarea
+                        rows={4}
+                        value={content}
+                        onChange={(e) => setContent(e.target.value)}
+                        className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5 text-xs text-[var(--text-primary)] outline-none"
+                      />
+                    </label>
+                    <div className="flex justify-end gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(null)}
+                        className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs text-[var(--text-secondary)]"
+                      >
+                        {t("cancel")}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={!title.trim()}
+                        onClick={() => void handleSave()}
+                        className="rounded-lg bg-[var(--accent-neutral)] px-3.5 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
+                      >
+                        {t("save")}
+                      </button>
                     </div>
-                    <p className="selectable-content mt-1 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">
-                      {mem.content}
-                    </p>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1">
-                    <button
-                      type="button"
-                      title={t("edit")}
-                      onClick={() => openEditor(mem)}
-                      className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    >
-                      <Pencil className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      title={t("delete")}
-                      onClick={async () => {
-                        await window.agyDesktop.memories.delete(mem.id);
-                        await load();
-                        showToast(t("memoryDeleted"), "info");
-                      }}
-                      className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      role="switch"
-                      aria-checked={mem.enabled}
-                      onClick={async () => {
-                        await window.agyDesktop.memories.update({
-                          id: mem.id,
-                          enabled: !mem.enabled,
-                        });
-                        await load();
-                      }}
-                      className={`relative ml-1 h-5 w-9 shrink-0 rounded-full transition-colors ${
-                        mem.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
+                </div>
+              )}
+
+              {visible.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
+                  {t("memoryEmpty")}
+                </div>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {visible.map((mem) => (
+                    <div
+                      key={mem.id}
+                      className={`flex items-start justify-between gap-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3 ${
+                        mem.enabled ? "" : "opacity-60"
                       }`}
                     >
-                      <span
-                        className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
-                          mem.enabled
-                            ? "translate-x-4 bg-[var(--accent-contrast)]"
-                            : "translate-x-0 bg-[var(--bg-surface)]"
-                        }`}
-                      />
-                    </button>
-                  </div>
+                      <div className="min-w-0 flex-1">
+                        <div className="text-xs font-semibold text-[var(--text-primary)]">
+                          {mem.title}
+                        </div>
+                        <p className="selectable-content mt-1 whitespace-pre-wrap text-xs text-[var(--text-secondary)]">
+                          {mem.content}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 items-center gap-1">
+                        <button
+                          type="button"
+                          title={t("edit")}
+                          onClick={() => openEditor(mem)}
+                          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          title={t("delete")}
+                          onClick={async () => {
+                            await window.agyDesktop.memories.delete(mem.id);
+                            await load();
+                            showToast(t("memoryDeleted"), "info");
+                          }}
+                          className="rounded-lg p-1.5 text-[var(--text-secondary)] hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)]"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={mem.enabled}
+                          onClick={async () => {
+                            await window.agyDesktop.memories.update({
+                              id: mem.id,
+                              enabled: !mem.enabled,
+                            });
+                            await load();
+                          }}
+                          className={`relative ml-1 h-5 w-9 shrink-0 rounded-full transition-colors ${
+                            mem.enabled ? "bg-[var(--accent-neutral)]" : "bg-[var(--border-strong)]"
+                          }`}
+                        >
+                          <span
+                            className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
+                              mem.enabled
+                                ? "translate-x-4 bg-[var(--accent-contrast)]"
+                                : "translate-x-0 bg-[var(--bg-surface)]"
+                            }`}
+                          />
+                        </button>
+                      </div>
+                    </div>
+                  ))}
                 </div>
-              ))}
-            </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -773,6 +811,8 @@ export function ProjectModalsHost() {
       <ProjectEditorModal />
       <ProjectInstructionsModal />
       <ProjectMemoryModal />
+      <BotMemoryModal />
+      <CreateBotModal />
     </>
   );
 }

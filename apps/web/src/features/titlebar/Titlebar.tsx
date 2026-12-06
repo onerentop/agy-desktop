@@ -1,6 +1,8 @@
+import { DEFAULT_MEMORY_BOT_PROFILE } from "@agy-desktop/shared";
 import {
   ArrowLeft,
   ArrowRight,
+  Bot,
   ClipboardCopy,
   Download,
   FileCode,
@@ -79,6 +81,17 @@ export function Titlebar() {
   const showToast = useAppStore((s) => s.showToast);
 
   const activeSession = sessions.find((s) => s.id === activeSessionId) ?? null;
+  const activeBot = activeSession?.botId
+    ? ((config.longTermMemory?.bots?.length
+        ? config.longTermMemory.bots
+        : [DEFAULT_MEMORY_BOT_PROFILE]
+      ).find((b) => b.id === activeSession.botId) ?? null)
+    : null;
+  const displaySessionTitle = activeBot
+    ? activeBot.name
+    : activeSession?.title === "New Session"
+      ? t("newSession")
+      : (activeSession?.title ?? "");
   const activeProject = activeSession?.projectId
     ? (allProjects.find((p) => p.id === activeSession.projectId) ?? null)
     : null;
@@ -236,6 +249,11 @@ export function Titlebar() {
                   }}
                   className="w-60 min-w-[120px] rounded-lg bg-[var(--bg-canvas)] px-2 py-0.5 text-[12.5px] font-medium text-[var(--text-primary)] outline-none ring-1 ring-[var(--border-strong)]"
                 />
+              ) : activeBot ? (
+                <span className="inline-flex min-w-0 items-center gap-1.5 px-1.5 py-0.5 font-medium text-[var(--text-primary)]">
+                  <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--status-accent)]" />
+                  <span className="truncate">{displaySessionTitle}</span>
+                </span>
               ) : (
                 <button
                   type="button"
@@ -243,7 +261,7 @@ export function Titlebar() {
                   title={t("rename")}
                   className="truncate rounded-lg px-1.5 py-0.5 text-left font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
-                  {activeSession.title}
+                  {displaySessionTitle}
                 </button>
               )}
             </>
