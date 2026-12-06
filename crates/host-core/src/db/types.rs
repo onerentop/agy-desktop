@@ -394,6 +394,18 @@ pub struct TokenUsageProjectRow {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct TokenUsageBotRow {
+    pub bot_id: Option<String>,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub thinking_tokens: i64,
+    pub cached_read_tokens: i64,
+    pub turns: i64,
+    pub estimated_cost_usd: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenUsageStatsRow {
     pub days: i64,
     pub total_input_tokens: i64,
@@ -405,6 +417,7 @@ pub struct TokenUsageStatsRow {
     pub by_day: Vec<TokenUsageDayRow>,
     pub by_model: Vec<TokenUsageModelRow>,
     pub by_project: Vec<TokenUsageProjectRow>,
+    pub by_bot: Vec<TokenUsageBotRow>,
     pub earliest_cached_turn_at: Option<i64>,
     pub acp_session_model_map: std::collections::BTreeMap<String, String>,
 }

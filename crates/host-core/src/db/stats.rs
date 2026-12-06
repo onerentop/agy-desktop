@@ -1,6 +1,7 @@
 use super::{
     now_ms, Database, QuotaModelGroupUsageRow, QuotaSummaryStatsRow, QuotaWindowSummaryRow,
-    TokenUsageDayRow, TokenUsageModelRow, TokenUsageProjectRow, TokenUsageStatsRow,
+    TokenUsageBotRow, TokenUsageDayRow, TokenUsageModelRow, TokenUsageProjectRow,
+    TokenUsageStatsRow,
 };
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension};
@@ -23,7 +24,8 @@ impl Database {
                     t.cached_read_tokens,
                     COALESCE(s.model_id, 'default') AS model_id,
                     s.project_id,
-                    COALESCE(p.name, 'Temporary') AS project_name
+                    COALESCE(p.name, 'Temporary') AS project_name,
+                    s.bot_id
              FROM turns t
              INNER JOIN sessions s ON s.id = t.session_id
              LEFT JOIN projects p ON p.id = s.project_id
@@ -42,6 +44,7 @@ impl Database {
         let mut model_map = std::collections::BTreeMap::<String, TokenUsageModelRow>::new();
         let mut proj_map =
             std::collections::BTreeMap::<String, TokenUsageProjectRow>::new();
+        let mut bot_map = std::collections::BTreeMap::<String, TokenUsageBotRow>::new();
 
         let rows = stmt.query_map(params![cutoff_ms], |row| {
             Ok((
@@ -53,12 +56,22 @@ impl Database {
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, String>(7)?,
+                row.get::<_, Option<String>>(8)?,
             ))
         })?;
 
         for row in rows {
-            let (started_at, inp, out, think, cached_read, model_id, project_id, project_name) =
-                row?;
+            let (
+                started_at,
+                inp,
+                out,
+                think,
+                cached_read,
+                model_id,
+                project_id,
+                project_name,
+                bot_id,
+            ) = row?;
             let cost = estimate_token_cost_usd(&model_id, inp, out, think, cached_read);
             total_in += inp;
             total_out += out;
@@ -126,6 +139,31 @@ impl Database {
             proj_entry.cached_read_tokens += cached_read;
             proj_entry.turns += 1;
             proj_entry.estimated_cost_usd += cost;
+
+            if let Some(clean_bot_id) = bot_id
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(ToString::to_string)
+            {
+                let bot_entry = bot_map
+                    .entry(clean_bot_id.clone())
+                    .or_insert(TokenUsageBotRow {
+                        bot_id: Some(clean_bot_id),
+                        input_tokens: 0,
+                        output_tokens: 0,
+                        thinking_tokens: 0,
+                        cached_read_tokens: 0,
+                        turns: 0,
+                        estimated_cost_usd: 0.0,
+                    });
+                bot_entry.input_tokens += inp;
+                bot_entry.output_tokens += out;
+                bot_entry.thinking_tokens += think;
+                bot_entry.cached_read_tokens += cached_read;
+                bot_entry.turns += 1;
+                bot_entry.estimated_cost_usd += cost;
+            }
         }
 
         let earliest_cached_turn_at: Option<i64> = self
@@ -166,6 +204,12 @@ impl Database {
                 .cmp(&(a.input_tokens + a.output_tokens + a.thinking_tokens))
         });
 
+        let mut by_bot: Vec<TokenUsageBotRow> = bot_map.into_values().collect();
+        by_bot.sort_by(|a, b| {
+            (b.input_tokens + b.output_tokens + b.thinking_tokens)
+                .cmp(&(a.input_tokens + a.output_tokens + a.thinking_tokens))
+        });
+
         Ok(TokenUsageStatsRow {
             days: clamped_days,
             total_input_tokens: total_in,
@@ -177,6 +221,7 @@ impl Database {
             by_day: day_map.into_values().collect(),
             by_model,
             by_project,
+            by_bot,
             earliest_cached_turn_at,
             acp_session_model_map,
         })
