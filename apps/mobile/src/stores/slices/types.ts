@@ -17,6 +17,8 @@ import type {
   Project,
   ReviewSnapshot,
   RollbackResult,
+  ScheduledTask,
+  ScheduledTriggerResult,
   Session,
   SessionOrchestratorOverride,
   SessionTodo,
@@ -24,6 +26,7 @@ import type {
 } from "@agy-desktop/shared";
 import type { StateCreator } from "zustand";
 import type { RelayAccountSession, RelayRemoteHost } from "../../services/relayClient.ts";
+import type { CreateScheduledTaskInput } from "../../services/scheduledApi.ts";
 import type {
   ApprovalsSnapshot,
   BgOutputResponse,
@@ -259,6 +262,9 @@ export interface SessionSlice {
   listTurnSnapshots: (sessionId?: string) => Promise<ReviewSnapshot[]>;
   rollbackTurnSnapshot: (turnId: string, sessionId?: string) => Promise<RollbackResult>;
   listSessionTodos: (sessionId?: string) => Promise<SessionTodo[]>;
+  listScheduledTasks: () => Promise<ScheduledTask[]>;
+  createScheduledTask: (input: CreateScheduledTaskInput) => Promise<ScheduledTask>;
+  runScheduledTaskNow: (taskId: string) => Promise<ScheduledTriggerResult>;
 }
 
 export interface ChatSlice {

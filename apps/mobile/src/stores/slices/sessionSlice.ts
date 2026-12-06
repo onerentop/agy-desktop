@@ -11,9 +11,17 @@ import {
   type MemoryBotDisposition,
   type MemoryBotProfile,
   type Project,
+  type ScheduledTask,
+  type ScheduledTriggerResult,
   type Session,
 } from "@agy-desktop/shared";
 import { MobileApiError } from "../../services/apiClient.ts";
+import {
+  type CreateScheduledTaskInput,
+  createScheduledTaskRpc,
+  listScheduledTasksRpc,
+  runScheduledTaskNowRpc,
+} from "../../services/scheduledApi.ts";
 import {
   type CreateSessionPayload,
   DEFAULT_REMOTE_CAPABILITIES,
@@ -294,7 +302,12 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   async openOrCreateBotSession(bot: MemoryBotProfile): Promise<Session> {
     const existing = get()
       .sessions.filter(
-        (s) => !s.archived && !s.isScheduled && !s.parentSessionId && s.botId === bot.id,
+        (s) =>
+          !s.archived &&
+          !s.isScheduled &&
+          !s.parentSessionId &&
+          s.botId === bot.id &&
+          (!s.participantBotIds || s.participantBotIds.length < 2),
       )
       .sort((a, b) => b.updatedAt - a.updatedAt);
 
@@ -316,7 +329,12 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   async resetBotConversation(bot: MemoryBotProfile): Promise<Session> {
     const state = get();
     const existing = state.sessions.filter(
-      (s) => !s.archived && !s.isScheduled && !s.parentSessionId && s.botId === bot.id,
+      (s) =>
+        !s.archived &&
+        !s.isScheduled &&
+        !s.parentSessionId &&
+        s.botId === bot.id &&
+        (!s.participantBotIds || s.participantBotIds.length < 2),
     );
     for (const sess of existing) {
       const isRunning =
@@ -543,5 +561,20 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
       }));
     }
     return todos;
+  },
+
+  async listScheduledTasks(): Promise<ScheduledTask[]> {
+    const client = ensureClientForActiveHost(get);
+    return listScheduledTasksRpc(client);
+  },
+
+  async createScheduledTask(input: CreateScheduledTaskInput): Promise<ScheduledTask> {
+    const client = ensureClientForActiveHost(get);
+    return createScheduledTaskRpc(client, input);
+  },
+
+  async runScheduledTaskNow(taskId: string): Promise<ScheduledTriggerResult> {
+    const client = ensureClientForActiveHost(get);
+    return runScheduledTaskNowRpc(client, taskId);
   },
 });

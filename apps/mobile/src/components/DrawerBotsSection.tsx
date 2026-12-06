@@ -9,11 +9,13 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  Inbox,
   Loader2,
   MoreHorizontal,
   Pencil,
   Plus,
   RotateCcw,
+  Users,
   X,
 } from "lucide-react";
 import { lazy, Suspense, useCallback, useMemo, useState } from "react";
@@ -24,6 +26,8 @@ import { showToast } from "./ToastHost.tsx";
 
 const LazyBotProfileSheet = lazy(() => import("../screens/hosts/BotProfileSheet.tsx"));
 const LazyBotMemorySheet = lazy(() => import("../screens/hosts/BotMemorySheet.tsx"));
+const LazyBotInboxSheet = lazy(() => import("../screens/hosts/BotInboxSheet.tsx"));
+const LazyCreateBotGroupSheet = lazy(() => import("../screens/hosts/CreateBotGroupSheet.tsx"));
 
 interface DrawerBotsSectionProps {
   open: boolean;
@@ -43,6 +47,8 @@ export function DrawerBotsSection({
   onClose,
 }: DrawerBotsSectionProps) {
   const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const sessions = useMobileStore((s) => s.sessions);
+  const pendingApprovalCount = useMobileStore((s) => s.pendingApprovalCount);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const transcriptRunning = useMobileStore((s) => s.transcript.isRunning);
   const openOrCreateBotSession = useMobileStore((s) => s.openOrCreateBotSession);
@@ -51,6 +57,8 @@ export function DrawerBotsSection({
   const [botsExpanded, setBotsExpanded] = useState(true);
   const [editorTarget, setEditorTarget] = useState<MemoryBotProfile | "new" | null>(null);
   const [memoryTarget, setMemoryTarget] = useState<MemoryBotProfile | null>(null);
+  const [inboxOpen, setInboxOpen] = useState(false);
+  const [groupSheetOpen, setGroupSheetOpen] = useState(false);
   const [actionBot, setActionBot] = useState<MemoryBotProfile | null>(null);
   const [confirmReset, setConfirmReset] = useState(false);
   const [resetting, setResetting] = useState(false);
@@ -74,6 +82,21 @@ export function DrawerBotsSection({
         b.description.toLowerCase().includes(normalizedQuery),
     );
   }, [open, longTermMemoryConfig, normalizedQuery]);
+
+  const groupSessions = useMemo<Session[]>(() => {
+    if (!open) return [];
+    const list = sessions.filter(
+      (s) =>
+        !s.archived &&
+        !s.isScheduled &&
+        Array.isArray(s.participantBotIds) &&
+        s.participantBotIds.length >= 2,
+    );
+    const filtered = normalizedQuery
+      ? list.filter((s) => (s.title || "多 Bot 群聊").toLowerCase().includes(normalizedQuery))
+      : list;
+    return filtered.sort((a, b) => b.updatedAt - a.updatedAt);
+  }, [open, sessions, normalizedQuery]);
 
   const handleOpenBot = useCallback(
     async (bot: MemoryBotProfile) => {
@@ -111,7 +134,7 @@ export function DrawerBotsSection({
     }
   };
 
-  if (memoryBots.length === 0) return null;
+  if (memoryBots.length === 0 && groupSessions.length === 0) return null;
 
   const isActionBotRunning = Boolean(
     actionBot &&
@@ -233,11 +256,42 @@ export function DrawerBotsSection({
           )}
           <span>Bots 助理</span>
         </button>
-        <div className="flex items-center gap-1">
-          <span className="font-mono tabular-nums">{memoryBots.length}</span>
+        <div className="flex items-center gap-0.5">
+          <span className="mr-0.5 font-mono tabular-nums">{memoryBots.length}</span>
+          <button
+            type="button"
+            aria-label="新建多 Bot 群聊"
+            title="新建多 Bot 群聊"
+            onClick={() => {
+              if (!allowRemoteFullAccess) {
+                showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+                return;
+              }
+              setGroupSheetOpen(true);
+            }}
+            className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
+          >
+            <Users className="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label="Bot 动态与定时任务"
+            title="Bot 动态与定时任务"
+            onClick={() => setInboxOpen(true)}
+            className="relative inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
+          >
+            <Inbox className="h-3.5 w-3.5" />
+            {pendingApprovalCount > 0 ? (
+              <span
+                aria-hidden="true"
+                className="absolute top-1.5 right-1.5 h-1.5 w-1.5 rounded-full bg-[var(--status-warning)]"
+              />
+            ) : null}
+          </button>
           <button
             type="button"
             aria-label="新建 Bot 助理"
+            title="新建 Bot 助理"
             onClick={() => {
               if (!allowRemoteFullAccess) {
                 showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
@@ -245,7 +299,7 @@ export function DrawerBotsSection({
               }
               setEditorTarget("new");
             }}
-            className="inline-flex h-8 w-8 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
+            className="inline-flex h-9 w-9 items-center justify-center rounded-[8px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] enabled:active:scale-[0.96]"
           >
             <Plus className="h-3.5 w-3.5" />
           </button>
@@ -254,7 +308,9 @@ export function DrawerBotsSection({
       {botsExpanded ? (
         <div className="flex flex-col gap-0.5">
           {memoryBots.map((bot) => {
-            const botSessions = sessionsByBotId.get(bot.id) ?? [];
+            const botSessions = (sessionsByBotId.get(bot.id) ?? []).filter(
+              (s) => !s.participantBotIds || s.participantBotIds.length < 2,
+            );
             const isActive = botSessions.some((s) => s.id === activeSessionId);
             const ltmActive = Boolean(
               longTermMemoryConfig?.enabled &&
@@ -306,6 +362,38 @@ export function DrawerBotsSection({
               </div>
             );
           })}
+
+          {groupSessions.length > 0 ? (
+            <div className="mt-1 flex flex-col gap-0.5 border-t border-[var(--border-hairline)] pt-1.5">
+              {groupSessions.map((sess) => {
+                const isActive = sess.id === activeSessionId;
+                const count = sess.participantBotIds?.length ?? 0;
+                return (
+                  <button
+                    key={sess.id}
+                    type="button"
+                    onClick={() => {
+                      onSelectSession(sess.id);
+                      onClose();
+                    }}
+                    className={`flex min-h-[42px] w-full items-center gap-2 rounded-[10px] px-2 py-1 text-left text-[12.5px] transition-colors enabled:active:scale-[0.98] ${
+                      isActive
+                        ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    <Users className="h-3.5 w-3.5 shrink-0 text-[var(--accent-brand)]" />
+                    <span className="min-w-0 flex-1 truncate font-medium">
+                      {sess.title || "多 Bot 群聊"}
+                    </span>
+                    <span className="shrink-0 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] font-medium tabular-nums text-[var(--text-muted)]">
+                      {count}人
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : null}
         </div>
       ) : null}
 
@@ -330,6 +418,30 @@ export function DrawerBotsSection({
       {memoryTarget ? (
         <Suspense fallback={null}>
           <LazyBotMemorySheet bot={memoryTarget} onClose={() => setMemoryTarget(null)} />
+        </Suspense>
+      ) : null}
+
+      {inboxOpen ? (
+        <Suspense fallback={null}>
+          <LazyBotInboxSheet
+            onClose={() => setInboxOpen(false)}
+            onSelectSession={(sid) => {
+              onSelectSession(sid);
+              onClose();
+            }}
+          />
+        </Suspense>
+      ) : null}
+
+      {groupSheetOpen ? (
+        <Suspense fallback={null}>
+          <LazyCreateBotGroupSheet
+            onClose={() => setGroupSheetOpen(false)}
+            onCreated={(created) => {
+              onSelectSession(created.id);
+              onClose();
+            }}
+          />
         </Suspense>
       ) : null}
     </div>

@@ -498,6 +498,7 @@ export interface CreateSessionPayload {
   modelId?: string | null;
   thoughtLevel?: string | null;
   botId?: string | null;
+  participantBotIds?: string[];
   worktree?: boolean;
   worktreeBranch?: string;
 }
@@ -511,6 +512,7 @@ export interface UpdateSessionPayload {
   pinned?: boolean;
   archived?: boolean;
   botId?: string | null;
+  participantBotIds?: string[];
   memoryPaused?: boolean;
 }
 

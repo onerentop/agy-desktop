@@ -1,5 +1,9 @@
-import { extractMemoryAttributionFromPayload, type TranscriptBlock } from "@agy-desktop/shared";
-import { Check, Copy, FileText, Quote, Volume2, VolumeX } from "lucide-react";
+import {
+  extractMemoryAttributionFromPayload,
+  extractSpeakerBotFromPayload,
+  type TranscriptBlock,
+} from "@agy-desktop/shared";
+import { Bot, Check, Copy, FileText, Quote, Volume2, VolumeX } from "lucide-react";
 import { memo, useState } from "react";
 import { MarkdownView } from "../../components/MarkdownView.tsx";
 import { MobileToolImageGallery } from "../../components/MobileToolImageGallery.tsx";
@@ -131,11 +135,20 @@ export const TranscriptBlockView = memo(function TranscriptBlockView({
       }
     };
     const memoryAttribution = extractMemoryAttributionFromPayload(payload);
+    const speakerBot = extractSpeakerBotFromPayload(payload);
     return (
       <div
         data-block-id={block.id}
         className={`min-w-0 py-0.5 transition-[box-shadow,background-color] [content-visibility:auto] ${highlightRing}`}
       >
+        {speakerBot ? (
+          <div className="mb-1 flex items-center">
+            <span className="inline-flex max-w-[220px] items-center gap-1 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--accent-brand-text)]">
+              <Bot className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+              <span className="truncate">{speakerBot.botName}</span>
+            </span>
+          </div>
+        ) : null}
         {memoryAttribution ? (
           <MobileMemoryAttributionBadge attribution={memoryAttribution} />
         ) : null}

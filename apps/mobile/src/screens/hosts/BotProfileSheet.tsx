@@ -6,16 +6,19 @@ import {
   DEFAULT_MEMORY_BOT_PROFILE,
   type MemoryBotDisposition,
   type MemoryBotProfile,
+  type PortableBotCard,
   parseStarterPromptsDraft,
   previewBotBankId,
   resolveBotBankId,
 } from "@agy-desktop/shared";
 import { Bot, Check, Loader2, Sparkles, Trash2, Wand2, X } from "lucide-react";
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { showToast } from "../../components/ToastHost.tsx";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../../stores/mobileStore.ts";
+import { BotPortabilityBar } from "./BotPortabilityBar.tsx";
+import { BotRuntimeSection, parseCsvAllowlist } from "./BotRuntimeSection.tsx";
 import {
   type BotPersonaTemplate,
   MOBILE_BOT_PERSONA_TEMPLATES,
@@ -67,6 +70,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   });
   const [memoryEnabled, setMemoryEnabled] = useState(true);
   const [pinned, setPinned] = useState(false);
+  const [backendId, setBackendId] = useState("");
+  const [modelId, setModelId] = useState("");
+  const [skillsDraft, setSkillsDraft] = useState("");
+  const [mcpDraft, setMcpDraft] = useState("");
   const [activeTemplateId, setActiveTemplateId] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const [syncingBank, setSyncingBank] = useState(false);
@@ -100,6 +107,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setMemoryEnabled(true);
       setPinned(false);
+      setBackendId("");
+      setModelId("");
+      setSkillsDraft("");
+      setMcpDraft("");
       promptTouchedRef.current = false;
       missionTouchedRef.current = false;
       startersTouchedRef.current = false;
@@ -118,6 +129,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       });
       setMemoryEnabled(editingBot.memoryEnabled);
       setPinned(editingBot.pinned);
+      setBackendId(editingBot.backendId ?? "");
+      setModelId(editingBot.modelId ?? "");
+      setSkillsDraft((editingBot.enabledSkills ?? []).join(", "));
+      setMcpDraft((editingBot.enabledMcpServers ?? []).join(", "));
       promptTouchedRef.current = true;
       missionTouchedRef.current = true;
       startersTouchedRef.current = true;
@@ -179,6 +194,61 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
     setAutoFilled(false);
     showToast(`已套用「${tpl.label}」模板，可继续微调后保存`, "default");
   };
+
+  const handleImportPortableCard = (card: PortableBotCard) => {
+    setActiveTemplateId(null);
+    setName(card.name);
+    setDescription(card.description);
+    setSystemPrompt(card.systemPrompt);
+    setMission(card.mission);
+    setStarterPromptsDraft(card.starterPrompts.join("\n"));
+    setDisposition({ ...card.disposition });
+    setSkillsDraft((card.enabledSkills ?? []).join(", "));
+    setMcpDraft((card.enabledMcpServers ?? []).join(", "));
+    setMemoryEnabled(card.memoryEnabled ?? true);
+    promptTouchedRef.current = true;
+    missionTouchedRef.current = true;
+    startersTouchedRef.current = true;
+    dispTouchedRef.current = true;
+    setAutoFilled(false);
+    showToast(`已导入「${card.name}」，请核对提示词与权限后保存`, "success");
+  };
+
+  const draftBotForExport = useMemo<MemoryBotProfile | null>(() => {
+    if (isNew || !editingBot) return null;
+    return {
+      ...editingBot,
+      name: name.trim(),
+      description: description.trim(),
+      systemPrompt: systemPrompt.trim(),
+      mission: mission.trim(),
+      starterPrompts: parseStarterPromptsDraft(starterPromptsDraft),
+      disposition: { ...disposition },
+      memoryEnabled,
+      bankId: bankId.trim(),
+      backendId: backendId.trim() || null,
+      modelId: modelId.trim() || null,
+      enabledSkills: parseCsvAllowlist(skillsDraft),
+      enabledMcpServers: parseCsvAllowlist(mcpDraft),
+      pinned,
+    };
+  }, [
+    isNew,
+    editingBot,
+    name,
+    description,
+    systemPrompt,
+    mission,
+    starterPromptsDraft,
+    disposition,
+    memoryEnabled,
+    bankId,
+    backendId,
+    modelId,
+    skillsDraft,
+    mcpDraft,
+    pinned,
+  ]);
 
   const handleAiGenerateDraft = async () => {
     const trimmedName = name.trim();
@@ -290,6 +360,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         locale: "zh-CN",
       });
       const parsedStarters = parseStarterPromptsDraft(starterPromptsDraft);
+      const resolvedBackendId = backendId.trim() || null;
+      const resolvedModelId = modelId.trim() || null;
+      const resolvedSkills = parseCsvAllowlist(skillsDraft);
+      const resolvedMcp = parseCsvAllowlist(mcpDraft);
       savedBot = {
         id: makeMobileBotId(trimmedName),
         name: trimmedName,
@@ -301,8 +375,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
-        backendId: null,
-        modelId: null,
+        backendId: resolvedBackendId,
+        modelId: resolvedModelId,
+        enabledSkills: resolvedSkills,
+        enabledMcpServers: resolvedMcp,
         pinned,
         isDefault: false,
         createdAt: now,
@@ -310,6 +386,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       };
       nextBots = [...existing, savedBot];
     } else {
+      const resolvedBackendId = backendId.trim() || null;
+      const resolvedModelId = modelId.trim() || null;
+      const resolvedSkills = parseCsvAllowlist(skillsDraft);
+      const resolvedMcp = parseCsvAllowlist(mcpDraft);
       savedBot = {
         ...activeBot,
         name: trimmedName,
@@ -320,6 +400,10 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
+        backendId: resolvedBackendId,
+        modelId: resolvedModelId,
+        enabledSkills: resolvedSkills,
+        enabledMcpServers: resolvedMcp,
         pinned,
         updatedAt: now,
       };
@@ -450,6 +534,13 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
           </button>
         </div>
 
+        {/* Edit-mode Portable Export Bar */}
+        {draftBotForExport ? (
+          <div className="hairline-b shrink-0 bg-[var(--bg-surface)] px-4 py-2.5">
+            <BotPortabilityBar mode="edit" bot={draftBotForExport} />
+          </div>
+        ) : null}
+
         {/* Scrollable Form Body */}
         <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-3.5">
           {/* Quick Persona Templates */}
@@ -492,6 +583,9 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
               })}
             </div>
           </section>
+
+          {/* New-mode Portable Import Bar */}
+          {isNew ? <BotPortabilityBar mode="new" onImportCard={handleImportPortableCard} /> : null}
 
           {/* Identity Fields */}
           <section className="space-y-3">
@@ -730,6 +824,19 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
               })}
             </div>
           </section>
+
+          {/* Dedicated Engine, Model & Tool Scope */}
+          <BotRuntimeSection
+            backendId={backendId}
+            modelId={modelId}
+            skillsDraft={skillsDraft}
+            mcpDraft={mcpDraft}
+            onChangeBackendId={setBackendId}
+            onChangeModelId={setModelId}
+            onChangeSkillsDraft={setSkillsDraft}
+            onChangeMcpDraft={setMcpDraft}
+            onInputKeyDown={handleInputKeyDown}
+          />
 
           {/* Switches */}
           <section className="space-y-2">

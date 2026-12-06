@@ -100,6 +100,12 @@ export function ChatScreen({
 
   const activeProjectName = useMemo(() => {
     if (!activeSession) return null;
+    if (
+      Array.isArray(activeSession.participantBotIds) &&
+      activeSession.participantBotIds.length >= 2
+    ) {
+      return `群聊 · ${activeSession.participantBotIds.length} 位 Bot`;
+    }
     if (activeBot) return `Bot · ${activeBot.name}`;
     if (!activeSession.projectId) return "临时会话";
     return projects.find((p) => p.id === activeSession.projectId)?.name ?? "项目会话";

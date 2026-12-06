@@ -205,6 +205,9 @@ export class MobileApiClient extends MobileApiTransportBase {
       ...(input.modelId !== undefined ? { modelId: input.modelId } : {}),
       ...(input.thoughtLevel !== undefined ? { thoughtLevel: input.thoughtLevel } : {}),
       ...(input.botId !== undefined ? { botId: input.botId } : {}),
+      ...(input.participantBotIds !== undefined
+        ? { participantBotIds: input.participantBotIds }
+        : {}),
     };
     return this.requestRpcWithRestFallback<Session, Session>(
       "sessions:create",

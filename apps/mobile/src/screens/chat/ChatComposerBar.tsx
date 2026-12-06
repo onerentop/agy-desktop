@@ -96,7 +96,20 @@ export function ChatComposerBar({
   );
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
-  const isBotOnlySession = Boolean(activeBotName && !activeSession?.projectId);
+  const groupParticipantBots = useMemo(() => {
+    const ids = activeSession?.participantBotIds;
+    if (!ids || ids.length < 2) return [];
+    const cfg = longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const byId = new Map(cfg.bots.map((b) => [b.id, b]));
+    return ids.map((id) => ({
+      id,
+      name: byId.get(id)?.name ?? id,
+    }));
+  }, [activeSession?.participantBotIds, longTermMemoryConfig]);
+  const isBotGroupSession = groupParticipantBots.length >= 2;
+  const isBotOnlySession = Boolean(
+    (activeBotName || isBotGroupSession) && !activeSession?.projectId,
+  );
   const projects = useMobileStore((s) => s.projects);
   const canUploadAttachments = useMobileStore((s) => Boolean(s.capabilities.attachments));
   const canPromptQueue = useMobileStore((s) => Boolean(s.capabilities.promptQueue));
@@ -459,6 +472,19 @@ export function ChatComposerBar({
     [promptValue, setSessionDraft, draftKey, focusComposerAt],
   );
 
+  const handleInsertBotMention = useCallback(
+    (targetLabel: string) => {
+      const needsSpace = promptValue.length > 0 && !/\s$/.test(promptValue);
+      const inserted = `${needsSpace ? " " : ""}@${targetLabel} `;
+      const next = `${promptValue}${inserted}`;
+      setSessionDraft(draftKey, next);
+      setCursorPos(next.length);
+      setAssistDismissedAt(null);
+      focusComposerAt(next.length);
+    },
+    [promptValue, setSessionDraft, draftKey, focusComposerAt],
+  );
+
   const hasComposerPayload = Boolean(promptValue.trim() || readyAttachmentIds.length > 0);
   const canQueueWhileRunning = Boolean(isRunning && hasComposerPayload && canPromptQueue);
 
@@ -602,6 +628,37 @@ export function ChatComposerBar({
         />
 
         <div className="composer-porcelain mx-auto flex w-full max-w-2xl flex-col rounded-[22px] px-3 pb-2 pt-2.5 transition-colors focus-within:border-[var(--accent-brand)]">
+          {/* Multi-Bot Group Chat @Mention Chips */}
+          {isBotGroupSession ? (
+            <div
+              role="toolbar"
+              aria-label="群聊 Bot 点名"
+              className="no-scrollbar mb-2 flex items-center gap-1.5 overflow-x-auto pb-0.5"
+            >
+              <button
+                type="button"
+                disabled={!activeSessionId || sending}
+                onClick={() => handleInsertBotMention("全体")}
+                className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-accent)] bg-[var(--accent-brand-soft)] px-2.5 text-[11.5px] font-semibold text-[var(--accent-brand-text)] transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+              >
+                <AtSign className="h-3 w-3 shrink-0" />
+                <span>全体</span>
+              </button>
+              {groupParticipantBots.map((bot) => (
+                <button
+                  key={bot.id}
+                  type="button"
+                  disabled={!activeSessionId || sending}
+                  onClick={() => handleInsertBotMention(bot.name)}
+                  className="inline-flex min-h-[36px] max-w-[160px] shrink-0 items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition-colors hover:border-[var(--border-accent)] enabled:active:scale-[0.96] disabled:opacity-45"
+                >
+                  <Bot className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+                  <span className="truncate">@{bot.name}</span>
+                </button>
+              ))}
+            </div>
+          ) : null}
+
           {/* Selected Attachment Chips Strip */}
           {activeAttachments.length > 0 ? (
             <div className="no-scrollbar mb-2 flex items-center gap-2 overflow-x-auto pb-0.5">
@@ -684,9 +741,11 @@ export function ChatComposerBar({
               activeSessionId
                 ? isRunning && canPromptQueue
                   ? "运行中可继续输入，发送后自动排队…"
-                  : isBotOnlySession
-                    ? `和「${activeBotName}」聊聊，或使用 / 命令…`
-                    : "输入或语音听写指令（支持 @文件 /命令）…"
+                  : isBotGroupSession
+                    ? "输入消息，点击上方胶囊 @点名 参会 Bot…"
+                    : isBotOnlySession
+                      ? `和「${activeBotName}」聊聊，或使用 / 命令…`
+                      : "输入或语音听写指令（支持 @文件 /命令）…"
                 : "请先选择或新建会话…"
             }
             className="min-h-[34px] max-h-[132px] w-full resize-none rounded-[8px] border-0 bg-transparent px-1 py-[4px] text-[16px] leading-[1.48] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"

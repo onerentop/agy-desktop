@@ -104,6 +104,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
     fastMode: false,
     titleSource: "auto",
     customModeId: null,
+    participantBotIds: [],
     createdAt: now,
     updatedAt: now,
     ...overrides,

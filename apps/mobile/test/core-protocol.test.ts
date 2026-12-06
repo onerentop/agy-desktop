@@ -165,6 +165,7 @@ function makeSession(id: string, title = `Session ${id}`): Session {
     fastMode: false,
     titleSource: "auto",
     customModeId: null,
+    participantBotIds: [],
     createdAt: now,
     updatedAt: now,
   };
