@@ -10,6 +10,7 @@ import type {
   TeamTaskStatus,
   TranscriptBlock,
 } from "@agy-desktop/shared";
+import type { FleetGovernorService } from "../fleet/fleetGovernorService.ts";
 import type { TeamCoordinationService } from "../teamCoordinationService.ts";
 
 export const DEFAULT_WAIT_TIMEOUT_MS = 30_000;
@@ -169,6 +170,7 @@ export interface SessionOrchestrationDeps {
     projectPath: string;
     sessionTitle?: string;
     baseBranch?: string | null;
+    cloneIgnoredDeps?: boolean;
     mode?: SessionMode;
     permissionMode?: PermissionMode;
     modelId?: string | null;
@@ -178,6 +180,7 @@ export interface SessionOrchestrationDeps {
     workerRole?: string | null;
     workerTask?: string | null;
   }) => Promise<{ session: Session; isDirty?: boolean }>;
+  fleetGovernor?: FleetGovernorService;
   listTranscript: (sessionId: string) => Promise<TranscriptBlock[]>;
   sendPrompt: (input: {
     sessionId: string;

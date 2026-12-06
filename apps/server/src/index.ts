@@ -11,6 +11,7 @@ export * from "./diagnosticsLogger.ts";
 export * from "./eventTriggerService.ts";
 export * from "./extensions/skillDistiller.ts";
 export * from "./extensionsService.ts";
+export * from "./fleet/index.ts";
 export * from "./gitDeliveryService.ts";
 export * from "./headlessServer.ts";
 export * from "./hostClient.ts";

@@ -1,14 +1,21 @@
 import crypto from "node:crypto";
 import { mergeBackendConfigs } from "@agy-desktop/antigravity-acp";
-import type {
-  AppConfig,
-  CustomSubagent,
-  PermissionMode,
-  Project,
-  Session,
-  SessionMode,
+import {
+  type AppConfig,
+  type CustomSubagent,
+  DEFAULT_FLEET_CONFIG,
+  type FleetIsolationMode,
+  type FleetTaskPriority,
+  type ModelDifficultyTier,
+  type PermissionMode,
+  type Project,
+  type Session,
+  type SessionMode,
+  selectModelForDifficulty,
 } from "@agy-desktop/shared";
 import { resolveSubagentExecutionSpec } from "../builtinSubagents.ts";
+import type { FleetSlotLease } from "../fleet/fleetScheduler.ts";
+import type { WorkerReuseFingerprint } from "../fleet/workerReusePool.ts";
 import {
   asNumber,
   asPermissionMode,
@@ -40,6 +47,21 @@ export interface OrchestrationDispatchContext extends OrchestrationBarrierContex
   computeDelegationDepth(session: Session): Promise<number>;
 }
 
+function asFleetIsolationMode(raw: unknown): FleetIsolationMode | undefined {
+  if (raw === "auto" || raw === "shared" || raw === "worktree") return raw;
+  return undefined;
+}
+
+function asFleetPriority(raw: unknown): FleetTaskPriority {
+  if (raw === "urgent" || raw === "high" || raw === "medium" || raw === "low") return raw;
+  return "medium";
+}
+
+function asDifficultyTier(raw: unknown): ModelDifficultyTier | null {
+  if (raw === "fast" || raw === "balanced" || raw === "deep") return raw;
+  return null;
+}
+
 async function launchSingleDelegatedTask(
   ctx: OrchestrationDispatchContext,
   params: {
@@ -51,7 +73,8 @@ async function launchSingleDelegatedTask(
     waitMode: "wait" | "async";
     itemArgs: Record<string, unknown>;
     defaultPermissionMode?: PermissionMode;
-    defaultIsolation?: "shared" | "worktree";
+    defaultIsolation?: FleetIsolationMode;
+    defaultPriority?: FleetTaskPriority;
     releaseOneReservation: () => void;
     emitOpenWorkPanel?: boolean;
     signal?: AbortSignal;
@@ -68,11 +91,18 @@ async function launchSingleDelegatedTask(
     itemArgs,
     defaultPermissionMode,
     defaultIsolation,
+    defaultPriority,
     releaseOneReservation,
     emitOpenWorkPanel = true,
     signal,
     startCancelEpoch,
   } = params;
+  const fleet = ctx.deps.fleetGovernor;
+  const fleetCfg = cfg.fleet ?? DEFAULT_FLEET_CONFIG;
+  const priority = asFleetPriority(itemArgs.priority ?? defaultPriority);
+  const freshSession = itemArgs.freshSession === true;
+  const requestedDifficulty = asDifficultyTier(itemArgs.difficulty);
+  const preTaskId = `task_${crypto.randomUUID().slice(0, 12)}`;
 
   const isLaunchCancelled = () =>
     Boolean(signal?.aborted) ||
@@ -98,10 +128,14 @@ async function launchSingleDelegatedTask(
   let title: string;
   let modelId: string | null;
   let effectiveSubagentOverride: CustomSubagent | null;
-  let isolation: "shared" | "worktree";
-  let childSession: Session;
+  let isolation: "shared" | "worktree" = "shared";
+  let childSession!: Session;
   let worktreePath: string | null = null;
   let isWorkerRecord = false;
+  let slotLease: FleetSlotLease | null = null;
+  let releaseInPlaceClaim: () => void = () => {};
+  let reuseFingerprint: WorkerReuseFingerprint | null = null;
+  let reusedExistingSession = false;
   const requestedSubagent = asString(itemArgs.subagent)?.trim();
 
   try {
@@ -152,6 +186,20 @@ async function launchSingleDelegatedTask(
     title =
       explicitTitle ||
       (matchedSubagent ? `${matchedSubagent.name} · ${derivedTaskTitle}` : derivedTaskTitle);
+
+    // P0: Acquire Fleet scheduler slot (queues when full; borrows parent slot to prevent deadlocks)
+    if (fleet) {
+      fleet.scheduler.setPolicy(fleetCfg.policyMode, cfg.maxConcurrentWorkers);
+      slotLease = await fleet.scheduler.acquireSlot({
+        taskId: preTaskId,
+        title,
+        parentSessionId: caller.id,
+        priority,
+        allowBorrowFromParent: waitMode === "wait",
+        signal,
+      });
+    }
+
     const executionSpec = resolveSubagentExecutionSpec({
       explicitModelId: asString(itemArgs.modelId)?.trim() || null,
       subagent: matchedSubagent,
@@ -185,16 +233,31 @@ async function launchSingleDelegatedTask(
     const isTargetNonAgy = targetBackendCfg
       ? targetBackendCfg.kind !== "antigravity"
       : effectiveWorkerBackendId !== "antigravity";
+    const explicitModelId = asString(itemArgs.modelId)?.trim() || null;
     const hasExplicitCompatibleModel = Boolean(
-      asString(itemArgs.modelId)?.trim() ||
+      explicitModelId ||
         (matchedSubagent?.model?.trim() &&
           (!isTargetNonAgy || Boolean(matchedSubagent.backendId?.trim()))),
     );
     modelId = isTargetNonAgy && !hasExplicitCompatibleModel ? null : executionSpec.modelId;
-    const effectiveThoughtLevel =
+    let effectiveThoughtLevel =
       isTargetNonAgy && !hasExplicitCompatibleModel
         ? null
         : (executionSpec.thoughtLevel ?? matchedSubagent?.thoughtLevel ?? null);
+
+    // P2: Automatic model routing by task difficulty when no explicit modelId was specified
+    if (!explicitModelId && (requestedDifficulty || fleetCfg.autoRouteModelByDifficulty)) {
+      const tier = requestedDifficulty ?? "balanced";
+      const backendModels =
+        cfg.cachedBackendModels?.[effectiveWorkerBackendId] ??
+        (isTargetNonAgy ? [] : cfg.cachedModels);
+      const routed = selectModelForDifficulty(tier, backendModels);
+      if (routed) {
+        modelId = routed.modelId;
+        effectiveThoughtLevel = routed.thoughtLevel;
+      }
+    }
+
     effectiveSubagentOverride = matchedSubagent
       ? {
           ...matchedSubagent,
@@ -203,71 +266,125 @@ async function launchSingleDelegatedTask(
           backendId: effectiveWorkerBackendId,
         }
       : null;
-    isolation =
-      itemArgs.isolation === "worktree"
-        ? "worktree"
-        : itemArgs.isolation === "shared"
-          ? "shared"
-          : (defaultIsolation ?? "shared");
+
+    const requestedIsolation: FleetIsolationMode =
+      asFleetIsolationMode(itemArgs.isolation) ??
+      defaultIsolation ??
+      (fleet ? fleetCfg.defaultIsolation : "shared");
+
+    const effectiveRepoRoot = caller.worktreePath ?? callerProject?.rootPath ?? null;
+    const canCreateWorktree = Boolean(
+      caller.projectId && callerProject && ctx.deps.createWorktreeSession,
+    );
+
+    if (fleet) {
+      const isoDecision = fleet.isolation.decide({
+        taskId: preTaskId,
+        repoRoot: effectiveRepoRoot,
+        requestedIsolation,
+        canCreateWorktree,
+        mode,
+        subagentSlug: matchedSubagent?.slug ?? requestedSubagent ?? null,
+      });
+      isolation = isoDecision.resolvedIsolation;
+      releaseInPlaceClaim = isoDecision.releaseInPlaceClaim;
+    } else {
+      isolation = requestedIsolation === "worktree" ? "worktree" : "shared";
+    }
 
     if (isLaunchCancelled()) {
       throw new Error("Cancelled before child session creation");
     }
 
-    if (isolation === "worktree") {
-      if (!caller.projectId || !ctx.deps.createWorktreeSession) {
-        throw new Error(
-          "Worktree isolation requires the caller session to belong to a Git project.",
-        );
+    // P0: 60-minute Prompt-Cache warm worker reuse pool
+    reuseFingerprint = {
+      parentSessionId: caller.id,
+      backendId: effectiveWorkerBackendId,
+      cwd: effectiveRepoRoot ?? "",
+      subagentSlug: matchedSubagent?.slug ?? requestedSubagent?.toLowerCase() ?? null,
+      modelId,
+      thoughtLevel: effectiveThoughtLevel,
+      isolation,
+    };
+
+    if (fleet && fleetCfg.workerReuseEnabled && !freshSession && isolation === "shared") {
+      const claimed = fleet.reusePool.claim(reuseFingerprint);
+      if (claimed) {
+        const existingSession = await ctx.deps.getSession(claimed.sessionId).catch(() => null);
+        if (existingSession && !existingSession.archived) {
+          childSession = existingSession;
+          worktreePath = existingSession.worktreePath ?? null;
+          isWorkerRecord = true;
+          reusedExistingSession = true;
+        } else {
+          fleet.reusePool.removeSession(claimed.sessionId);
+        }
       }
-      const proj = callerProject;
-      if (!proj) {
-        throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
-      }
-      const createdWt = await ctx.deps.createWorktreeSession({
-        projectId: proj.id,
-        projectPath: proj.rootPath,
-        sessionTitle: title,
-        mode,
-        permissionMode,
-        modelId,
-        thoughtLevel: effectiveThoughtLevel,
-        backendId: effectiveWorkerBackendId,
-        parentSessionId: caller.id,
-        workerRole: role,
-        workerTask: task,
-      });
-      childSession = createdWt.session;
-      worktreePath = createdWt.session.worktreePath;
-      isWorkerRecord = true;
-    } else {
-      childSession = await ctx.deps.spawnWorkerSession({
-        parentSessionId: caller.id,
-        role,
-        task,
-        mode,
-        permissionMode,
-        modelId,
-        thoughtLevel: effectiveThoughtLevel ?? undefined,
-        backendId: effectiveWorkerBackendId,
-      });
-      if (ctx.deps.updateSessionTitle && title) {
-        await ctx.deps.updateSessionTitle(childSession.id, title).catch(() => {});
-        childSession = { ...childSession, title };
-      }
-      isWorkerRecord = true;
     }
+
+    if (!reusedExistingSession) {
+      if (isolation === "worktree") {
+        if (!caller.projectId || !ctx.deps.createWorktreeSession) {
+          throw new Error(
+            "Worktree isolation requires the caller session to belong to a Git project.",
+          );
+        }
+        const proj = callerProject;
+        if (!proj) {
+          throw new Error(`Project not found for worktree isolation: ${caller.projectId}`);
+        }
+        const createdWt = await ctx.deps.createWorktreeSession({
+          projectId: proj.id,
+          projectPath: proj.rootPath,
+          sessionTitle: title,
+          cloneIgnoredDeps: fleetCfg.cloneIgnoredDepsOnWorktree,
+          mode,
+          permissionMode,
+          modelId,
+          thoughtLevel: effectiveThoughtLevel,
+          backendId: effectiveWorkerBackendId,
+          parentSessionId: caller.id,
+          workerRole: role,
+          workerTask: task,
+        });
+        childSession = createdWt.session;
+        worktreePath = createdWt.session.worktreePath;
+        isWorkerRecord = true;
+      } else {
+        childSession = await ctx.deps.spawnWorkerSession({
+          parentSessionId: caller.id,
+          role,
+          task,
+          mode,
+          permissionMode,
+          modelId,
+          thoughtLevel: effectiveThoughtLevel ?? undefined,
+          backendId: effectiveWorkerBackendId,
+        });
+        if (ctx.deps.updateSessionTitle && title) {
+          await ctx.deps.updateSessionTitle(childSession.id, title).catch(() => {});
+          childSession = { ...childSession, title };
+        }
+        isWorkerRecord = true;
+      }
+    }
+
+    slotLease?.bindSession(childSession.id);
   } catch (err) {
+    slotLease?.release();
+    releaseInPlaceClaim();
     releaseOneReservation();
     throw err;
   }
 
-  const taskId = `task_${crypto.randomUUID().slice(0, 12)}`;
+  const taskId = preTaskId;
   const now = Date.now();
 
   // Window-A guard: if parent was stopped or MCP HTTP signal aborted while the child session
   // was being created asynchronously, seal the record as cancelled and NEVER start runTurnAndWait.
   if (isLaunchCancelled()) {
+    slotLease?.release();
+    releaseInPlaceClaim();
     const cancelReason = "Cancelled because parent session was stopped during child creation";
     const cancelledRecord: DelegatedTaskRecord = {
       taskId,
@@ -349,6 +466,17 @@ async function launchSingleDelegatedTask(
     ctx.deps.emitEvent({ type: "open_work_panel", tab: "workers" });
   }
 
+  if (fleet) {
+    fleet.conflictGuard.registerActiveSession({
+      sessionId: childSession.id,
+      title: childSession.title || title,
+      projectId: caller.projectId,
+      projectRoot: worktreePath ?? caller.worktreePath ?? callerProject?.rootPath ?? null,
+      priority,
+      startedAt: now,
+    });
+  }
+
   record.completionPromise = (async () => {
     try {
       if (ctx.cancelledTaskIds.has(taskId)) {
@@ -406,6 +534,27 @@ async function launchSingleDelegatedTask(
         record.summary = msg;
       }
     } finally {
+      slotLease?.release();
+      releaseInPlaceClaim();
+      if (fleet) {
+        fleet.conflictGuard.unregisterActiveSession(childSession.id);
+        if (
+          record.status === "completed" &&
+          !ctx.cancelledTaskIds.has(taskId) &&
+          fleetCfg.workerReuseEnabled &&
+          isolation === "shared" &&
+          reuseFingerprint
+        ) {
+          fleet.reusePool.releaseToPool({
+            fp: reuseFingerprint,
+            sessionId: childSession.id,
+            title: childSession.title || title,
+            ttlMs: fleetCfg.workerReuseTtlMinutes * 60_000,
+          });
+        } else {
+          fleet.reusePool.removeSession(childSession.id);
+        }
+      }
       record.finishedAt = record.finishedAt ?? Date.now();
       if (isWorkerRecord && !ctx.cancelledTaskIds.has(taskId)) {
         await ctx.deps
@@ -418,6 +567,7 @@ async function launchSingleDelegatedTask(
       }
       ctx.deps.emitEvent({ type: "workers_updated", parentSessionId: caller.id });
       ctx.deps.emitEvent({ type: "sessions_updated", sessionId: childSession.id });
+      ctx.deps.emitEvent({ type: "fleet_updated" });
       if (!ctx.syncWaitTaskIds.has(taskId)) {
         maybeAutoWakeParent(ctx, caller.id);
       }
@@ -451,19 +601,22 @@ export async function executeDelegateTask(
     );
   }
 
-  const waitMode: "wait" | "async" = args.mode === "async" ? "async" : "wait";
+  const waitMode: "wait" | "async" =
+    args.mode === "async" || args.background === true ? "async" : "wait";
   const timeoutMs = clampDelegateTimeout(asNumber(args.timeoutMs));
   const startCancelEpoch = ctx.getParentCancelEpoch(caller.id);
 
   const cfg = await ctx.deps.getConfig();
-  const budget = checkConcurrencyBudget({
-    activeCount: ctx.getActiveTaskCount(),
-    requestedCount: 1,
-    maxAllowed: cfg.maxConcurrentWorkers,
-    resourceLabel: "Delegated worker",
-  });
-  if (!budget.ok) {
-    throw new Error(budget.error);
+  if (!ctx.deps.fleetGovernor) {
+    const budget = checkConcurrencyBudget({
+      activeCount: ctx.getActiveTaskCount(),
+      requestedCount: 1,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Delegated worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
   }
 
   // Synchronously reserve a slot before any async/throwing validation to eliminate TOCTOU races
@@ -597,27 +750,26 @@ async function executeDelegateTaskBatch(
     );
   }
 
-  const waitMode: "wait" | "async" = topArgs.mode === "async" ? "async" : "wait";
+  const waitMode: "wait" | "async" =
+    topArgs.mode === "async" || topArgs.background === true ? "async" : "wait";
   const timeoutMs = clampDelegateTimeout(asNumber(topArgs.timeoutMs));
   const startCancelEpoch = ctx.getParentCancelEpoch(caller.id);
   const defaultPermissionMode = asPermissionMode(topArgs.permissionMode);
   const defaultBackendId = asString(topArgs.backendId)?.trim() || undefined;
-  const defaultIsolation: "shared" | "worktree" | undefined =
-    topArgs.isolation === "worktree"
-      ? "worktree"
-      : topArgs.isolation === "shared"
-        ? "shared"
-        : undefined;
+  const defaultIsolation = asFleetIsolationMode(topArgs.isolation);
+  const defaultPriority = asFleetPriority(topArgs.priority);
 
   const cfg = await ctx.deps.getConfig();
-  const budget = checkConcurrencyBudget({
-    activeCount: ctx.getActiveTaskCount(),
-    requestedCount: items.length,
-    maxAllowed: cfg.maxConcurrentWorkers,
-    resourceLabel: "Delegated worker",
-  });
-  if (!budget.ok) {
-    throw new Error(budget.error);
+  if (!ctx.deps.fleetGovernor) {
+    const budget = checkConcurrencyBudget({
+      activeCount: ctx.getActiveTaskCount(),
+      requestedCount: items.length,
+      maxAllowed: cfg.maxConcurrentWorkers,
+      resourceLabel: "Delegated worker",
+    });
+    if (!budget.ok) {
+      throw new Error(budget.error);
+    }
   }
 
   // Reserve all slots synchronously up front so concurrent callers respect maxConcurrentWorkers
@@ -711,6 +863,7 @@ async function executeDelegateTaskBatch(
           : itemArgs,
         defaultPermissionMode,
         defaultIsolation,
+        defaultPriority,
         releaseOneReservation: () => releaseSlot(idx),
         emitOpenWorkPanel: idx === 0,
         signal,

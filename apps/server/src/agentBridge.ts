@@ -137,6 +137,9 @@ export class AgentBridge {
   private readonly permissionRequestListeners = new Set<
     (request: PendingPermissionRequest) => void
   >();
+  private readonly toolCallListeners = new Set<
+    (event: Extract<AcpNormalizedEvent, { type: "tool_call" }>) => void
+  >();
   private readonly onTurnSettled?: (event: {
     sessionId: string;
     turnId: string;
@@ -243,6 +246,15 @@ export class AgentBridge {
         for (const listener of this.permissionRequestListeners) {
           try {
             listener(event.request);
+          } catch {
+            // Isolate listener errors
+          }
+        }
+      }
+      if (event.type === "tool_call" && this.toolCallListeners.size > 0) {
+        for (const listener of this.toolCallListeners) {
+          try {
+            listener(event);
           } catch {
             // Isolate listener errors
           }
@@ -1065,6 +1077,49 @@ export class AgentBridge {
       errorMessage,
       stopReason,
     );
+  }
+
+  onToolCall(
+    listener: (event: Extract<AcpNormalizedEvent, { type: "tool_call" }>) => void,
+  ): () => void {
+    this.toolCallListeners.add(listener);
+    return () => {
+      this.toolCallListeners.delete(listener);
+    };
+  }
+
+  getSessionProcessPid(sessionId: string): number | null {
+    const rt = this.getActiveTurnRuntime(sessionId) ?? this.pool.get(sessionId);
+    return rt?.hostPid ?? null;
+  }
+
+  getManagedProcessPids(): number[] {
+    const pids = new Set<number>([process.pid]);
+    for (const pid of this.pool.getAllManagedPids()) {
+      pids.add(pid);
+    }
+    return [...pids];
+  }
+
+  async recycleIdleSessionRuntime(sessionId: string): Promise<boolean> {
+    if (this.isSessionActiveOrStarting(sessionId)) return false;
+    if (!this.pool.get(sessionId)) return false;
+    await this.pool.closeSession(sessionId);
+    return true;
+  }
+
+  getPendingAttentionForSession(sessionId: string): string | null {
+    for (const entry of this.pendingPermissions.values()) {
+      if (entry.request.sessionId === sessionId) {
+        return `Pending permission: ${entry.request.toolTitle}`;
+      }
+    }
+    for (const entry of this.pendingAsks.values()) {
+      if (entry.request.sessionId === sessionId) {
+        return `Waiting for answer: ${entry.request.title}`;
+      }
+    }
+    return null;
   }
 
   async cancelTurn(sessionId: string): Promise<void> {

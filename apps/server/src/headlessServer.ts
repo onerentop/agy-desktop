@@ -27,6 +27,7 @@ import type {
 } from "./desktopHostPorts.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { ExtensionsService } from "./extensionsService.ts";
+import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
 import { createHeadlessBuiltInMcpServer } from "./headlessBuiltInMcp.ts";
 import { RustHostClient } from "./hostClient.ts";
 import { registerIpcHandlers } from "./ipc.ts";
@@ -970,6 +971,12 @@ export async function startHeadlessServer(
     persistPath: path.join(dataDir, "team-coordination.json"),
     onChanged: () => emitEvent({ type: "sessions_updated", sessionId: "" }),
   });
+  const { fleetGovernor, dispose: disposeFleetGovernor } = createFleetGovernorService({
+    host: hostClient,
+    agent: agentBridge,
+    team: teamCoordinationService,
+    emitEvent,
+  });
   const visualRenderStore = new VisualRenderStore(dataDir);
   const previewStub = createHeadlessServiceStub<DesktopPreviewManagerPort>("PreviewViewManager");
   builtInMcpServer = createHeadlessBuiltInMcpServer({
@@ -1002,6 +1009,7 @@ export async function startHeadlessServer(
     remoteSsh: remoteSshService,
     computerUse: computerUseService,
     teamCoordination: teamCoordinationService,
+    fleetGovernor,
     visualRenderStore,
     diagnosticsLogger,
     terminalService,
@@ -1054,6 +1062,11 @@ export async function startHeadlessServer(
   const stop = async (): Promise<void> => {
     if (stopPromise) return stopPromise;
     stopPromise = (async () => {
+      try {
+        disposeFleetGovernor();
+      } catch {
+        // ignore
+      }
       try {
         ipcHandles.dispose();
       } catch {

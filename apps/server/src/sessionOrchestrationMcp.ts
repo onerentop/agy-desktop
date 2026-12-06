@@ -287,6 +287,35 @@ export class SessionOrchestrationMcpService {
           return this.ok(
             await executeTeamReleaseFiles(this.getTeamContext(), callerSessionId, args),
           );
+        case "fleet_status": {
+          await this.requireLiveCaller(callerSessionId);
+          if (!this.deps.fleetGovernor) {
+            return this.ok({ available: false, message: "Fleet governor is not initialized." });
+          }
+          const includeExternalProcesses = args.includeExternalProcesses === true;
+          return this.ok(await this.deps.fleetGovernor.getSnapshot({ includeExternalProcesses }));
+        }
+        case "fleet_pause_agent": {
+          const caller = await this.requireLiveCaller(callerSessionId);
+          const targetId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+          if (!targetId) throw new Error("'sessionId' is required.");
+          if (targetId === caller.id) {
+            throw new Error("Cannot suspend the currently executing caller session itself.");
+          }
+          if (!this.deps.fleetGovernor) {
+            throw new Error("Fleet governor is not initialized.");
+          }
+          return this.ok(await this.deps.fleetGovernor.pauseAgent(targetId));
+        }
+        case "fleet_resume_agent": {
+          await this.requireLiveCaller(callerSessionId);
+          const targetId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
+          if (!targetId) throw new Error("'sessionId' is required.");
+          if (!this.deps.fleetGovernor) {
+            throw new Error("Fleet governor is not initialized.");
+          }
+          return this.ok(await this.deps.fleetGovernor.resumeAgent(targetId));
+        }
         default:
           return {
             content: [{ type: "text", text: `Unknown orchestration tool: ${name}` }],

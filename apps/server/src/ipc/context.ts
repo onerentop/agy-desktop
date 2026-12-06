@@ -21,6 +21,7 @@ import type {
 } from "../desktopHostPorts.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { ExtensionsService } from "../extensionsService.ts";
+import type { FleetGovernorService } from "../fleet/fleetGovernorService.ts";
 import type { RustHostClient } from "../hostClient.ts";
 import type { HostIpcInvokeEvent, HostIpcMain, HostWindowLike } from "../hostPlatform.ts";
 import type { IssueTrackerService } from "../issueTrackerService.ts";
@@ -81,6 +82,7 @@ export interface RegisterIpcHandlersDeps {
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;
+  fleetGovernor?: FleetGovernorService;
   visualRenderStore?: VisualRenderStore;
   diagnosticsLogger: DiagnosticsLogger;
   thoughtTranslator?: ThoughtTranslatorService;
@@ -147,6 +149,7 @@ export interface IpcHandlerContext {
   remoteSsh: RemoteSshService;
   computerUse: ComputerUseService;
   teamCoordination: TeamCoordinationService;
+  fleetGovernor?: FleetGovernorService;
   visualRenderStore?: VisualRenderStore;
   diagnosticsLogger: DiagnosticsLogger;
   defaultDataDir: string;

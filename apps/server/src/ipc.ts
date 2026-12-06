@@ -7,6 +7,7 @@ import {
 import { BotGatewayService } from "./botGatewayService.ts";
 import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
 import { EventTriggerService } from "./eventTriggerService.ts";
+import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -29,6 +30,7 @@ import {
 import { registerEventTriggerHandlers } from "./ipc/eventTriggerHandlers.ts";
 import { registerExtensionsHandlers } from "./ipc/extensionsHandlers.ts";
 import { registerFileHandlers } from "./ipc/fileHandlers.ts";
+import { registerFleetHandlers } from "./ipc/fleetHandlers.ts";
 import { registerGitReviewHandlers } from "./ipc/gitReviewHandlers.ts";
 import {
   resolveLocalImageToDataUrl,
@@ -474,6 +476,17 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   registerOrchestrationHandlers(ctx);
   registerExtensionsHandlers(ctx);
   registerEventTriggerHandlers(ctx, eventTriggers);
+  const ownedFleet = deps.fleetGovernor
+    ? null
+    : createFleetGovernorService({
+        host,
+        agent,
+        team: teamCoordination,
+      });
+  const effectiveFleetGovernor = deps.fleetGovernor ?? ownedFleet?.fleetGovernor;
+  if (effectiveFleetGovernor) {
+    registerFleetHandlers(ctx, effectiveFleetGovernor);
+  }
   registerRemoteHandlers(ctx);
   registerLongTermMemoryHandlers(ctx);
 
@@ -490,6 +503,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     prAutoFix.dispose();
     botGateway.dispose();
     eventTriggers.dispose();
+    ownedFleet?.dispose();
   };
 
   return {

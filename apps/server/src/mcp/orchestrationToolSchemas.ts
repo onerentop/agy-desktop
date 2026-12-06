@@ -54,9 +54,26 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
               },
               isolation: {
                 type: "string",
-                enum: ["shared", "worktree"],
+                enum: ["auto", "shared", "worktree"],
                 description:
-                  "'shared' (default) uses parent workspace; 'worktree' creates an isolated Git worktree.",
+                  "'auto' (default) runs in-place for read-only/sole writers and auto-upgrades to an isolated Git worktree with fast dep cloning on concurrent writes; 'shared' uses parent workspace; 'worktree' forces an isolated Git worktree.",
+              },
+              priority: {
+                type: "string",
+                enum: ["urgent", "high", "medium", "low"],
+                description:
+                  "Scheduling & file-conflict priority ('urgent' > 'high' > 'medium' > 'low'). Defaults to 'medium'.",
+              },
+              difficulty: {
+                type: "string",
+                enum: ["fast", "balanced", "deep"],
+                description:
+                  "Optional task difficulty tier for automatic model routing when modelId is omitted.",
+              },
+              freshSession: {
+                type: "boolean",
+                description:
+                  "Set true to bypass the 60-minute warm worker reuse pool and force a brand-new child session.",
               },
             },
             additionalProperties: false,
@@ -99,9 +116,31 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
         },
         isolation: {
           type: "string",
-          enum: ["shared", "worktree"],
+          enum: ["auto", "shared", "worktree"],
           description:
-            "'shared' (default) uses parent workspace; 'worktree' creates an isolated Git worktree.",
+            "'auto' (default) runs in-place for read-only/sole writers and auto-upgrades to an isolated Git worktree with fast dep cloning on concurrent writes; 'shared' uses parent workspace; 'worktree' forces an isolated Git worktree.",
+        },
+        priority: {
+          type: "string",
+          enum: ["urgent", "high", "medium", "low"],
+          description:
+            "Scheduling & file-conflict priority ('urgent' > 'high' > 'medium' > 'low'). Defaults to 'medium'.",
+        },
+        difficulty: {
+          type: "string",
+          enum: ["fast", "balanced", "deep"],
+          description:
+            "Optional task difficulty tier for automatic model routing when modelId is omitted.",
+        },
+        freshSession: {
+          type: "boolean",
+          description:
+            "Set true to bypass the 60-minute warm worker reuse pool and force a brand-new child session.",
+        },
+        background: {
+          type: "boolean",
+          description:
+            "Background clone mode: returns immediately while running asynchronously in the background and automatically delivers results back to the parent session on completion.",
         },
         mode: {
           type: "string",
@@ -437,6 +476,53 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
           type: "array",
           items: { type: "string" },
           description: "Optional subset of paths to release; omit to release all own claims.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "fleet_status",
+    description:
+      "Inspect the global Fleet scheduling pool, OS memory/CPU pressure, active/queued/frozen agents, reusable warm workers, and recent file-conflict resolutions. Use this to self-regulate concurrency under heavy load.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        includeExternalProcesses: {
+          type: "boolean",
+          description:
+            "Include unmanaged external CLI processes running on the host (default false).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "fleet_pause_agent",
+    description:
+      "Losslessly suspend a background worker session's OS process tree (SIGSTOP / NtSuspendProcess) to relieve CPU or memory pressure without losing its in-flight state.",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: {
+          type: "string",
+          description: "Target background worker sessionId to suspend.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "fleet_resume_agent",
+    description: "Resume a previously suspended/frozen agent session's OS process tree.",
+    inputSchema: {
+      type: "object",
+      required: ["sessionId"],
+      properties: {
+        sessionId: {
+          type: "string",
+          description: "Target suspended sessionId to thaw and resume.",
         },
       },
       additionalProperties: false,
