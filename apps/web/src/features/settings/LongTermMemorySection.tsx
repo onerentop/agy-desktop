@@ -272,6 +272,7 @@ export function LongTermMemorySection() {
         allowBuiltinMcp: target.allowBuiltinMcp ?? true,
         sandboxPolicy: target.sandboxPolicy ?? "inherit",
         pinnedNotes: [...(target.pinnedNotes ?? [])],
+        knowledgePaths: [...(target.knowledgePaths ?? [])],
       });
       botPromptTouchedRef.current = true;
       botMissionTouchedRef.current = true;

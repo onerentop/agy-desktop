@@ -173,6 +173,10 @@ export function CreateBotModal() {
     setDisposition({ ...card.disposition });
     setEnabledSkills(card.enabledSkills ? [...card.enabledSkills] : null);
     setEnabledMcpServers(card.enabledMcpServers ? [...card.enabledMcpServers] : null);
+    setSecurity({
+      ...DEFAULT_BOT_SECURITY_DRAFT,
+      pinnedNotes: [...(card.pinnedNotes ?? [])],
+    });
     setMemoryEnabled(card.memoryEnabled);
     promptTouchedRef.current = true;
     missionTouchedRef.current = true;
@@ -289,6 +293,7 @@ export function CreateBotModal() {
         allowBuiltinMcp: security.allowBuiltinMcp,
         sandboxPolicy: security.sandboxPolicy,
         pinnedNotes: security.pinnedNotes,
+        knowledgePaths: security.knowledgePaths,
         pinned,
         isDefault: false,
         createdAt: now,

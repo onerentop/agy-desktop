@@ -6,15 +6,19 @@ import type {
   SkillEntry,
 } from "@agy-desktop/shared";
 import {
+  BookOpen,
   Check,
   ChevronDown,
   ChevronRight,
   Cpu,
+  FolderOpen,
   Loader2,
   Pin,
   Plug,
+  Plus,
   Shield,
   Sparkles,
+  Trash2,
 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
@@ -25,6 +29,7 @@ export interface BotSecurityDraft {
   allowBuiltinMcp: boolean;
   sandboxPolicy: BotSandboxPolicy;
   pinnedNotes: string[];
+  knowledgePaths: string[];
 }
 
 export const DEFAULT_BOT_SECURITY_DRAFT: BotSecurityDraft = {
@@ -32,6 +37,7 @@ export const DEFAULT_BOT_SECURITY_DRAFT: BotSecurityDraft = {
   allowBuiltinMcp: true,
   sandboxPolicy: "inherit",
   pinnedNotes: [],
+  knowledgePaths: [],
 };
 
 export interface BotCapabilitiesFieldsProps {
@@ -78,9 +84,11 @@ export function BotCapabilitiesFields({
       (security.maxPermissionMode !== null ||
         !security.allowBuiltinMcp ||
         security.sandboxPolicy !== "inherit" ||
-        security.pinnedNotes.length > 0),
+        security.pinnedNotes.length > 0 ||
+        (security.knowledgePaths?.length ?? 0) > 0),
   );
   const [securityOpen, setSecurityOpen] = useState(hasCustomSecurity);
+  const [knowledgeInput, setKnowledgeInput] = useState("");
   const [loadingTools, setLoadingTools] = useState(false);
   const [mcpList, setMcpList] = useState<McpServer[]>([]);
   const [skillList, setSkillList] = useState<SkillEntry[]>([]);
@@ -585,6 +593,120 @@ export function BotCapabilitiesFields({
                   }
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
                 />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor={`${idPrefix}-knowledge-input`}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    <BookOpen className="h-3 w-3 text-[var(--text-muted)]" />
+                    <span>
+                      {isZh
+                        ? "专属本地知识库挂载（.md / .txt / .pdf / .json / .csv 按需检索引用）"
+                        : "Mounted Local Knowledge Base (.md / .txt / .pdf / .json / .csv)"}
+                    </span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={async () => {
+                      const picked = await window.agyDesktop.projects
+                        .pickDirectory()
+                        .catch(() => null);
+                      if (!picked) return;
+                      const current = security.knowledgePaths ?? [];
+                      if (current.includes(picked) || current.length >= 16) return;
+                      onSecurityChange({
+                        ...security,
+                        knowledgePaths: [...current, picked],
+                      });
+                    }}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <FolderOpen className="h-3 w-3" />
+                    <span>{isZh ? "选择目录" : "Pick Folder"}</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <input
+                    id={`${idPrefix}-knowledge-input`}
+                    type="text"
+                    value={knowledgeInput}
+                    onChange={(e) => setKnowledgeInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        const trimmed = knowledgeInput.trim();
+                        if (!trimmed) return;
+                        const current = security.knowledgePaths ?? [];
+                        if (!current.includes(trimmed) && current.length < 16) {
+                          onSecurityChange({
+                            ...security,
+                            knowledgePaths: [...current, trimmed],
+                          });
+                        }
+                        setKnowledgeInput("");
+                      }
+                    }}
+                    placeholder={
+                      isZh
+                        ? "粘贴本地文件夹或文档路径后回车添加，如 D:\\docs\\product-specs"
+                        : "Paste a local folder or file path and press Enter..."
+                    }
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-[11px] text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trimmed = knowledgeInput.trim();
+                      if (!trimmed) return;
+                      const current = security.knowledgePaths ?? [];
+                      if (!current.includes(trimmed) && current.length < 16) {
+                        onSecurityChange({
+                          ...security,
+                          knowledgePaths: [...current, trimmed],
+                        });
+                      }
+                      setKnowledgeInput("");
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    <Plus className="h-3 w-3" />
+                    <span>{isZh ? "添加" : "Add"}</span>
+                  </button>
+                </div>
+
+                {(security.knowledgePaths?.length ?? 0) > 0 && (
+                  <div className="mt-1.5 flex flex-col gap-1">
+                    {(security.knowledgePaths ?? []).map((kp) => (
+                      <div
+                        key={kp}
+                        className="flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1"
+                      >
+                        <span className="truncate font-mono text-[10.5px] text-[var(--text-secondary)]">
+                          {kp}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onSecurityChange({
+                              ...security,
+                              knowledgePaths: (security.knowledgePaths ?? []).filter(
+                                (item) => item !== kp,
+                              ),
+                            })
+                          }
+                          aria-label={isZh ? "移除知识库路径" : "Remove knowledge path"}
+                          className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
             </div>
           )}

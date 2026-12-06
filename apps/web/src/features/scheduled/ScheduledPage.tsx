@@ -7,7 +7,7 @@ import {
   type SessionMode,
   type SessionStrategy,
 } from "@agy-desktop/shared";
-import { ArrowLeft, Calendar, CalendarClock, ChevronDown, List, Plus } from "lucide-react";
+import { ArrowLeft, Calendar, CalendarClock, ChevronDown, List, Plus, Webhook } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
@@ -16,6 +16,7 @@ import {
   projectCalendarMonth,
 } from "../../lib/scheduleCalendar.ts";
 import { useAppStore } from "../../stores/appStore.ts";
+import { EventTriggersPanel } from "./components/EventTriggersPanel.tsx";
 import { ScheduledCalendarView } from "./components/ScheduledCalendarView.tsx";
 import { ScheduledRunHistory } from "./components/ScheduledRunHistory.tsx";
 import { ScheduledTaskForm, type SchedulePreviewState } from "./components/ScheduledTaskForm.tsx";
@@ -40,6 +41,7 @@ export function ScheduledPage() {
   const openScheduledConversation = useAppStore((s) => s.openScheduledConversation);
   const showToast = useAppStore((s) => s.showToast);
 
+  const [pageTab, setPageTab] = useState<"cron" | "events">("cron");
   const [creatingNew, setCreatingNew] = useState(false);
   const [viewMode, setViewMode] = useState<"list" | "calendar">("list");
   const [projectFilter, setProjectFilter] = useState<string>("__all__");
@@ -362,242 +364,284 @@ export function ScheduledPage() {
             </h1>
             <p className="text-[11px] text-[var(--text-muted)]">{t("scheduledSubtitle")}</p>
           </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Custom Project Filter Popover (zero native <select>) */}
-          <div ref={filterMenuRef} className="relative">
+          <div className="ml-2 flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-xs">
             <button
               type="button"
-              aria-haspopup="listbox"
-              aria-expanded={filterMenuOpen}
-              onClick={() => setFilterMenuOpen((v) => !v)}
-              className="inline-flex h-8 max-w-[190px] items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
+              onClick={() => setPageTab("cron")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
+                pageTab === "cron"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
             >
-              <span className="truncate">{currentProjectFilterLabel}</span>
-              <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              <CalendarClock className="h-3.5 w-3.5" />
+              <span>Cron 定时</span>
             </button>
-            {filterMenuOpen && (
-              <div
-                role="listbox"
-                className="absolute top-full right-0 z-40 mt-1 max-h-60 w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
+            <button
+              type="button"
+              onClick={() => setPageTab("events")}
+              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors ${
+                pageTab === "events"
+                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              <Webhook className="h-3.5 w-3.5" />
+              <span>Webhook / 文件监控</span>
+            </button>
+          </div>
+        </div>
+        {pageTab === "cron" && (
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Custom Project Filter Popover (zero native <select>) */}
+            <div ref={filterMenuRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="listbox"
+                aria-expanded={filterMenuOpen}
+                onClick={() => setFilterMenuOpen((v) => !v)}
+                className="inline-flex h-8 max-w-[190px] items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs text-[var(--text-primary)] hover:border-[var(--border-strong)]"
               >
-                {projectFilterOptions.map((opt) => (
-                  <button
-                    key={opt.value}
-                    type="button"
-                    role="option"
-                    aria-selected={opt.value === projectFilter}
-                    onClick={() => {
-                      setProjectFilter(opt.value);
-                      setFilterMenuOpen(false);
-                    }}
-                    className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
-                      opt.value === projectFilter
-                        ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
-                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <span className="truncate">{opt.label}</span>
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          {/* List / Calendar View Toggle */}
-          <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-xs">
-            <button
-              type="button"
-              onClick={() => setViewMode("list")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                viewMode === "list"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <List className="h-3.5 w-3.5" />
-              <span>{t("schedViewList")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => setViewMode("calendar")}
-              className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
-                viewMode === "calendar"
-                  ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
-                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-              }`}
-            >
-              <Calendar className="h-3.5 w-3.5" />
-              <span>{t("schedViewCalendar")}</span>
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={startNewTask}
-            className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
-          >
-            <Plus className="h-3.5 w-3.5" />
-            <span>{t("schedNewTask")}</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Run Statistics Bar (B8-SCHED-1) */}
-      <div className="grid shrink-0 grid-cols-2 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-2.5 sm:grid-cols-4">
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-          <div className="text-[10.5px] text-[var(--text-muted)]">{t("schedStatsTotalRuns")}</div>
-          <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">
-            {scheduleStats.totalRuns}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-          <div className="text-[10.5px] text-[var(--text-muted)]">{t("schedStatsSuccessRate")}</div>
-          <div className="font-mono text-sm font-semibold text-[var(--status-success)]">
-            {scheduleStats.totalRuns > 0 ? `${scheduleStats.successRatePct}%` : "—"}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-          <div className="text-[10.5px] text-[var(--text-muted)]">{t("schedStatsAvgDuration")}</div>
-          <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">
-            {scheduleStats.avgDurationMs > 0
-              ? formatDurationMs(0, scheduleStats.avgDurationMs)
-              : "—"}
-          </div>
-        </div>
-        <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
-          <div className="text-[10.5px] text-[var(--text-muted)]">{t("schedStatsFailedRuns")}</div>
-          <div className="font-mono text-sm font-semibold text-[var(--status-error)]">
-            {scheduleStats.failedRuns + scheduleStats.rejectedRuns}
-          </div>
-        </div>
-      </div>
-
-      {viewMode === "calendar" ? (
-        <ScheduledCalendarView
-          calYear={calYear}
-          calMonth={calMonth}
-          locale={config.locale}
-          nowDate={nowDate}
-          selectedDateKey={selectedDateKey}
-          calendarCells={calendarCells}
-          selectedDayCell={selectedDayCell}
-          onPrevMonth={() => {
-            const d = new Date(calYear, calMonth - 1, 1);
-            setCalYear(d.getFullYear());
-            setCalMonth(d.getMonth());
-          }}
-          onToday={() => {
-            const today = new Date();
-            setCalYear(today.getFullYear());
-            setCalMonth(today.getMonth());
-            setSelectedDateKey(formatDateKey(today));
-          }}
-          onNextMonth={() => {
-            const d = new Date(calYear, calMonth + 1, 1);
-            setCalYear(d.getFullYear());
-            setCalMonth(d.getMonth());
-          }}
-          onSelectDateKey={setSelectedDateKey}
-          onSelectPlannedTask={(taskId) => {
-            setCreatingNew(false);
-            setSelectedScheduledTaskId(taskId);
-            setViewMode("list");
-          }}
-          onRunNow={(taskId) => void handleRunNow(taskId)}
-          onOpenConversation={(taskId, sessionId) =>
-            void openScheduledConversation(taskId, sessionId)
-          }
-        />
-      ) : (
-        /* Main Split Pane (List View) */
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <ScheduledTaskList
-            tasks={filteredTasks}
-            bots={memoryBots}
-            creatingNew={creatingNew}
-            selectedTaskId={selectedTask?.id ?? null}
-            locale={config.locale}
-            onSelectTask={(taskId) => {
-              setCreatingNew(false);
-              setSelectedScheduledTaskId(taskId);
-            }}
-            onRunNow={(taskId) => void handleRunNow(taskId)}
-            onToggleTask={(task) => void handleToggleTask(task)}
-          />
-
-          {/* Right Detail / Editor + Run History */}
-          <div className="min-w-0 flex-1 overflow-y-auto p-6">
-            {!showEditor ? (
-              <div className="flex h-full flex-col items-center justify-center text-center text-xs text-[var(--text-muted)]">
-                <CalendarClock className="mb-3 h-8 w-8 opacity-40" />
-                <p>{t("schedEmpty")}</p>
-                <button
-                  type="button"
-                  onClick={startNewTask}
-                  className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                <span className="truncate">{currentProjectFilterLabel}</span>
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+              </button>
+              {filterMenuOpen && (
+                <div
+                  role="listbox"
+                  className="absolute top-full right-0 z-40 mt-1 max-h-60 w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
                 >
-                  <Plus className="h-3.5 w-3.5" />
-                  <span>{t("schedNewTask")}</span>
-                </button>
-              </div>
-            ) : (
-              <div className="mx-auto flex max-w-3xl flex-col gap-6">
-                <ScheduledTaskForm
-                  creatingNew={creatingNew}
-                  selectedTask={selectedTask}
-                  allProjects={allProjects}
-                  bots={memoryBots}
-                  models={models}
-                  locale={config.locale}
-                  name={name}
-                  onNameChange={setName}
-                  projectId={projectId}
-                  onProjectIdChange={setProjectId}
-                  botId={botId}
-                  onBotIdChange={setBotId}
-                  prompt={prompt}
-                  onPromptChange={setPrompt}
-                  scheduleKind={scheduleKind}
-                  onScheduleKindChange={setScheduleKind}
-                  intervalMinutes={intervalMinutes}
-                  onIntervalMinutesChange={setIntervalMinutes}
-                  timeOfDay={timeOfDay}
-                  onTimeOfDayChange={setTimeOfDay}
-                  weekdays={weekdays}
-                  onWeekdaysChange={setWeekdays}
-                  cronExpr={cronExpr}
-                  onCronExprChange={setCronExpr}
-                  sessionMode={sessionMode}
-                  onSessionModeChange={setSessionMode}
-                  permissionMode={permissionMode}
-                  onPermissionModeChange={setPermissionMode}
-                  modelId={modelId}
-                  onModelIdChange={setModelId}
-                  sessionStrategy={sessionStrategy}
-                  onSessionStrategyChange={setSessionStrategy}
-                  preview={preview}
-                  saving={saving}
-                  confirmDelete={confirmDelete}
-                  onRunNow={(taskId) => void handleRunNow(taskId)}
-                  onDelete={() => void handleDelete()}
-                  onSave={() => void handleSave()}
-                />
+                  {projectFilterOptions.map((opt) => (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      role="option"
+                      aria-selected={opt.value === projectFilter}
+                      onClick={() => {
+                        setProjectFilter(opt.value);
+                        setFilterMenuOpen(false);
+                      }}
+                      className={`flex w-full items-center rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors ${
+                        opt.value === projectFilter
+                          ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
 
-                {!creatingNew && selectedTask && (
-                  <ScheduledRunHistory
-                    taskId={selectedTask.id}
-                    runs={runs}
-                    onRefresh={() => void refreshScheduledRuns(selectedTask.id)}
-                    onOpenConversation={(taskId, sessionId) =>
-                      void openScheduledConversation(taskId, sessionId)
-                    }
-                  />
+            {/* List / Calendar View Toggle */}
+            <div className="flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-0.5 text-xs">
+              <button
+                type="button"
+                onClick={() => setViewMode("list")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === "list"
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <List className="h-3.5 w-3.5" />
+                <span>{t("schedViewList")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setViewMode("calendar")}
+                className={`inline-flex items-center gap-1 rounded-md px-2.5 py-1 ${
+                  viewMode === "calendar"
+                    ? "bg-[var(--bg-surface)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <Calendar className="h-3.5 w-3.5" />
+                <span>{t("schedViewCalendar")}</span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={startNewTask}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+            >
+              <Plus className="h-3.5 w-3.5" />
+              <span>{t("schedNewTask")}</span>
+            </button>
+          </div>
+        )}
+      </div>
+
+      {pageTab === "events" ? (
+        <EventTriggersPanel bots={memoryBots} projects={allProjects} />
+      ) : (
+        <>
+          {/* Run Statistics Bar (B8-SCHED-1) */}
+          <div className="grid shrink-0 grid-cols-2 gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] px-5 py-2.5 sm:grid-cols-4">
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+              <div className="text-[10.5px] text-[var(--text-muted)]">
+                {t("schedStatsTotalRuns")}
+              </div>
+              <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {scheduleStats.totalRuns}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+              <div className="text-[10.5px] text-[var(--text-muted)]">
+                {t("schedStatsSuccessRate")}
+              </div>
+              <div className="font-mono text-sm font-semibold text-[var(--status-success)]">
+                {scheduleStats.totalRuns > 0 ? `${scheduleStats.successRatePct}%` : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+              <div className="text-[10.5px] text-[var(--text-muted)]">
+                {t("schedStatsAvgDuration")}
+              </div>
+              <div className="font-mono text-sm font-semibold text-[var(--text-primary)]">
+                {scheduleStats.avgDurationMs > 0
+                  ? formatDurationMs(0, scheduleStats.avgDurationMs)
+                  : "—"}
+              </div>
+            </div>
+            <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1.5">
+              <div className="text-[10.5px] text-[var(--text-muted)]">
+                {t("schedStatsFailedRuns")}
+              </div>
+              <div className="font-mono text-sm font-semibold text-[var(--status-error)]">
+                {scheduleStats.failedRuns + scheduleStats.rejectedRuns}
+              </div>
+            </div>
+          </div>
+
+          {viewMode === "calendar" ? (
+            <ScheduledCalendarView
+              calYear={calYear}
+              calMonth={calMonth}
+              locale={config.locale}
+              nowDate={nowDate}
+              selectedDateKey={selectedDateKey}
+              calendarCells={calendarCells}
+              selectedDayCell={selectedDayCell}
+              onPrevMonth={() => {
+                const d = new Date(calYear, calMonth - 1, 1);
+                setCalYear(d.getFullYear());
+                setCalMonth(d.getMonth());
+              }}
+              onToday={() => {
+                const today = new Date();
+                setCalYear(today.getFullYear());
+                setCalMonth(today.getMonth());
+                setSelectedDateKey(formatDateKey(today));
+              }}
+              onNextMonth={() => {
+                const d = new Date(calYear, calMonth + 1, 1);
+                setCalYear(d.getFullYear());
+                setCalMonth(d.getMonth());
+              }}
+              onSelectDateKey={setSelectedDateKey}
+              onSelectPlannedTask={(taskId) => {
+                setCreatingNew(false);
+                setSelectedScheduledTaskId(taskId);
+                setViewMode("list");
+              }}
+              onRunNow={(taskId) => void handleRunNow(taskId)}
+              onOpenConversation={(taskId, sessionId) =>
+                void openScheduledConversation(taskId, sessionId)
+              }
+            />
+          ) : (
+            /* Main Split Pane (List View) */
+            <div className="flex min-h-0 flex-1 overflow-hidden">
+              <ScheduledTaskList
+                tasks={filteredTasks}
+                bots={memoryBots}
+                creatingNew={creatingNew}
+                selectedTaskId={selectedTask?.id ?? null}
+                locale={config.locale}
+                onSelectTask={(taskId) => {
+                  setCreatingNew(false);
+                  setSelectedScheduledTaskId(taskId);
+                }}
+                onRunNow={(taskId) => void handleRunNow(taskId)}
+                onToggleTask={(task) => void handleToggleTask(task)}
+              />
+
+              {/* Right Detail / Editor + Run History */}
+              <div className="min-w-0 flex-1 overflow-y-auto p-6">
+                {!showEditor ? (
+                  <div className="flex h-full flex-col items-center justify-center text-center text-xs text-[var(--text-muted)]">
+                    <CalendarClock className="mb-3 h-8 w-8 opacity-40" />
+                    <p>{t("schedEmpty")}</p>
+                    <button
+                      type="button"
+                      onClick={startNewTask}
+                      className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>{t("schedNewTask")}</span>
+                    </button>
+                  </div>
+                ) : (
+                  <div className="mx-auto flex max-w-3xl flex-col gap-6">
+                    <ScheduledTaskForm
+                      creatingNew={creatingNew}
+                      selectedTask={selectedTask}
+                      allProjects={allProjects}
+                      bots={memoryBots}
+                      models={models}
+                      locale={config.locale}
+                      name={name}
+                      onNameChange={setName}
+                      projectId={projectId}
+                      onProjectIdChange={setProjectId}
+                      botId={botId}
+                      onBotIdChange={setBotId}
+                      prompt={prompt}
+                      onPromptChange={setPrompt}
+                      scheduleKind={scheduleKind}
+                      onScheduleKindChange={setScheduleKind}
+                      intervalMinutes={intervalMinutes}
+                      onIntervalMinutesChange={setIntervalMinutes}
+                      timeOfDay={timeOfDay}
+                      onTimeOfDayChange={setTimeOfDay}
+                      weekdays={weekdays}
+                      onWeekdaysChange={setWeekdays}
+                      cronExpr={cronExpr}
+                      onCronExprChange={setCronExpr}
+                      sessionMode={sessionMode}
+                      onSessionModeChange={setSessionMode}
+                      permissionMode={permissionMode}
+                      onPermissionModeChange={setPermissionMode}
+                      modelId={modelId}
+                      onModelIdChange={setModelId}
+                      sessionStrategy={sessionStrategy}
+                      onSessionStrategyChange={setSessionStrategy}
+                      preview={preview}
+                      saving={saving}
+                      confirmDelete={confirmDelete}
+                      onRunNow={(taskId) => void handleRunNow(taskId)}
+                      onDelete={() => void handleDelete()}
+                      onSave={() => void handleSave()}
+                    />
+
+                    {!creatingNew && selectedTask && (
+                      <ScheduledRunHistory
+                        taskId={selectedTask.id}
+                        runs={runs}
+                        onRefresh={() => void refreshScheduledRuns(selectedTask.id)}
+                        onOpenConversation={(taskId, sessionId) =>
+                          void openScheduledConversation(taskId, sessionId)
+                        }
+                      />
+                    )}
+                  </div>
                 )}
               </div>
-            )}
-          </div>
-        </div>
+            </div>
+          )}
+        </>
       )}
     </div>
   );

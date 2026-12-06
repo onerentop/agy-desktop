@@ -10,12 +10,14 @@ import {
   GitBranch,
   Image as ImageIcon,
   Link2,
+  Loader2,
   OctagonAlert,
   PanelLeft,
   PanelRight,
   Radio,
   Search,
   Server,
+  Sparkles,
   Terminal,
 } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
@@ -107,6 +109,7 @@ export function Titlebar() {
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState("");
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [distillingSkill, setDistillingSkill] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const exportMenuTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -160,6 +163,30 @@ export function Titlebar() {
     if (!trimmed || trimmed === activeSession.title) return;
     await updateSession({ id: activeSession.id, title: trimmed });
     showToast(t("sessionRenamed"), "success");
+  };
+
+  const handleDistillSkill = async () => {
+    if (!activeSession || distillingSkill) return;
+    setExportMenuOpen(false);
+    setDistillingSkill(true);
+    try {
+      const res = await window.agyDesktop.skills.distillFromSession({
+        sessionId: activeSession.id,
+        bindToBot: true,
+      });
+      if (res.ok && res.skillName) {
+        showToast(
+          `Skill "${res.skillName}" 已沉淀至全局 Skills${res.boundBotId ? " 并已绑定到当前 Bot" : ""}`,
+          "success",
+        );
+      } else {
+        showToast(res.error || "沉淀 Skill 失败", "error");
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setDistillingSkill(false);
+    }
   };
 
   return (
@@ -458,6 +485,21 @@ export function Titlebar() {
                 >
                   <ImageIcon className="h-3.5 w-3.5 text-[var(--prism-2)]" />
                   <span>{t("exportPng")}</span>
+                </button>
+                <div className="my-1 h-px bg-[var(--border-subtle)]" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  disabled={distillingSkill}
+                  onClick={() => void handleDistillSkill()}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                >
+                  {distillingSkill ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin text-[var(--status-accent)]" />
+                  ) : (
+                    <Sparkles className="h-3.5 w-3.5 text-[var(--status-accent)]" />
+                  )}
+                  <span>{distillingSkill ? "正在沉淀 Skill…" : "沉淀为 Skill (SKILL.md)"}</span>
                 </button>
               </div>
             )}

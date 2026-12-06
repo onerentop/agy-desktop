@@ -534,7 +534,8 @@ function ProjectInstructionsModal() {
 }
 
 function ProjectMemoryModal() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = (i18n.resolvedLanguage ?? i18n.language ?? "zh-CN").toLowerCase().startsWith("zh");
   const projectId = useAppStore((s) => s.memoryModalProjectId);
   const allProjects = useAppStore((s) => s.allProjects);
   const openMemoryModal = useAppStore((s) => s.openMemoryModal);
@@ -546,13 +547,16 @@ function ProjectMemoryModal() {
   const [editing, setEditing] = useState<ProjectMemory | "new" | null>(null);
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
+  const userSwitchedTabRef = useRef(false);
 
   const project = projectId ? (allProjects.find((p) => p.id === projectId) ?? null) : null;
+  const projectLtmEnabled = Boolean(project?.longTermMemoryEnabled);
 
-  const load = useCallback(async () => {
-    if (!projectId) return;
+  const load = useCallback(async (): Promise<ProjectMemory[]> => {
+    if (!projectId) return [];
     const list = await window.agyDesktop.memories.list(projectId).catch(() => []);
     setMemories(list);
+    return list;
   }, [projectId]);
 
   const pinnedLocalContents = useMemo(
@@ -582,12 +586,25 @@ function ProjectMemoryModal() {
   );
 
   useEffect(() => {
-    if (projectId) {
-      setQuery("");
-      setEditing(null);
-      void load();
+    if (!projectId) {
+      userSwitchedTabRef.current = false;
+      return;
     }
-  }, [projectId, load]);
+    let active = true;
+    userSwitchedTabRef.current = false;
+    setQuery("");
+    setEditing(null);
+    setMemoryTab("local");
+    void load().then((list) => {
+      if (!active || userSwitchedTabRef.current) return;
+      if (list.length === 0 && projectLtmEnabled) {
+        setMemoryTab("hindsight");
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [projectId, projectLtmEnabled, load]);
 
   if (!projectId) return null;
 
@@ -662,7 +679,10 @@ function ProjectMemoryModal() {
         <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-subtle)] px-5 py-2">
           <button
             type="button"
-            onClick={() => setMemoryTab("local")}
+            onClick={() => {
+              userSwitchedTabRef.current = true;
+              setMemoryTab("local");
+            }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               memoryTab === "local"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -678,7 +698,10 @@ function ProjectMemoryModal() {
           </button>
           <button
             type="button"
-            onClick={() => setMemoryTab("hindsight")}
+            onClick={() => {
+              userSwitchedTabRef.current = true;
+              setMemoryTab("hindsight");
+            }}
             className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
               memoryTab === "hindsight"
                 ? "bg-[var(--bg-active)] text-[var(--text-primary)]"
@@ -765,8 +788,25 @@ function ProjectMemoryModal() {
               )}
 
               {visible.length === 0 ? (
-                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
-                  {t("memoryEmpty")}
+                <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-[var(--border-subtle)] p-8 text-center text-xs text-[var(--text-muted)]">
+                  <span>{t("memoryEmpty")}</span>
+                  {!query.trim() && projectLtmEnabled && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        userSwitchedTabRef.current = true;
+                        setMemoryTab("hindsight");
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-strong)] bg-[var(--bg-elevated)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                    >
+                      <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-success)]" />
+                      <span>
+                        {isZh
+                          ? "查看已沉淀的 Hindsight 长期记忆 (L2)"
+                          : "Browse Hindsight Long-Term Memory (L2)"}
+                      </span>
+                    </button>
+                  )}
                 </div>
               ) : (
                 <div className="flex flex-col gap-2">

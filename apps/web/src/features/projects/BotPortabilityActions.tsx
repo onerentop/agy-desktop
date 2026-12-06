@@ -3,10 +3,11 @@ import {
   type MemoryBotProfile,
   type PortableBotCard,
   serializeBotBundleToJson,
+  serializeBotToA2aCardJson,
   serializeBotToJson,
   serializeBotToSoulMd,
 } from "@agy-desktop/shared";
-import { Check, Copy, Download, FileText, Upload } from "lucide-react";
+import { Check, Copy, Download, FileText, Globe, Upload } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -94,6 +95,7 @@ export function portableCardToMemoryBot(
     allowBuiltinMcp: true,
     sandboxPolicy: "inherit",
     pinnedNotes: [...(card.pinnedNotes ?? [])],
+    knowledgePaths: [],
     pinned: false,
     isDefault: false,
     createdAt: now,
@@ -179,6 +181,16 @@ export function BotCardExportButtons({ bot }: { bot: MemoryBotProfile }) {
     showToast(t("ltmBotExportedSoulToast", { name: bot.name }), "success");
   };
 
+  const handleExportA2aCard = () => {
+    const slug = sanitizeFileSegment(bot.name);
+    downloadTextFile(
+      serializeBotToA2aCardJson(bot),
+      `${slug}.agent-card.json`,
+      "application/json;charset=utf-8",
+    );
+    showToast(`A2A Agent Card exported: ${bot.name}`, "success");
+  };
+
   const handleCopySoulMd = async () => {
     const ok = await copyTextToClipboard(serializeBotToSoulMd(bot));
     if (ok) {
@@ -212,6 +224,16 @@ export function BotCardExportButtons({ bot }: { bot: MemoryBotProfile }) {
       >
         <FileText className="h-3 w-3" />
         <span>{t("ltmBotExportSoulBtn")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={handleExportA2aCard}
+        title="Export Google A2A Agent Card (.agent-card.json)"
+        aria-label="Export Google A2A Agent Card"
+        className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-1.5 py-1 text-[10.5px] font-medium text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+      >
+        <Globe className="h-3 w-3" />
+        <span>A2A</span>
       </button>
       <button
         type="button"
