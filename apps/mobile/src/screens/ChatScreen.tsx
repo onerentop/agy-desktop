@@ -1,4 +1,10 @@
-import { anchorResolvedPlansToBlocks } from "@agy-desktop/shared";
+import {
+  anchorResolvedPlansToBlocks,
+  DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  DEFAULT_MEMORY_BOT_ID,
+  DEFAULT_MEMORY_BOT_PROFILE,
+  type MemoryBotProfile,
+} from "@agy-desktop/shared";
 import { ArrowDown, Loader2, Plus, Sparkles } from "lucide-react";
 import {
   Fragment,
@@ -34,6 +40,7 @@ import {
 import { ChatComposerBar } from "./chat/ChatComposerBar.tsx";
 import { ChatHeaderAndSearch } from "./chat/ChatHeaderAndSearch.tsx";
 import { LiveStreamBubble } from "./chat/LiveStreamBubble.tsx";
+import { MobileBotEmptyState } from "./chat/MobileBotEmptyState.tsx";
 import { buildQuoteExcerpt, TranscriptBlockView } from "./chat/TranscriptBlockView.tsx";
 
 export { isLikelyEnglishThought, normalizeLegacyTurnBlockOrder };
@@ -43,6 +50,8 @@ const LazySessionTopologySheet = lazy(() =>
     default: m.SessionTopologySheet,
   })),
 );
+const LazyBotMemorySheet = lazy(() => import("./hosts/BotMemorySheet.tsx"));
+const LazyBotProfileSheet = lazy(() => import("./hosts/BotProfileSheet.tsx"));
 
 interface ChatScreenProps {
   controlsOpen: boolean;
@@ -67,6 +76,8 @@ export function ChatScreen({
     s.activeSessionId ? (s.sessions.find((item) => item.id === s.activeSessionId) ?? null) : null,
   );
   const projects = useMobileStore((s) => s.projects);
+  const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const hasWorkspaceToolsCap = useMobileStore((s) =>
     Boolean(s.capabilities.files || s.capabilities.bgProcesses || s.capabilities.preview),
   );
@@ -78,14 +89,26 @@ export function ChatScreen({
   const setSessionDraft = useMobileStore((s) => s.setSessionDraft);
 
   const activeSession = transcript.session ?? activeSessionFromList;
+  const activeBot = useMemo<MemoryBotProfile | null>(() => {
+    const botId = activeSession?.botId?.trim();
+    if (!botId) return null;
+    const cfg = longTermMemoryConfig ?? DEFAULT_LONG_TERM_MEMORY_CONFIG;
+    const found = cfg.bots.find((b) => b.id === botId);
+    if (found) return found;
+    return botId === DEFAULT_MEMORY_BOT_ID ? DEFAULT_MEMORY_BOT_PROFILE : null;
+  }, [activeSession?.botId, longTermMemoryConfig]);
+
   const activeProjectName = useMemo(() => {
     if (!activeSession) return null;
+    if (activeBot) return `Bot · ${activeBot.name}`;
     if (!activeSession.projectId) return "临时会话";
     return projects.find((p) => p.id === activeSession.projectId)?.name ?? "项目会话";
-  }, [activeSession, projects]);
+  }, [activeSession, activeBot, projects]);
 
   const [topologySheetOpen, setTopologySheetOpen] = useState(false);
   const [todoSheetOpen, setTodoSheetOpen] = useState(false);
+  const [botMemorySheetOpen, setBotMemorySheetOpen] = useState(false);
+  const [botProfileSheetOpen, setBotProfileSheetOpen] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchMatchIdx, setSearchMatchIdx] = useState(0);
@@ -480,17 +503,37 @@ export function ChatScreen({
                 {transcript.error}
               </div>
             ) : transcript.blocks.length === 0 && !showLiveArea ? (
-              <div className="porcelain-card mx-auto mt-14 flex w-full max-w-[300px] flex-col items-center rounded-[20px] px-6 py-8 text-center">
-                <div className="flex h-12 w-12 items-center justify-center rounded-[15px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
-                  <Sparkles className="h-5 w-5" />
+              activeBot ? (
+                <MobileBotEmptyState
+                  bot={activeBot}
+                  ltmConfig={longTermMemoryConfig}
+                  memoryPaused={Boolean(activeSession?.memoryPaused)}
+                  onPickStarter={(prompt) => {
+                    setSessionDraft(draftKey, prompt);
+                    requestAnimationFrame(() => textareaRef.current?.focus());
+                  }}
+                  onOpenBotMemory={() => setBotMemorySheetOpen(true)}
+                  onOpenBotProfile={() => {
+                    if (!allowRemoteFullAccess) {
+                      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
+                      return;
+                    }
+                    setBotProfileSheetOpen(true);
+                  }}
+                />
+              ) : (
+                <div className="porcelain-card mx-auto mt-14 flex w-full max-w-[300px] flex-col items-center rounded-[20px] px-6 py-8 text-center">
+                  <div className="flex h-12 w-12 items-center justify-center rounded-[15px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                    <Sparkles className="h-5 w-5" />
+                  </div>
+                  <p className="m-0 mt-3.5 text-[15px] font-bold text-[var(--text-primary)]">
+                    工作站已就绪
+                  </p>
+                  <p className="mt-1 text-[12.5px] leading-[1.6] text-[var(--text-muted)]">
+                    在下方输入指令，随时远程驱动你的桌面端 AI 编程助手。
+                  </p>
                 </div>
-                <p className="m-0 mt-3.5 text-[15px] font-bold text-[var(--text-primary)]">
-                  工作站已就绪
-                </p>
-                <p className="mt-1 text-[12.5px] leading-[1.6] text-[var(--text-muted)]">
-                  在下方输入指令，随时远程驱动你的桌面端 AI 编程助手。
-                </p>
-              </div>
+              )
             ) : (
               <>
                 {visibleSegments.map((segment) => {
@@ -612,6 +655,7 @@ export function ChatScreen({
       <ChatComposerBar
         activeSessionId={activeSessionId}
         activeSession={activeSession}
+        activeBotName={activeBot?.name ?? null}
         isRunning={transcript.isRunning}
         sessionPlans={sessionPlans}
         controlsOpen={controlsOpen}
@@ -647,6 +691,18 @@ export function ChatScreen({
         todos={transcriptTodos}
         onClose={() => setTodoSheetOpen(false)}
       />
+
+      {botMemorySheetOpen && activeBot ? (
+        <Suspense fallback={null}>
+          <LazyBotMemorySheet bot={activeBot} onClose={() => setBotMemorySheetOpen(false)} />
+        </Suspense>
+      ) : null}
+
+      {botProfileSheetOpen && activeBot ? (
+        <Suspense fallback={null}>
+          <LazyBotProfileSheet target={activeBot} onClose={() => setBotProfileSheetOpen(false)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }

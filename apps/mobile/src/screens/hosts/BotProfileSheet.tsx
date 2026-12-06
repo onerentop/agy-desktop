@@ -5,6 +5,7 @@ import {
   DEFAULT_MEMORY_BOT_PROFILE,
   type MemoryBotDisposition,
   type MemoryBotProfile,
+  parseStarterPromptsDraft,
   resolveBotBankId,
 } from "@agy-desktop/shared";
 import { Bot, Check, Loader2, Sparkles, Trash2, X } from "lucide-react";
@@ -57,6 +58,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
   const [description, setDescription] = useState("");
   const [systemPrompt, setSystemPrompt] = useState("");
   const [mission, setMission] = useState("");
+  const [starterPromptsDraft, setStarterPromptsDraft] = useState("");
   const [disposition, setDisposition] = useState<MemoryBotDisposition>({
     ...DEFAULT_MEMORY_BOT_DISPOSITION,
   });
@@ -80,6 +82,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setDescription("");
       setSystemPrompt("");
       setMission("");
+      setStarterPromptsDraft("");
       setDisposition({ ...DEFAULT_MEMORY_BOT_DISPOSITION });
       setMemoryEnabled(true);
       setPinned(false);
@@ -89,6 +92,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
       setDescription(editingBot.description);
       setSystemPrompt(editingBot.systemPrompt);
       setMission(editingBot.mission);
+      setStarterPromptsDraft((editingBot.starterPrompts ?? []).join("\n"));
       setDisposition({
         skepticism: editingBot.disposition?.skepticism ?? DEFAULT_MEMORY_BOT_DISPOSITION.skepticism,
         literalism: editingBot.disposition?.literalism ?? DEFAULT_MEMORY_BOT_DISPOSITION.literalism,
@@ -160,6 +164,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         avatar: "bot",
         systemPrompt: systemPrompt.trim(),
         mission: mission.trim(),
+        starterPrompts: parseStarterPromptsDraft(starterPromptsDraft),
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
@@ -178,6 +183,7 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
         description: description.trim(),
         systemPrompt: systemPrompt.trim(),
         mission: mission.trim(),
+        starterPrompts: parseStarterPromptsDraft(starterPromptsDraft),
         disposition: { ...disposition },
         memoryEnabled,
         bankId: bankId.trim(),
@@ -448,6 +454,25 @@ export default function BotProfileSheet({ target, onClose, onSaved }: BotProfile
                 value={mission}
                 onChange={(e) => setMission(e.target.value)}
                 placeholder="描述该 Bot 应长期沉淀哪些事实、习惯或决策，供 Hindsight Reflect 聚焦…"
+                className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+              />
+            </div>
+
+            <div>
+              <label
+                htmlFor="mobile-bot-starters"
+                className="mb-1.5 block text-[12px] font-medium text-[var(--text-secondary)]"
+              >
+                自定义开场白（可选，每行一条，最多 6 条）
+              </label>
+              <textarea
+                id="mobile-bot-starters"
+                rows={3}
+                value={starterPromptsDraft}
+                onChange={(e) => setStarterPromptsDraft(e.target.value)}
+                placeholder={
+                  "留空将按角色自动推荐开场白，例如：\n帮我评审一段架构方案的风险\n总结你记住的我的偏好与习惯"
+                }
                 className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] leading-relaxed text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
               />
             </div>

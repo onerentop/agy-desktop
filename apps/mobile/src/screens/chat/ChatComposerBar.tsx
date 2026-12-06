@@ -64,6 +64,7 @@ import type { RemoteSkillSummary } from "../../types/mobile.ts";
 export function ChatComposerBar({
   activeSessionId,
   activeSession,
+  activeBotName,
   isRunning,
   sessionPlans,
   controlsOpen,
@@ -74,6 +75,7 @@ export function ChatComposerBar({
 }: {
   activeSessionId: string | null;
   activeSession: Session | null;
+  activeBotName?: string | null;
   isRunning: boolean;
   sessionPlans: PlanApproval[];
   controlsOpen: boolean;
@@ -94,6 +96,7 @@ export function ChatComposerBar({
   );
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const isBotOnlySession = Boolean(activeBotName && !activeSession?.projectId);
   const projects = useMobileStore((s) => s.projects);
   const canUploadAttachments = useMobileStore((s) => Boolean(s.capabilities.attachments));
   const canPromptQueue = useMobileStore((s) => Boolean(s.capabilities.promptQueue));
@@ -681,7 +684,9 @@ export function ChatComposerBar({
               activeSessionId
                 ? isRunning && canPromptQueue
                   ? "运行中可继续输入，发送后自动排队…"
-                  : "输入或语音听写指令（支持 @文件 /命令）…"
+                  : isBotOnlySession
+                    ? `和「${activeBotName}」聊聊，或使用 / 命令…`
+                    : "输入或语音听写指令（支持 @文件 /命令）…"
                 : "请先选择或新建会话…"
             }
             className="min-h-[34px] max-h-[132px] w-full resize-none rounded-[8px] border-0 bg-transparent px-1 py-[4px] text-[16px] leading-[1.48] text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-brand)]/40"
@@ -707,16 +712,18 @@ export function ChatComposerBar({
                 <Paperclip className="h-[15px] w-[15px]" />
               </button>
 
-              <button
-                type="button"
-                disabled={!activeSessionId || sending}
-                aria-label="引用项目文件"
-                title="输入 @ 检索项目文件"
-                onClick={() => handleInsertTriggerPrefix("@")}
-                className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
-              >
-                <AtSign className="h-[14px] w-[14px]" />
-              </button>
+              {!isBotOnlySession ? (
+                <button
+                  type="button"
+                  disabled={!activeSessionId || sending}
+                  aria-label="引用项目文件"
+                  title="输入 @ 检索项目文件"
+                  onClick={() => handleInsertTriggerPrefix("@")}
+                  className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96] disabled:opacity-40"
+                >
+                  <AtSign className="h-[14px] w-[14px]" />
+                </button>
+              ) : null}
 
               <button
                 type="button"
@@ -742,23 +749,37 @@ export function ChatComposerBar({
 
               {activeSession ? (
                 <>
-                  <button
-                    type="button"
-                    aria-label="切换模式与权限"
-                    onClick={() => setModeSheetOpen(true)}
-                    className={`inline-flex h-[36px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
-                      activeSession.mode === "plan"
-                        ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
-                        : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
-                    }`}
-                  >
-                    <Shield className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
-                    <span>{modeDisplayLabel}</span>
-                    <span className="text-[10px] font-medium text-[var(--text-muted)]">
-                      · {permissionShortLabel}
-                    </span>
-                    <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
-                  </button>
+                  {isBotOnlySession &&
+                  activeSession.mode === "agent" &&
+                  !activeSession.customModeId ? (
+                    <button
+                      type="button"
+                      aria-label="切换模式与权限"
+                      title="展开模式与权限设置"
+                      onClick={() => setModeSheetOpen(true)}
+                      className="inline-flex h-[36px] w-[36px] shrink-0 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-secondary)] transition enabled:active:scale-[0.96]"
+                    >
+                      <SlidersHorizontal className="h-[14px] w-[14px]" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label="切换模式与权限"
+                      onClick={() => setModeSheetOpen(true)}
+                      className={`inline-flex h-[36px] shrink-0 items-center gap-1 rounded-full border px-2.5 text-[11.5px] font-semibold transition enabled:active:scale-[0.96] ${
+                        activeSession.mode === "plan"
+                          ? "border-[var(--border-accent)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]"
+                          : "border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--text-primary)]"
+                      }`}
+                    >
+                      <Shield className="h-3 w-3 shrink-0 text-[var(--accent-brand)]" />
+                      <span>{modeDisplayLabel}</span>
+                      <span className="text-[10px] font-medium text-[var(--text-muted)]">
+                        · {permissionShortLabel}
+                      </span>
+                      <ChevronDown className="h-3 w-3 shrink-0 text-[var(--text-muted)]" />
+                    </button>
+                  )}
 
                   {enabledBackends.length >= 2 ? (
                     <button
