@@ -3161,18 +3161,33 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       expect(initOut.running).toBe(true);
       expect(initOut.exitCode).toBeNull();
 
-      // Catch-up with current seq returns empty delta and reset=false
-      const caughtUpRes = await fetch(
-        `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${initOut.seq}`,
-        { headers },
-      );
-      const caughtUp = (await caughtUpRes.json()) as {
-        delta: string;
-        reset: boolean;
-        seq: number;
+      // Catch-up with current seq returns empty delta and reset=false (retry if shell startup banner arrived mid-flight)
+      let caughtUp: { delta: string; reset: boolean; seq: number } = {
+        delta: "",
+        reset: false,
+        seq: initOut.seq,
       };
-      expect(caughtUp.reset).toBe(false);
-      expect(caughtUp.delta).toBe("");
+      await vi.waitFor(
+        async () => {
+          const snapRes = await fetch(
+            `${base}/api/terminals/${encodeURIComponent(termId)}/output`,
+            { headers },
+          );
+          const snap = (await snapRes.json()) as { seq: number };
+          const catchRes = await fetch(
+            `${base}/api/terminals/${encodeURIComponent(termId)}/output?sinceSeq=${snap.seq}`,
+            { headers },
+          );
+          caughtUp = (await catchRes.json()) as {
+            delta: string;
+            reset: boolean;
+            seq: number;
+          };
+          expect(caughtUp.reset).toBe(false);
+          expect(caughtUp.delta).toBe("");
+        },
+        { timeout: 3_000 },
+      );
 
       // 3. Line-mode write appends "$ <cmd>" echo and advances seq incrementally
       const writeLineRes = await fetch(
@@ -3246,6 +3261,25 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       expect(listJson.terminals.find((t) => t.id === termId)?.title).toBe("Renamed WT Shell");
 
       // 5. Clearing buffer advances baseSeq so stale sinceSeq triggers reset=true
+      // Pause OS pipe reads on the real shell process so delayed Windows PowerShell prompt
+      // output (`PS <cwd>> `) from step 4 cannot race with deterministic clear/ring-buffer assertions.
+      const internalMap = (
+        termSvc as unknown as {
+          terminals: Map<
+            string,
+            {
+              child: {
+                stdout: EventEmitter & { pause: () => void };
+                stderr: EventEmitter & { pause: () => void };
+              };
+            }
+          >;
+        }
+      ).terminals;
+      const managedEntry = internalMap.get(termId)!;
+      managedEntry.child.stdout.pause();
+      managedEntry.child.stderr.pause();
+
       const preClearSnap = (await (
         await fetch(`${base}/api/terminals/${encodeURIComponent(termId)}/output`, { headers })
       ).json()) as { seq: number };
@@ -3277,12 +3311,6 @@ describe("Mobile Remote Control (PWA, Dual-Mode Auth, Security Boundaries, Plan/
       expect(postClearCatchup.delta).toBe("");
 
       // 6. Buffer ring overflow (> 120,000 chars) evicts old chunks and triggers reset=true for evicted cursor
-      const internalMap = (
-        termSvc as unknown as {
-          terminals: Map<string, { child: { stdout: EventEmitter } }>;
-        }
-      ).terminals;
-      const managedEntry = internalMap.get(termId)!;
       managedEntry.child.stdout.emit("data", Buffer.from("FIRST_CHUNK\n", "utf8"));
       const beforeOverflow = (await (
         await fetch(
