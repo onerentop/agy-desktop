@@ -588,6 +588,7 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       syncBankProfile: (input) => transport.invoke("longTermMemory:syncBankProfile", [input]),
       syncProjectMemories: (projectId) =>
         transport.invoke("longTermMemory:syncProjectMemories", [projectId]),
+      generateBotDraft: (input) => transport.invoke("longTermMemory:generateBotDraft", [input]),
     },
   };
 }

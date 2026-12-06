@@ -1,15 +1,18 @@
 import { describe, expect, it } from "vitest";
 import {
   AppConfigSchema,
+  buildAutoBotDraft,
   DEFAULT_MEMORY_BOT_ID,
   evaluateRemoteRpcAccess,
   extractMemoryAttributionFromPayload,
+  GenerateBotDraftInputSchema,
   generateMemoryBotId,
   getBotStarterPrompts,
   LongTermMemoryConfigSchema,
   MEMORY_BOT_DISPOSITION_PRESETS,
   MEMORY_BOT_PERSONA_TEMPLATES,
   MemoryBotDispositionSchema,
+  MemoryBotProfileSchema,
   ProjectSchema,
   parseStarterPromptsDraft,
   previewBotBankId,
@@ -117,10 +120,23 @@ describe("longTermMemory shared contract", () => {
     expect(MEMORY_BOT_DISPOSITION_PRESETS).toHaveLength(5);
     for (const tpl of MEMORY_BOT_PERSONA_TEMPLATES) {
       expect(() => MemoryBotDispositionSchema.parse(tpl.disposition)).not.toThrow();
-      expect(tpl.zh.name.length).toBeGreaterThan(0);
-      expect(tpl.en.name.length).toBeGreaterThan(0);
-      expect(tpl.zh.systemPrompt.length).toBeGreaterThan(0);
-      expect(tpl.en.systemPrompt.length).toBeGreaterThan(0);
+      for (const copy of [tpl.zh, tpl.en]) {
+        expect(copy.name.length).toBeGreaterThan(0);
+        expect(copy.systemPrompt.length).toBeGreaterThan(150);
+        expect(copy.mission.length).toBeGreaterThan(30);
+        expect(copy.starterPrompts).toHaveLength(3);
+        expect(() =>
+          MemoryBotProfileSchema.parse({
+            id: tpl.id,
+            name: copy.name,
+            description: copy.description,
+            systemPrompt: copy.systemPrompt,
+            mission: copy.mission,
+            starterPrompts: [...copy.starterPrompts],
+            disposition: tpl.disposition,
+          }),
+        ).not.toThrow();
+      }
     }
     for (const preset of MEMORY_BOT_DISPOSITION_PRESETS) {
       expect(() => MemoryBotDispositionSchema.parse(preset.disposition)).not.toThrow();
@@ -201,5 +217,44 @@ describe("longTermMemory shared contract", () => {
         starterPrompts: ["自定义开场白 A", "自定义开场白 B"],
       }),
     ).toEqual(["自定义开场白 A", "自定义开场白 B"]);
+  });
+
+  it("synthesizes L1 auto Bot drafts for both template-matched and custom roles", () => {
+    const matched = buildAutoBotDraft({
+      name: "Rust 后端架构师",
+      description: "专注高并发与内存安全评审",
+      locale: "zh-CN",
+    });
+    expect(matched.matchedTemplateId).toBe("tech-architect");
+    expect(matched.systemPrompt).toContain("Rust 后端架构师");
+    expect(matched.systemPrompt).toContain("高并发与内存安全评审");
+    expect(matched.starterPrompts).toHaveLength(3);
+    expect(matched.disposition).toEqual({ skepticism: 5, literalism: 5, empathy: 1 });
+
+    const customZh = buildAutoBotDraft({
+      name: "雅思口语考官",
+      description: "按真实考场逐句纠错打分",
+      locale: "zh-CN",
+    });
+    expect(customZh.matchedTemplateId).toBeNull();
+    expect(customZh.systemPrompt).toContain("雅思口语考官");
+    expect(customZh.systemPrompt).toContain("按真实考场逐句纠错打分");
+    expect(customZh.mission).toContain("雅思口语考官");
+    expect(customZh.starterPrompts).toHaveLength(3);
+    expect(customZh.disposition).toEqual({ skepticism: 4, literalism: 4, empathy: 2 });
+
+    const customEn = buildAutoBotDraft({
+      name: "Nutrition Coach",
+      locale: "en-US",
+    });
+    expect(customEn.matchedTemplateId).toBeNull();
+    expect(customEn.systemPrompt).toContain("Nutrition Coach");
+    expect(customEn.starterPrompts).toHaveLength(3);
+
+    expect(evaluateRemoteRpcAccess("longTermMemory:generateBotDraft", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("longTermMemory:generateBotDraft", true).allowed).toBe(true);
+    expect(
+      GenerateBotDraftInputSchema.parse({ name: "  雅思口语考官  ", locale: "zh-CN" }).name,
+    ).toBe("雅思口语考官");
   });
 });

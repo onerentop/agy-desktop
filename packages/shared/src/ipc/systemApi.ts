@@ -17,6 +17,7 @@ import type {
   DaemonStatus,
   DiagnosticsSnapshot,
   ExternalAcpSessionEntry,
+  GenerateBotDraftResult,
   LanWebUiStatus,
   LogChannel,
   LongTermMemoryBudget,
@@ -448,5 +449,10 @@ export interface AgyDesktopSystemApi {
     syncProjectMemories: (
       projectId: string,
     ) => Promise<{ ok: boolean; syncedCount: number; bankId: string; error?: string }>;
+    generateBotDraft: (input: {
+      name: string;
+      description?: string;
+      locale?: string;
+    }) => Promise<GenerateBotDraftResult>;
   };
 }
