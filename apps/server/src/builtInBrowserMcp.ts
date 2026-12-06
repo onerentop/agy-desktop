@@ -10,8 +10,11 @@ import type { DesktopPreviewBrowserControllerPort as PreviewBrowserController } 
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import { executeBrowserToolCall, executeRemoteSshToolCall } from "./mcp/browserToolHandlers.ts";
 import {
+  ASK_BOT_TOOL_NAME,
+  BOT_KNOWLEDGE_SEARCH_TOOL_NAME,
   BUILT_IN_BROWSER_MCP_NAME,
   canonicalizeMcpTools,
+  LIST_AVAILABLE_BOTS_TOOL_NAME,
   MCP_TOOL_CALL_NAME,
   MCP_TOOL_SEARCH_NAME,
   MEMORY_RECALL_TOOL_NAME,
@@ -36,6 +39,7 @@ import {
   safeTokenEquals,
   validateMcpHttpSecurityHeaders,
 } from "./mcp/mcpProtocolUtils.ts";
+import type { BotDelegationService } from "./memory/botDelegationService.ts";
 import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import { ScreenshotHistoryWindow } from "./screenshotHistoryWindow.ts";
@@ -96,6 +100,14 @@ export class BuiltInBrowserMcpServer {
         message: string;
       })
     | null = null;
+  private botDelegation: BotDelegationService | null = null;
+  private botKnowledgeHandler:
+    | ((input: {
+        sessionId: string | null;
+        query: string;
+        limit?: number;
+      }) => Promise<{ ok: boolean; text: string }>)
+    | null = null;
   private server: http.Server | null = null;
   private port: number | null = null;
   private readonly screenshotWindow = new ScreenshotHistoryWindow();
@@ -142,6 +154,37 @@ export class BuiltInBrowserMcpServer {
 
   setLongTermMemoryService(service: LongTermMemoryService | null): void {
     this.longTermMemory = service;
+  }
+
+  setBotDelegationService(service: BotDelegationService | null): void {
+    this.botDelegation = service;
+  }
+
+  setBotKnowledgeHandler(
+    handler:
+      | ((input: {
+          sessionId: string | null;
+          query: string;
+          limit?: number;
+        }) => Promise<{ ok: boolean; text: string }>)
+      | null,
+  ): void {
+    this.botKnowledgeHandler = handler;
+  }
+
+  private selectToolsForPolicy(policy: SessionMcpToolPolicy | null, deferOverride?: boolean) {
+    return selectMcpToolsForSession({
+      hasSessionOrchestration: Boolean(this.sessionOrchestration),
+      hasComputerUse: Boolean(this.computerUse),
+      hasRemoteSsh: Boolean(this.remoteSsh),
+      hasVisualRender: Boolean(this.visualRenderStore),
+      hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
+      hasLongTermMemory: Boolean(this.longTermMemory),
+      hasBotKnowledge: Boolean(this.botKnowledgeHandler),
+      hasBotDelegation: Boolean(this.botDelegation),
+      policy,
+      deferSecondaryTools: deferOverride ?? this.deferSecondaryTools,
+    });
   }
 
   setSessionAllowedRootsResolver(
@@ -541,16 +584,7 @@ export class BuiltInBrowserMcpServer {
         const policy = this.sessionToolPolicyResolver
           ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
           : null;
-        const selected = selectMcpToolsForSession({
-          hasSessionOrchestration: Boolean(this.sessionOrchestration),
-          hasComputerUse: Boolean(this.computerUse),
-          hasRemoteSsh: Boolean(this.remoteSsh),
-          hasVisualRender: Boolean(this.visualRenderStore),
-          hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
-          hasLongTermMemory: Boolean(this.longTermMemory),
-          policy,
-          deferSecondaryTools: this.deferSecondaryTools,
-        });
+        const selected = this.selectToolsForPolicy(policy);
         const parts: string[] = [];
         if (selected.includeBrowser) {
           parts.push(
@@ -587,6 +621,16 @@ export class BuiltInBrowserMcpServer {
             "Hindsight long-term memory is enabled for this session: use memory_recall to query past decisions/preferences, memory_retain to persist durable facts, and memory_reflect to synthesize accumulated mental models and observations.",
           );
         }
+        if (selected.includeBotKnowledge) {
+          parts.push(
+            "Mounted Bot knowledge base is available: use bot_knowledge_search (via tool_call) to query mounted local reference documents.",
+          );
+        }
+        if (selected.includeBotDelegation) {
+          parts.push(
+            "Specialist Bot delegation is available: use list_available_bots and ask_bot (via tool_call) to consult another specialist Bot within its strict permission ceiling.",
+          );
+        }
         if (selected.deferredTools.length > 0) {
           parts.push(
             `Additional deferred desktop tools (${selected.deferredTools.map((t) => t.name).join(", ")}) can be inspected with tool_search and invoked via tool_call.`,
@@ -610,16 +654,7 @@ export class BuiltInBrowserMcpServer {
         const policy = this.sessionToolPolicyResolver
           ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
           : null;
-        const selected = selectMcpToolsForSession({
-          hasSessionOrchestration: Boolean(this.sessionOrchestration),
-          hasComputerUse: Boolean(this.computerUse),
-          hasRemoteSsh: Boolean(this.remoteSsh),
-          hasVisualRender: Boolean(this.visualRenderStore),
-          hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
-          hasLongTermMemory: Boolean(this.longTermMemory),
-          policy,
-          deferSecondaryTools: this.deferSecondaryTools,
-        });
+        const selected = this.selectToolsForPolicy(policy);
         return {
           tools: selected.tools,
         };
@@ -681,16 +716,7 @@ export class BuiltInBrowserMcpServer {
           };
         }
       }
-      const selected = selectMcpToolsForSession({
-        hasSessionOrchestration: Boolean(this.sessionOrchestration),
-        hasComputerUse: Boolean(this.computerUse),
-        hasRemoteSsh: Boolean(this.remoteSsh),
-        hasVisualRender: Boolean(this.visualRenderStore),
-        hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
-        hasLongTermMemory: Boolean(this.longTermMemory),
-        policy,
-        deferSecondaryTools: this.deferSecondaryTools,
-      });
+      const selected = this.selectToolsForPolicy(policy);
       if (!selected.allTools.some((t) => t.name === name)) {
         this.auditRecorder?.({
           category: "security",
@@ -734,6 +760,33 @@ export class BuiltInBrowserMcpServer {
       result = {
         ...(memRes.ok ? {} : { isError: true }),
         content: [{ type: "text", text: memRes.text }],
+      };
+    } else if (this.botKnowledgeHandler && name === BOT_KNOWLEDGE_SEARCH_TOOL_NAME) {
+      const kbRes = await this.botKnowledgeHandler({
+        sessionId: callerSessionId,
+        query: asString(args.query) ?? "",
+        limit: asNumber(args.limit),
+      });
+      result = {
+        ...(kbRes.ok ? {} : { isError: true }),
+        content: [{ type: "text", text: kbRes.text }],
+      };
+    } else if (this.botDelegation && name === LIST_AVAILABLE_BOTS_TOOL_NAME) {
+      const listRes = await this.botDelegation.listAvailableBots(callerSessionId);
+      result = {
+        ...(listRes.ok ? {} : { isError: true }),
+        content: [{ type: "text", text: listRes.text }],
+      };
+    } else if (this.botDelegation && name === ASK_BOT_TOOL_NAME) {
+      const askRes = await this.botDelegation.askBot({
+        callerSessionId,
+        botId: asString(args.botId) ?? "",
+        question: asString(args.question) ?? "",
+        context: asString(args.context),
+      });
+      result = {
+        ...(askRes.ok ? {} : { isError: true }),
+        content: [{ type: "text", text: askRes.text }],
       };
     } else if (this.remoteSsh && name.startsWith("ssh_")) {
       result = await this.handleRemoteSshToolCall(name, args, callerSessionId);
@@ -865,16 +918,7 @@ export class BuiltInBrowserMcpServer {
     const policy = this.sessionToolPolicyResolver
       ? await this.sessionToolPolicyResolver(callerSessionId).catch(() => null)
       : null;
-    const selected = selectMcpToolsForSession({
-      hasSessionOrchestration: Boolean(this.sessionOrchestration),
-      hasComputerUse: Boolean(this.computerUse),
-      hasRemoteSsh: Boolean(this.remoteSsh),
-      hasVisualRender: Boolean(this.visualRenderStore),
-      hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
-      hasLongTermMemory: Boolean(this.longTermMemory),
-      policy,
-      deferSecondaryTools: true,
-    });
+    const selected = this.selectToolsForPolicy(policy, true);
     const rawQuery = (asString(args.query) ?? "").trim().toLowerCase();
     const tokens = rawQuery.split(/\s+/).filter(Boolean);
     const pool =
@@ -948,16 +992,7 @@ export class BuiltInBrowserMcpServer {
         };
       }
     }
-    const selected = selectMcpToolsForSession({
-      hasSessionOrchestration: Boolean(this.sessionOrchestration),
-      hasComputerUse: Boolean(this.computerUse),
-      hasRemoteSsh: Boolean(this.remoteSsh),
-      hasVisualRender: Boolean(this.visualRenderStore),
-      hasOrchestratorHandoff: Boolean(this.orchestratorHandoffHandler),
-      hasLongTermMemory: Boolean(this.longTermMemory),
-      policy,
-      deferSecondaryTools: this.deferSecondaryTools,
-    });
+    const selected = this.selectToolsForPolicy(policy);
     const allowed = selected.allTools.some((t) => t.name === targetName);
     if (!allowed) {
       this.auditRecorder?.({

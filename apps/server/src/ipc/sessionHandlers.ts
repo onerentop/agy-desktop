@@ -2,7 +2,15 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { ImportSourceKind, PermissionMode, SessionMode } from "@agy-desktop/shared";
+import {
+  clampPermissionMode,
+  type ImportSourceKind,
+  type MemoryBotProfile,
+  type PermissionMode,
+  resolveBotPermissionCeiling,
+  type SessionMode,
+} from "@agy-desktop/shared";
+import { tryCreateBotWorktreeSession } from "../agentBridge/botTurnHelpers.ts";
 import { dialog } from "../hostPlatform.ts";
 import {
   buildMultiSessionRepliesDigest,
@@ -70,18 +78,48 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
     ) => {
       let resolvedInput = input;
       const primaryBotId = input.botId?.trim() || input.participantBotIds?.[0]?.trim() || null;
-      if (primaryBotId && (!input.backendId || !input.modelId)) {
+      let resolvedBot: MemoryBotProfile | null = null;
+      if (primaryBotId) {
         const cfg = await agent.getConfig().catch(() => null);
-        const bot = cfg?.longTermMemory?.bots?.find((b) => b.id === primaryBotId) ?? null;
-        if (bot) {
+        resolvedBot = cfg?.longTermMemory?.bots?.find((b) => b.id === primaryBotId) ?? null;
+        if (resolvedBot) {
+          const ceiling = resolveBotPermissionCeiling(resolvedBot);
+          const clampedPerm =
+            ceiling && input.permissionMode
+              ? clampPermissionMode(input.permissionMode, ceiling)
+              : (ceiling ?? input.permissionMode);
           resolvedInput = {
             ...input,
-            backendId: input.backendId ?? bot.backendId ?? undefined,
-            modelId: input.modelId ?? bot.modelId ?? undefined,
+            backendId: input.backendId ?? resolvedBot.backendId ?? undefined,
+            modelId: input.modelId ?? resolvedBot.modelId ?? undefined,
+            ...(clampedPerm ? { permissionMode: clampedPerm } : {}),
           };
         }
       }
-      const created = await host.call("session.create", resolvedInput);
+
+      const worktreeSession = await tryCreateBotWorktreeSession({
+        host,
+        bot: resolvedBot,
+        projectId: resolvedInput.projectId,
+        title: resolvedInput.title,
+        mode: resolvedInput.mode,
+        permissionMode: resolvedInput.permissionMode,
+        modelId: resolvedInput.modelId,
+        thoughtLevel: resolvedInput.thoughtLevel,
+        backendId: resolvedInput.backendId,
+        botId: resolvedInput.botId,
+        participantBotIds: resolvedInput.participantBotIds,
+        memoryPaused: resolvedInput.memoryPaused,
+        onWorktreeCreated: ({ projectPath, worktreePath, branch }) => {
+          void runWorktreeSetup({
+            projectPath,
+            worktreePath,
+            branch,
+            onLog: (level, msg) => diagnosticsLogger?.log("main", level, msg),
+          }).catch(() => {});
+        },
+      });
+      const created = worktreeSession ?? (await host.call("session.create", resolvedInput));
       void agent.prewarm().catch(() => {});
       return created;
     },

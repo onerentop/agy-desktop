@@ -2,8 +2,10 @@ import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
 import type {
   AppConfig,
   MemoryBotProfile,
+  PermissionMode,
   SendPromptInput,
   Session,
+  SessionMode,
   TranscriptBlock,
 } from "@agy-desktop/shared";
 import {
@@ -13,6 +15,7 @@ import {
   resolveBotPermissionCeiling,
   resolveGroupChatTargetBots,
 } from "@agy-desktop/shared";
+import type { RustHostClient } from "../hostClient.ts";
 
 const BUILTIN_MCP_SERVER_NAMES = new Set(["agy-browser"]);
 
@@ -295,4 +298,83 @@ export async function dispatchMultiBotGroupPrompt(args: {
   })();
 
   return firstResult;
+}
+
+/**
+ * Provision an isolated Git Worktree session when a Bot has `sandboxPolicy === "worktree"`
+ * and the target project is a valid Git repository. Gracefully returns `null` (falling back
+ * to a normal session) for non-Git projects or if worktree creation fails.
+ */
+export async function tryCreateBotWorktreeSession(args: {
+  host: Pick<RustHostClient, "call">;
+  bot: MemoryBotProfile | null;
+  projectId: string | null;
+  title?: string;
+  mode?: SessionMode;
+  permissionMode?: PermissionMode;
+  modelId?: string | null;
+  thoughtLevel?: string | null;
+  backendId?: string | null;
+  botId?: string | null;
+  participantBotIds?: string[];
+  memoryPaused?: boolean;
+  onWorktreeCreated?: (info: {
+    projectPath: string;
+    worktreePath: string;
+    branch: string | null;
+  }) => void;
+}): Promise<Session | null> {
+  if (args.bot?.sandboxPolicy !== "worktree" || !args.projectId) {
+    return null;
+  }
+  try {
+    const projects = await args.host
+      .call("project.list", { includeArchived: true })
+      .catch(() => []);
+    const proj = projects.find((p) => p.id === args.projectId) ?? null;
+    const projectPath = proj?.rootPath?.trim();
+    if (!projectPath) return null;
+
+    const probe = await args.host.call("worktree.probe", { projectPath }).catch(() => null);
+    if (!probe?.isGitRepo || !probe.canCreate) return null;
+
+    const slug = args.bot.id
+      .toLowerCase()
+      .replace(/[^a-z0-9-]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 28);
+    const branchName = `bot-${slug || "agent"}-${Date.now().toString(36).slice(-4)}`;
+
+    const wtRes = await args.host.call("worktree.create", {
+      projectId: args.projectId,
+      projectPath,
+      sessionTitle: args.title || args.bot.name,
+      branchName,
+      ...(args.mode ? { mode: args.mode } : {}),
+      ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
+      ...(args.modelId !== undefined ? { modelId: args.modelId } : {}),
+      ...(args.thoughtLevel !== undefined ? { thoughtLevel: args.thoughtLevel } : {}),
+      ...(args.backendId !== undefined ? { backendId: args.backendId } : {}),
+    });
+
+    if (wtRes.session.worktreePath) {
+      args.onWorktreeCreated?.({
+        projectPath,
+        worktreePath: wtRes.session.worktreePath,
+        branch: wtRes.session.worktreeBranch ?? null,
+      });
+    }
+
+    const updated = await args.host
+      .call("session.update", {
+        id: wtRes.session.id,
+        botId: args.botId ?? args.bot.id,
+        ...(args.participantBotIds ? { participantBotIds: args.participantBotIds } : {}),
+        ...(typeof args.memoryPaused === "boolean" ? { memoryPaused: args.memoryPaused } : {}),
+      })
+      .catch(() => wtRes.session);
+    return updated;
+  } catch {
+    return null;
+  }
 }

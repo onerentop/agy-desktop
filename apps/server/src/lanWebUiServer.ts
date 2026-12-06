@@ -58,6 +58,18 @@ export class LanWebUiServer {
     kind: "feishu" | "telegram",
     payload: unknown,
   ) => Promise<{ ok: boolean; challenge?: string; ignored?: string }>;
+  private botWebhookHandler?: (input: {
+    triggerId: string;
+    headers: Record<string, string | string[] | undefined>;
+    rawBody: string;
+  }) =>
+    | Promise<{ status: number; body: Record<string, unknown> }>
+    | { status: number; body: Record<string, unknown> };
+  private agentCardHandler?: (input: {
+    botId: string | null;
+    catalog: boolean;
+    baseUrl: string;
+  }) => Promise<unknown> | unknown;
   private inFlightApprovals = new Set<string>();
   private inFlightWorkspaceOps = new Set<string>();
   private lastError: string | null = null;
@@ -121,6 +133,28 @@ export class LanWebUiServer {
     ) => Promise<{ ok: boolean; challenge?: string; ignored?: string }>,
   ): void {
     this.botInboundHandler = handler;
+  }
+
+  setBotWebhookHandler(
+    handler: (input: {
+      triggerId: string;
+      headers: Record<string, string | string[] | undefined>;
+      rawBody: string;
+    }) =>
+      | Promise<{ status: number; body: Record<string, unknown> }>
+      | { status: number; body: Record<string, unknown> },
+  ): void {
+    this.botWebhookHandler = handler;
+  }
+
+  setAgentCardHandler(
+    handler: (input: {
+      botId: string | null;
+      catalog: boolean;
+      baseUrl: string;
+    }) => Promise<unknown> | unknown,
+  ): void {
+    this.agentCardHandler = handler;
   }
 
   private refreshTailscaleFromInterfacesSync(): void {
@@ -521,6 +555,8 @@ export class LanWebUiServer {
       allowedCorsOrigins: this.allowedCorsOrigins,
       controlPlaneRouter: this.controlPlaneRouter,
       botInboundHandler: this.botInboundHandler,
+      botWebhookHandler: this.botWebhookHandler,
+      agentCardHandler: this.agentCardHandler,
       remoteAttachments: this.remoteAttachments,
       inFlightApprovals: this.inFlightApprovals,
       inFlightWorkspaceOps: this.inFlightWorkspaceOps,

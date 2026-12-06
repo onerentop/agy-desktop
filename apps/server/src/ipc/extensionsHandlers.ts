@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type {
+  DistillSkillFromSessionInput,
   IssueTrackerProvider,
   McpScope,
   McpTransport,
@@ -10,6 +11,7 @@ import type {
   SessionMode,
   SessionStrategy,
 } from "@agy-desktop/shared";
+import { distillSkillFromSession } from "../extensions/skillDistiller.ts";
 import { dialog } from "../hostPlatform.ts";
 import type { IpcHandlerContext } from "./context.ts";
 
@@ -169,6 +171,23 @@ export function registerExtensionsHandlers(ctx: IpcHandlerContext): void {
       return await extensions.importSkillFromDirectory(folder, scope, projectPath);
     },
   );
+  handleTrusted("skills:distillFromSession", async (_ev, input: DistillSkillFromSessionInput) => {
+    const result = await distillSkillFromSession({ host, agent, extensions }, input);
+    if (result.ok) {
+      recordAudit(
+        "skill",
+        "skill.distill_from_session",
+        `Distilled skill "${result.skillName ?? ""}" from session ${input.sessionId}`,
+        {
+          sessionId: input.sessionId,
+          skillName: result.skillName ?? null,
+          source: result.source ?? null,
+          boundBotId: result.boundBotId ?? null,
+        },
+      );
+    }
+    return result;
+  });
 
   // Local Plugins
   handleTrusted("plugins:list", () => extensions.listPlugins());

@@ -228,9 +228,42 @@ export class BotGatewayService {
   }
 
   /**
+   * Persist the latest authorized chat target (and optional per-Bot chat binding) to `bot-channels.json`
+   * so proactive Routine/Heartbeat alerts still reach the user after a restart.
+   */
+  private rememberActiveChat(kind: BotChannelKind, chatId: string, botId?: string | null): void {
+    const cleanChat = chatId.trim();
+    if (!cleanChat) return;
+    const cfg = this.config[kind];
+    let dirty = false;
+    if (cfg.lastActiveChatId !== cleanChat) {
+      cfg.lastActiveChatId = cleanChat;
+      dirty = true;
+    }
+    const cleanBot = botId?.trim() || "";
+    if (cleanBot) {
+      const map = { ...(cfg.lastActiveChatByBot ?? {}) };
+      if (map[cleanBot] !== cleanChat) {
+        map[cleanBot] = cleanChat;
+        // Cap persisted map size to 64 entries
+        const keys = Object.keys(map);
+        if (keys.length > 64 && keys[0]) {
+          delete map[keys[0]];
+        }
+        cfg.lastActiveChatByBot = map;
+        dirty = true;
+      }
+    }
+    if (dirty) {
+      this.saveConfig();
+    }
+  }
+
+  /**
    * Push a proactive Routine / Heartbeat alert to the most relevant enabled IM channel
-   * (Telegram / Feishu): prioritizes active chat matching `botId`, then channel `defaultBotId`,
-   * then any enabled channel with an explicit `allowedChatIds` target.
+   * (Telegram / Feishu): prioritizes in-memory active chat matching `botId`, persisted
+   * `lastActiveChatByBot[botId]`, channel `defaultBotId` + `allowedChatIds`/`lastActiveChatId`,
+   * then any enabled channel's persisted last active chat.
    */
   async pushProactiveBotMessage(input: {
     botId?: string | null;
@@ -242,8 +275,9 @@ export class BotGatewayService {
     const message = `🔔 ${input.title}\n\n${cleanBody}`;
     const targets = new Map<string, { channel: BotChannelKind; chatId: string }>();
     const targetBotId = input.botId?.trim() || null;
+    const channels: BotChannelKind[] = ["feishu", "telegram"];
 
-    // 1. Recent active chats currently mapped to this Bot
+    // 1. In-memory active chats currently mapped to this Bot
     if (targetBotId) {
       for (const [key, overrideBotId] of this.chatBotOverrideMap.entries()) {
         if (overrideBotId !== targetBotId) continue;
@@ -255,21 +289,38 @@ export class BotGatewayService {
           targets.set(key, { channel, chatId });
         }
       }
+      // 2. Persisted per-Bot last active chat across restarts
+      for (const channel of channels) {
+        const cfg = this.config[channel];
+        if (!cfg.enabled) continue;
+        const persistedChat = cfg.lastActiveChatByBot?.[targetBotId]?.trim();
+        if (persistedChat) {
+          targets.set(`${channel}:${persistedChat}`, { channel, chatId: persistedChat });
+        }
+      }
     }
 
-    // 2. Channels whose defaultBotId matches this Bot (or fallback when no bot-specific chat exists)
-    const channels: BotChannelKind[] = ["feishu", "telegram"];
+    // 3. Channels whose defaultBotId matches this Bot (using allowedChatIds[0] or persisted lastActiveChatId)
     for (const channel of channels) {
       const cfg = this.config[channel];
       if (!cfg.enabled) continue;
       const matchesDefaultBot =
         !targetBotId || !cfg.defaultBotId || cfg.defaultBotId === targetBotId;
       if (!matchesDefaultBot && targets.size > 0) continue;
-      const allowed = cfg.allowedChatIds ?? [];
-      if (allowed.length > 0 && matchesDefaultBot) {
-        const chatId = allowed[0]?.trim();
-        if (chatId) {
-          targets.set(`${channel}:${chatId}`, { channel, chatId });
+      const fallbackChat = cfg.allowedChatIds?.[0]?.trim() || cfg.lastActiveChatId?.trim() || "";
+      if (fallbackChat && matchesDefaultBot) {
+        targets.set(`${channel}:${fallbackChat}`, { channel, chatId: fallbackChat });
+      }
+    }
+
+    // 4. Final fallback: any enabled channel with an explicit or persisted chatId
+    if (targets.size === 0) {
+      for (const channel of channels) {
+        const cfg = this.config[channel];
+        if (!cfg.enabled) continue;
+        const fallbackChat = cfg.allowedChatIds?.[0]?.trim() || cfg.lastActiveChatId?.trim() || "";
+        if (fallbackChat) {
+          targets.set(`${channel}:${fallbackChat}`, { channel, chatId: fallbackChat });
         }
       }
     }
@@ -342,6 +393,7 @@ export class BotGatewayService {
       }
       this.chatBotOverrideMap.set(key, matched.id);
       this.chatSessionMap.delete(key);
+      this.rememberActiveChat(kind, msg.chatId, matched.id);
       await this.sendChannelReply(
         kind,
         msg.chatId,
@@ -377,6 +429,7 @@ export class BotGatewayService {
       this.chatSessionMap.set(key, sessionId);
     }
     this.sessionToChatMap.set(sessionId, { channel: kind, chatId: msg.chatId });
+    this.rememberActiveChat(kind, msg.chatId, activeBotId);
 
     await this.agent.sendPrompt({
       sessionId,

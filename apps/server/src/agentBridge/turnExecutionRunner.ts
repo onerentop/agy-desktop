@@ -34,6 +34,7 @@ import type { PendingBackendHandoffEntry, TurnAccumulator } from "../agent/types
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { ExtensionsService } from "../extensionsService.ts";
 import type { RustHostClient } from "../hostClient.ts";
+import { formatBotKnowledgeBlock, searchBotKnowledge } from "../memory/botKnowledgeService.ts";
 import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import {
   deriveCleanAutoTitle,
@@ -979,6 +980,22 @@ export class TurnExecutionRunner {
             resolveRealModelTarget: deps.resolveRealModelTarget,
           });
 
+          const activeBotForKnowledge = longTermMemoryPayload?.botProfile ?? activeBot;
+          const knowledgeBlock =
+            activeBotForKnowledge && (activeBotForKnowledge.knowledgePaths?.length ?? 0) > 0
+              ? formatBotKnowledgeBlock(
+                  searchBotKnowledge(activeBotForKnowledge.knowledgePaths, input.text, {
+                    limit: 4,
+                  }),
+                )
+              : "";
+          const combinedDynamicRecall = [
+            longTermMemoryPayload?.dynamicRecallBlock ?? "",
+            knowledgeBlock,
+          ]
+            .filter((part) => part.trim().length > 0)
+            .join("\n\n");
+
           const { initialPromptToSend, effectiveCompactionSummary } = await buildTurnInitialPrompt({
             acc,
             session,
@@ -1000,9 +1017,9 @@ export class TurnExecutionRunner {
             activeSubagent,
             allSubs,
             activeCustomMode,
-            botProfile: longTermMemoryPayload?.botProfile ?? null,
+            botProfile: activeBotForKnowledge ?? null,
             staticMentalModelsBlock: longTermMemoryPayload?.staticMentalModelsBlock ?? "",
-            dynamicRecallBlock: longTermMemoryPayload?.dynamicRecallBlock ?? "",
+            dynamicRecallBlock: combinedDynamicRecall,
             cfg,
             host: deps.host,
             vault: deps.vault,

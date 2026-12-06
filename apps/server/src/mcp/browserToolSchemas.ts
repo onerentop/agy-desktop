@@ -384,6 +384,10 @@ export interface SessionMcpToolPolicy {
    * should be exposed for this session. Only enabled when global + bot/project + session switches allow it.
    */
   longTermMemoryEnabled?: boolean;
+  /** Whether the active Bot has mounted local knowledge paths for `bot_knowledge_search`. */
+  botKnowledgeEnabled?: boolean;
+  /** Whether multiple Bots are configured so `list_available_bots` / `ask_bot` can be exposed. */
+  botDelegationEnabled?: boolean;
 }
 
 export const MCP_TOOL_SEARCH_NAME = "tool_search";
@@ -472,6 +476,69 @@ const ORCHESTRATOR_HANDOFF_MCP_TOOLS: McpToolDefinition[] = [
 export const MEMORY_RECALL_TOOL_NAME = "memory_recall";
 export const MEMORY_RETAIN_TOOL_NAME = "memory_retain";
 export const MEMORY_REFLECT_TOOL_NAME = "memory_reflect";
+export const BOT_KNOWLEDGE_SEARCH_TOOL_NAME = "bot_knowledge_search";
+export const LIST_AVAILABLE_BOTS_TOOL_NAME = "list_available_bots";
+export const ASK_BOT_TOOL_NAME = "ask_bot";
+
+const BOT_KNOWLEDGE_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: BOT_KNOWLEDGE_SEARCH_TOOL_NAME,
+    description:
+      "Search the active Bot's mounted local knowledge base (Markdown, PDF, TXT, CSV, JSON, HTML files) for relevant reference excerpts. Use when you need exact clauses, policies, specs, or notes from mounted documents.",
+    inputSchema: {
+      type: "object",
+      required: ["query"],
+      properties: {
+        query: {
+          type: "string",
+          description: "Search keywords or natural-language question for the local knowledge base.",
+        },
+        limit: {
+          type: "number",
+          description: "Optional maximum number of excerpts to return (1-8, default 4).",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
+
+const BOT_DELEGATION_MCP_TOOLS: McpToolDefinition[] = [
+  {
+    name: LIST_AVAILABLE_BOTS_TOOL_NAME,
+    description:
+      "List other configured specialist Bots available for autonomous consultation via `ask_bot` (names, IDs, descriptions, permission boundaries, and whether they have a knowledge base).",
+    inputSchema: {
+      type: "object",
+      properties: {},
+      additionalProperties: false,
+    },
+  },
+  {
+    name: ASK_BOT_TOOL_NAME,
+    description:
+      "Autonomously consult another specialist Bot in an isolated session (inheriting its persona, memory bank, mounted knowledge base, and strict permission ceiling) and return its expert answer.",
+    inputSchema: {
+      type: "object",
+      required: ["botId", "question"],
+      properties: {
+        botId: {
+          type: "string",
+          description: "Target specialist Bot ID or exact name (from `list_available_bots`).",
+        },
+        question: {
+          type: "string",
+          description: "Focused question or review request for the specialist Bot.",
+        },
+        context: {
+          type: "string",
+          description: "Optional concise background snippet for the specialist Bot.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+];
 
 const LONG_TERM_MEMORY_MCP_TOOLS: McpToolDefinition[] = [
   {
@@ -646,6 +713,8 @@ export function selectMcpToolsForSession(input: {
   hasVisualRender?: boolean;
   hasOrchestratorHandoff?: boolean;
   hasLongTermMemory?: boolean;
+  hasBotKnowledge?: boolean;
+  hasBotDelegation?: boolean;
   policy: SessionMcpToolPolicy | null;
   deferSecondaryTools?: boolean;
 }): {
@@ -656,6 +725,8 @@ export function selectMcpToolsForSession(input: {
   includeVisualRender: boolean;
   includeOrchestratorHandoff: boolean;
   includeLongTermMemory: boolean;
+  includeBotKnowledge: boolean;
+  includeBotDelegation: boolean;
   tools: McpToolDefinition[];
   deferredTools: McpToolDefinition[];
   allTools: McpToolDefinition[];
@@ -667,6 +738,8 @@ export function selectMcpToolsForSession(input: {
     hasVisualRender,
     hasOrchestratorHandoff,
     hasLongTermMemory,
+    hasBotKnowledge,
+    hasBotDelegation,
     policy,
     deferSecondaryTools,
   } = input;
@@ -704,6 +777,10 @@ export function selectMcpToolsForSession(input: {
 
   const includeLongTermMemory =
     Boolean(hasLongTermMemory) && Boolean(policy?.longTermMemoryEnabled) && !policy?.isWorker;
+  const includeBotKnowledge =
+    Boolean(hasBotKnowledge) && Boolean(policy?.botKnowledgeEnabled) && !policy?.isWorker;
+  const includeBotDelegation =
+    Boolean(hasBotDelegation) && Boolean(policy?.botDelegationEnabled) && !policy?.isWorker;
 
   const allTools: McpToolDefinition[] = [
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
@@ -713,6 +790,8 @@ export function selectMcpToolsForSession(input: {
     ...(includeComputerUse ? COMPUTER_USE_MCP_TOOLS : []),
     ...(includeRemoteSsh ? REMOTE_SSH_MCP_TOOLS : []),
     ...(includeLongTermMemory ? LONG_TERM_MEMORY_MCP_TOOLS : []),
+    ...(includeBotKnowledge ? BOT_KNOWLEDGE_MCP_TOOLS : []),
+    ...(includeBotDelegation ? BOT_DELEGATION_MCP_TOOLS : []),
   ];
 
   if (!deferSecondaryTools) {
@@ -725,6 +804,8 @@ export function selectMcpToolsForSession(input: {
       includeVisualRender,
       includeOrchestratorHandoff,
       includeLongTermMemory,
+      includeBotKnowledge,
+      includeBotDelegation,
       tools: canonicalAll,
       deferredTools: [],
       allTools: canonicalAll,
@@ -755,6 +836,8 @@ export function selectMcpToolsForSession(input: {
     includeVisualRender,
     includeOrchestratorHandoff,
     includeLongTermMemory,
+    includeBotKnowledge,
+    includeBotDelegation,
     tools,
     deferredTools: canonicalDeferred,
     allTools: canonicalAll,

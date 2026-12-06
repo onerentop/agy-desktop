@@ -3,6 +3,11 @@ import { BuiltInBrowserMcpServer } from "./builtInBrowserMcp.ts";
 import type { DesktopPreviewManagerPort } from "./desktopHostPorts.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { BotDelegationService } from "./memory/botDelegationService.ts";
+import {
+  createSessionBotKnowledgeHandler,
+  resolveSessionKnowledgePaths,
+} from "./memory/botKnowledgeService.ts";
 import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
 import type { VisualRenderStore } from "./visualRenderStore.ts";
@@ -41,20 +46,34 @@ export function createHeadlessBuiltInMcpServer(
     agentBridge.recordRenderedVisual(sessionId, visualRender);
   });
 
+  const botDelegation = new BotDelegationService({ host, agent: agentBridge });
+  mcp.setBotDelegationService(botDelegation);
+  mcp.setBotKnowledgeHandler(
+    createSessionBotKnowledgeHandler({
+      host,
+      getConfig: () => agentBridge.getConfig(),
+    }),
+  );
+
   mcp.setSessionToolPolicyResolver(async (sessionId) => {
-    const [sess, sshHosts, longTermMemoryEnabled] = await Promise.all([
+    const [sess, cfg, sshHosts, longTermMemoryEnabled] = await Promise.all([
       sessionId
         ? host.call("session.get", { id: sessionId }).catch(() => null)
         : Promise.resolve(null),
+      agentBridge.getConfig().catch(() => null),
       remoteSsh.listHosts().catch(() => []),
       longTermMemory.isMcpMemoryEnabledForSession(sessionId).catch(() => false),
     ]);
+    const { knowledgePaths } = resolveSessionKnowledgePaths(cfg, sess?.botId);
+    const botCount = cfg?.longTermMemory?.bots?.length ?? 0;
     return {
       isWorker: Boolean(sess?.parentSessionId),
       allowedSubagentTools: sessionId ? agentBridge.getActiveSubagentTools(sessionId) : null,
       computerUseEnabled: false,
       hasSshHosts: sshHosts.length > 0,
       longTermMemoryEnabled,
+      botKnowledgeEnabled: knowledgePaths.length > 0,
+      botDelegationEnabled: botCount > 1,
     };
   });
 

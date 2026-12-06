@@ -1,6 +1,12 @@
-import type { NotificationKind, Session } from "@agy-desktop/shared";
+import {
+  buildA2aAgentCard,
+  buildA2aAgentCatalog,
+  type NotificationKind,
+  type Session,
+} from "@agy-desktop/shared";
 import { BotGatewayService } from "./botGatewayService.ts";
 import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
+import { EventTriggerService } from "./eventTriggerService.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -20,6 +26,7 @@ import {
   type StartIssueWorktreeSessionInput,
   type StartIssueWorktreeSessionResult,
 } from "./ipc/context.ts";
+import { registerEventTriggerHandlers } from "./ipc/eventTriggerHandlers.ts";
 import { registerExtensionsHandlers } from "./ipc/extensionsHandlers.ts";
 import { registerFileHandlers } from "./ipc/fileHandlers.ts";
 import { registerGitReviewHandlers } from "./ipc/gitReviewHandlers.ts";
@@ -113,6 +120,43 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
       title: botName ? `${botName} · ${task.name}` : `Routine · ${task.name}`,
       body: summary,
     });
+  });
+
+  const eventTriggers = new EventTriggerService({
+    activeDataDir,
+    host,
+    agent,
+    secrets,
+    onNotify: onNotify
+      ? (title, body, sessionId) => {
+          onNotify({
+            kind: "scheduled_run",
+            title,
+            body,
+            sessionId: sessionId ?? null,
+          });
+        }
+      : undefined,
+    onProactiveAlert: async ({ trigger, botId, botName, summary }) => {
+      await botGateway.pushProactiveBotMessage({
+        botId,
+        title: botName ? `${botName} · ${trigger.name}` : `Event · ${trigger.name}`,
+        body: summary,
+      });
+    },
+  });
+  eventTriggers.start();
+  lanWebUi.setBotWebhookHandler((input) => eventTriggers.handleWebhookRequest(input));
+  lanWebUi.setAgentCardHandler(async ({ botId, catalog, baseUrl }) => {
+    const cfg = await agent.getConfig().catch(() => null);
+    const bots = cfg?.longTermMemory?.bots ?? [];
+    if (catalog) {
+      return buildA2aAgentCatalog(bots, { baseUrl });
+    }
+    const targetId = botId?.trim() || cfg?.longTermMemory?.defaultBotId || bots[0]?.id || null;
+    const targetBot = targetId ? (bots.find((b) => b.id === targetId) ?? null) : (bots[0] ?? null);
+    if (!targetBot) return null;
+    return buildA2aAgentCard(targetBot, { baseUrl });
   });
 
   const collectAllowedHookProjectRoots = async (): Promise<string[]> => {
@@ -429,6 +473,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   registerAgentHandlers(ctx);
   registerOrchestrationHandlers(ctx);
   registerExtensionsHandlers(ctx);
+  registerEventTriggerHandlers(ctx, eventTriggers);
   registerRemoteHandlers(ctx);
   registerLongTermMemoryHandlers(ctx);
 
@@ -444,6 +489,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     computerUse.dispose();
     prAutoFix.dispose();
     botGateway.dispose();
+    eventTriggers.dispose();
   };
 
   return {

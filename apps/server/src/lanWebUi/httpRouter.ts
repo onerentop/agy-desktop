@@ -39,6 +39,18 @@ export interface LanWebUiRequestRouterDeps {
     kind: "feishu" | "telegram",
     payload: unknown,
   ) => Promise<{ ok: boolean; challenge?: string; ignored?: string }>;
+  botWebhookHandler?: (input: {
+    triggerId: string;
+    headers: Record<string, string | string[] | undefined>;
+    rawBody: string;
+  }) =>
+    | Promise<{ status: number; body: Record<string, unknown> }>
+    | { status: number; body: Record<string, unknown> };
+  agentCardHandler?: (input: {
+    botId: string | null;
+    catalog: boolean;
+    baseUrl: string;
+  }) => Promise<unknown> | unknown;
   remoteAttachments: Map<
     string,
     { deviceId: string; attachment: AttachmentInput; createdAt: number }
@@ -58,6 +70,29 @@ export interface LanWebUiRequestRouterDeps {
   getLastComputerActionLabel: () => string | null;
   setLastComputerActionLabel: (label: string | null) => void;
   isComputerGrantEffectivelyActive: (policy: ComputerUsePolicyState | null | undefined) => boolean;
+}
+
+const MAX_WEBHOOK_BODY_BYTES = 64 * 1024;
+
+function readRawTextBody(req: IncomingMessage, maxBytes = MAX_WEBHOOK_BODY_BYTES): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    let total = 0;
+    req.on("data", (chunk: Buffer | string) => {
+      const buf = typeof chunk === "string" ? Buffer.from(chunk, "utf8") : chunk;
+      total += buf.length;
+      if (total > maxBytes) {
+        req.destroy();
+        reject(new HttpRequestError(413, `Webhook payload exceeds ${maxBytes} bytes`));
+        return;
+      }
+      chunks.push(buf);
+    });
+    req.on("end", () => {
+      resolve(Buffer.concat(chunks).toString("utf8"));
+    });
+    req.on("error", (err) => reject(err));
+  });
 }
 
 export async function handleLanWebUiRequest(
@@ -148,6 +183,29 @@ export async function handleLanWebUiRequest(
       return;
     }
 
+    // Standard Google A2A discovery endpoints (sanitized public metadata only; never exposes secrets/prompts)
+    if (
+      method === "GET" &&
+      (pathname === "/.well-known/agent-card.json" || pathname === "/.well-known/agent-cards.json")
+    ) {
+      if (!deps.agentCardHandler) {
+        sendJson(res, 404, { error: "A2A Agent Card discovery is not configured" });
+        return;
+      }
+      const scheme = secureReq ? "https" : "http";
+      const hostHeader = String(req.headers.host ?? `127.0.0.1:${deps.boundPort}`);
+      const baseUrl = `${scheme}://${hostHeader}`;
+      const catalog = pathname === "/.well-known/agent-cards.json";
+      const botId = url.searchParams.get("botId");
+      const data = await deps.agentCardHandler({ botId, catalog, baseUrl });
+      if (!data) {
+        sendJson(res, 404, { error: "Requested Bot Agent Card not found" });
+        return;
+      }
+      sendJson(res, 200, data);
+      return;
+    }
+
     // All /api/* endpoints enforce DNS-rebinding Host allowlist check
     if (pathname.startsWith("/api/")) {
       if (!deps.auth.isTrustedHost(req.headers.host)) {
@@ -178,6 +236,23 @@ export async function handleLanWebUiRequest(
           ok: result.ok,
           ignored: result.ignored,
         });
+        return;
+      }
+
+      // Generic Bot event webhook endpoint (fail-closed authenticated via per-trigger secret or HMAC-SHA256)
+      const botWebhookMatch = /^\/api\/webhooks\/bot\/([a-zA-Z0-9._-]{1,64})$/.exec(pathname);
+      if (method === "POST" && botWebhookMatch?.[1]) {
+        if (!deps.botWebhookHandler) {
+          sendJson(res, 503, { error: "Event trigger webhook handler unavailable" });
+          return;
+        }
+        const rawBody = await readRawTextBody(req, MAX_WEBHOOK_BODY_BYTES);
+        const result = await deps.botWebhookHandler({
+          triggerId: botWebhookMatch[1],
+          headers: req.headers,
+          rawBody,
+        });
+        sendJson(res, result.status, result.body);
         return;
       }
 

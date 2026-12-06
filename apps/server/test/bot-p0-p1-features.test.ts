@@ -20,6 +20,7 @@ import {
   filterMcpServersForBot,
   filterSkillsForBot,
   resolveEffectiveBotSession,
+  tryCreateBotWorktreeSession,
 } from "../src/agentBridge/botTurnHelpers.ts";
 import type { AgentBridge } from "../src/agentBridge.ts";
 import type { RustHostClient } from "../src/hostClient.ts";
@@ -573,6 +574,71 @@ describe("Bot P0 & P1 server helpers and scheduler integration", () => {
           createBot({ id: "bot-open", name: "开放助手", allowBuiltinMcp: true }),
         ),
       ).toHaveLength(1);
+    });
+
+    it("provisions an isolated worktree session when Bot sandboxPolicy is 'worktree' and degrades gracefully for non-git repos", async () => {
+      const wtBot = createBot({
+        id: "bot-wt",
+        name: "沙箱开发 Bot",
+        sandboxPolicy: "worktree",
+      });
+      const createdWtSession = createSession({
+        id: "wt-session-1",
+        projectId: "proj-git",
+        worktreePath: "/tmp/wt/bot-wt",
+        worktreeBranch: "bot-wt-abcd",
+      });
+
+      const calls: Array<{ method: string; params: unknown }> = [];
+      const mockHost = {
+        call: vi.fn(async (method: string, params: unknown) => {
+          calls.push({ method, params });
+          if (method === "project.list") {
+            return [
+              { id: "proj-git", rootPath: "/repo/git" },
+              { id: "proj-plain", rootPath: "/repo/plain" },
+            ];
+          }
+          if (method === "worktree.probe") {
+            const p = (params as { projectPath: string }).projectPath;
+            return { isGitRepo: p === "/repo/git", canCreate: p === "/repo/git" };
+          }
+          if (method === "worktree.create") {
+            return { session: createdWtSession, isDirty: false };
+          }
+          if (method === "session.update") {
+            return { ...createdWtSession, botId: wtBot.id };
+          }
+          return null;
+        }),
+      };
+
+      const onCreated = vi.fn();
+      const wtRes = await tryCreateBotWorktreeSession({
+        host: mockHost as unknown as RustHostClient,
+        bot: wtBot,
+        projectId: "proj-git",
+        title: "Refactor Auth",
+        onWorktreeCreated: onCreated,
+      });
+      expect(wtRes?.id).toBe("wt-session-1");
+      expect(wtRes?.botId).toBe("bot-wt");
+      expect(onCreated).toHaveBeenCalledWith({
+        projectPath: "/repo/git",
+        worktreePath: "/tmp/wt/bot-wt",
+        branch: "bot-wt-abcd",
+      });
+      expect(calls.some((c) => c.method === "worktree.create")).toBe(true);
+
+      // Non-git project gracefully returns null without calling worktree.create
+      calls.length = 0;
+      const plainRes = await tryCreateBotWorktreeSession({
+        host: mockHost as unknown as RustHostClient,
+        bot: wtBot,
+        projectId: "proj-plain",
+      });
+      expect(plainRes).toBeNull();
+      expect(calls.some((c) => c.method === "worktree.create")).toBe(false);
     });
   });
 });

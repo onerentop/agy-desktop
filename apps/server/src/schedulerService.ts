@@ -1,7 +1,9 @@
 import {
   type AcpNormalizedEvent,
+  clampPermissionMode,
   isSilentHeartbeatReply,
   type PermissionMode,
+  resolveBotPermissionCeiling,
   type ScheduledRun,
   type ScheduledTask,
   type ScheduledTriggerResult,
@@ -326,6 +328,10 @@ export class SchedulerService {
         : null;
       const effectiveModelId = task.modelId ?? boundBot?.modelId ?? null;
       const effectiveBackendId = boundBot?.backendId ?? undefined;
+      const effectivePermissionMode = clampPermissionMode(
+        task.permissionMode,
+        resolveBotPermissionCeiling(boundBot),
+      );
 
       // Resolve or create scheduled session according to sessionStrategy
       let sessionId: string | null = null;
@@ -339,7 +345,7 @@ export class SchedulerService {
             .call("session.update", {
               id: existingSession.id,
               mode: task.sessionMode,
-              permissionMode: task.permissionMode,
+              permissionMode: effectivePermissionMode,
               modelId: effectiveModelId,
               thoughtLevel: task.thoughtLevel,
               ...(targetBotId ? { botId: targetBotId } : {}),
@@ -354,7 +360,7 @@ export class SchedulerService {
           projectId: task.projectId,
           title: `${titlePrefix} ${task.name}`,
           mode: task.sessionMode,
-          permissionMode: task.permissionMode,
+          permissionMode: effectivePermissionMode,
           modelId: effectiveModelId,
           thoughtLevel: task.thoughtLevel,
           backendId: effectiveBackendId,
