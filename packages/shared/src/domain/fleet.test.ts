@@ -86,12 +86,14 @@ describe("fleet domain contracts", () => {
     });
   });
 
-  it("allows read-only Fleet RPCs remotely while gating mutating controls behind full access", () => {
+  it("allows read-only Fleet RPCs remotely while gating mutating controls and secrets behind full access", () => {
     expect(evaluateRemoteRpcAccess("fleet:getSnapshot", false)).toEqual({ allowed: true });
     expect(evaluateRemoteRpcAccess("fleet:listReusableWorkers", false)).toEqual({ allowed: true });
     expect(evaluateRemoteRpcAccess("fleet:setPolicy", false).allowed).toBe(false);
     expect(evaluateRemoteRpcAccess("fleet:pauseAgent", false).allowed).toBe(false);
     expect(evaluateRemoteRpcAccess("fleet:cleanupExternalProcesses", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("bots:getConfig", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("lanWebUi:getStatus", false).allowed).toBe(false);
     expect(evaluateRemoteRpcAccess("fleet:setPolicy", true)).toEqual({ allowed: true });
   });
 });
