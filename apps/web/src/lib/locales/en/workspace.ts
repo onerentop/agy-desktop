@@ -456,9 +456,27 @@ export const enWorkspace = {
     "Note: Appends on top of Antigravity's ~10.8k native system base and applies to new sessions. Hidden characters, leaked secrets, and known 429-triggering third-party harness tags are stripped automatically.",
   projectInstructionsLabel: "Project Instructions (AGENTS.md)",
   projectInstructionsSubtitle:
-    "Natively discovered and loaded by Antigravity. Edit your repository root AGENTS.md directly (keep it focused on commands, architecture invariants, and doc links).",
+    "Edit your repository root AGENTS.md directly (keep it focused on commands, architecture invariants, and doc links). Natively loaded by Antigravity / Codex / OpenCode; auto-injected on turn 1 by AGY for Claude Code / Gemini CLI / Kiro.",
   projectInstructionsFillTemplate: "Insert Skeleton",
   projectInstructionsToggle: "Enable project instructions injection",
+  instructionsStatusTitle: "Active Status",
+  instructionsStatusBackend: "Backend: {{backend}}",
+  instructionsStatusActive: "Active",
+  instructionsStatusNativeDefault: "Native default",
+  instructionsStatusUnsaved: "Unsaved changes",
+  instructionsStatusDisabled: "Disabled",
+  instructionsStatusEmpty: "Not configured",
+  instructionsGlobalChannelAcp: "Injected via ACP systemPrompt.append (~{{tokens}} tokens)",
+  instructionsGlobalChannelPrompt:
+    "Auto-injected on turn 1 via [SYSTEM INSTRUCTIONS] (~{{tokens}} tokens)",
+  instructionsGlobalChannelNative: "Empty; using backend default system prompt",
+  instructionsProjectChannelNative:
+    "Natively discovered from {{file}} by current backend (~{{tokens}} tokens)",
+  instructionsProjectChannelInjected:
+    "Auto-injected by AGY on turn 1 from {{file}} (~{{tokens}} tokens)",
+  instructionsProjectChannelDisabled:
+    "Auto-injection disabled for this project (backends with native AGENTS.md discovery may still load it)",
+  instructionsProjectChannelEmpty: "No AGENTS.md configured in this project yet",
   instructionsChars: "{{count}} chars",
   instructionsSaved: "Instructions saved; new sessions will apply automatically",
   instructionsPlaceholder:

@@ -1,4 +1,6 @@
 import {
+  type AgentBackendKind,
+  backendNativelyReadsAgentsMd,
   buildPinnedMemoryDraftFromL2,
   type InstructionsSnapshot,
   normalizePinnedMemoryText,
@@ -8,8 +10,11 @@ import {
   type ProjectMemory,
 } from "@agy-desktop/shared";
 import {
+  AlertTriangle,
   BookOpen,
   Brain,
+  CheckCircle2,
+  CircleDashed,
   FolderPlus,
   Info,
   Pencil,
@@ -297,15 +302,72 @@ function ProjectEditorModal() {
   );
 }
 
+const KNOWN_BACKEND_KINDS = new Set<AgentBackendKind>([
+  "antigravity",
+  "claude-code",
+  "codex",
+  "opencode",
+  "gemini-cli",
+  "copilot",
+  "cursor",
+  "kiro",
+  "custom-acp",
+]);
+
+function resolveBackendKindFromId(
+  backendId: string,
+  configured: ReadonlyArray<{ id: string; kind: AgentBackendKind; label: string }>,
+): { kind: AgentBackendKind; label: string } {
+  const matched = configured.find((b) => b.id === backendId);
+  if (matched) {
+    return { kind: matched.kind, label: matched.label || matched.id };
+  }
+  if (KNOWN_BACKEND_KINDS.has(backendId as AgentBackendKind)) {
+    return { kind: backendId as AgentBackendKind, label: backendId };
+  }
+  return { kind: "antigravity", label: backendId || "antigravity" };
+}
+
+type InstructionBadgeTone = "success" | "warning" | "neutral";
+
+function InstructionStatusBadge({ tone, label }: { tone: InstructionBadgeTone; label: string }) {
+  const styleClass =
+    tone === "success"
+      ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success)]"
+      : tone === "warning"
+        ? "border-[var(--status-warning-border)] bg-[var(--status-warning-soft)] text-[var(--status-warning)]"
+        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]";
+  const Icon =
+    tone === "success" ? CheckCircle2 : tone === "warning" ? AlertTriangle : CircleDashed;
+  return (
+    <span
+      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10.5px] font-medium ${styleClass}`}
+    >
+      <Icon className="h-3 w-3 shrink-0" />
+      <span>{label}</span>
+    </span>
+  );
+}
+
 export function InstructionsEditorPane({ projectId }: { projectId: string | null }) {
   const { t } = useTranslation();
   const locale = useAppStore((s) => s.config.locale);
+  const defaultBackendId = useAppStore((s) => s.config.defaultBackendId);
+  const agentBackends = useAppStore((s) => s.config.agentBackends);
+  const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const sessions = useAppStore((s) => s.sessions);
   const showToast = useAppStore((s) => s.showToast);
 
   const [snapshot, setSnapshot] = useState<InstructionsSnapshot | null>(null);
   const [globalDraft, setGlobalDraft] = useState("");
   const [projectDraft, setProjectDraft] = useState("");
   const [busy, setBusy] = useState(false);
+
+  const activeBackendInfo = useMemo(() => {
+    const activeSess = activeSessionId ? sessions.find((s) => s.id === activeSessionId) : undefined;
+    const effectiveBackendId = activeSess?.backendId?.trim() || defaultBackendId || "antigravity";
+    return resolveBackendKindFromId(effectiveBackendId, agentBackends);
+  }, [activeSessionId, sessions, defaultBackendId, agentBackends]);
 
   const recommendedGlobalTemplate =
     locale === "zh-CN" ? PI_DEFAULT_SYSTEM_PROMPT_ZH : PI_DEFAULT_SYSTEM_PROMPT;
@@ -362,12 +424,129 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
   };
 
   const trimmedGlobal = globalDraft.trim();
+  const savedGlobalTrimmed = (snapshot?.globalContent ?? "").trim();
+  const savedProjectTrimmed = (snapshot?.projectContent ?? "").trim();
   const globalTokens = trimmedGlobal ? estimateTextTokens(trimmedGlobal) : 0;
+  const savedGlobalTokens = savedGlobalTrimmed ? estimateTextTokens(savedGlobalTrimmed) : 0;
+  const savedProjectTokens = savedProjectTrimmed ? estimateTextTokens(savedProjectTrimmed) : 0;
   const globalDirty = globalDraft !== (snapshot?.globalContent ?? "");
   const projectDirty = projectDraft !== (snapshot?.projectContent ?? "");
+  const projectFileLabel = snapshot?.projectFile ?? "AGENTS.md";
+  const backendReadsAgentsNatively = backendNativelyReadsAgentsMd(activeBackendInfo.kind);
+  const isAntigravityActive = activeBackendInfo.kind === "antigravity";
+
+  const globalStatus: { tone: InstructionBadgeTone; badge: string; detail: string } = globalDirty
+    ? {
+        tone: "warning",
+        badge: t("instructionsStatusUnsaved"),
+        detail: savedGlobalTrimmed
+          ? t(
+              isAntigravityActive
+                ? "instructionsGlobalChannelAcp"
+                : "instructionsGlobalChannelPrompt",
+              { tokens: savedGlobalTokens },
+            )
+          : t("instructionsGlobalChannelNative"),
+      }
+    : savedGlobalTrimmed
+      ? {
+          tone: "success",
+          badge: t("instructionsStatusActive"),
+          detail: t(
+            isAntigravityActive
+              ? "instructionsGlobalChannelAcp"
+              : "instructionsGlobalChannelPrompt",
+            { tokens: savedGlobalTokens },
+          ),
+        }
+      : {
+          tone: "neutral",
+          badge: t("instructionsStatusNativeDefault"),
+          detail: t("instructionsGlobalChannelNative"),
+        };
+
+  const projectStatus: { tone: InstructionBadgeTone; badge: string; detail: string } =
+    snapshot?.projectEnabled === false
+      ? {
+          tone: "warning",
+          badge: t("instructionsStatusDisabled"),
+          detail: t("instructionsProjectChannelDisabled"),
+        }
+      : projectDirty
+        ? {
+            tone: "warning",
+            badge: t("instructionsStatusUnsaved"),
+            detail: savedProjectTrimmed
+              ? t(
+                  backendReadsAgentsNatively
+                    ? "instructionsProjectChannelNative"
+                    : "instructionsProjectChannelInjected",
+                  { file: projectFileLabel, tokens: savedProjectTokens },
+                )
+              : t("instructionsProjectChannelEmpty"),
+          }
+        : savedProjectTrimmed
+          ? {
+              tone: "success",
+              badge: t("instructionsStatusActive"),
+              detail: t(
+                backendReadsAgentsNatively
+                  ? "instructionsProjectChannelNative"
+                  : "instructionsProjectChannelInjected",
+                { file: projectFileLabel, tokens: savedProjectTokens },
+              ),
+            }
+          : {
+              tone: "neutral",
+              badge: t("instructionsStatusEmpty"),
+              detail: t("instructionsProjectChannelEmpty"),
+            };
 
   return (
     <div className="flex flex-col gap-4">
+      {/* Effective Runtime Status Banner */}
+      {snapshot && (
+        <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-[var(--text-primary)]">
+              <CheckCircle2 className="h-3.5 w-3.5 text-[var(--status-success)]" />
+              <span>{t("instructionsStatusTitle")}</span>
+            </span>
+            <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
+              {t("instructionsStatusBackend", { backend: activeBackendInfo.label })}
+            </span>
+          </div>
+
+          <div className={`grid gap-2 ${projectId ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"}`}>
+            <div className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                  {t("globalInstructionsLabel")}
+                </span>
+                <InstructionStatusBadge tone={globalStatus.tone} label={globalStatus.badge} />
+              </div>
+              <span className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                {globalStatus.detail}
+              </span>
+            </div>
+
+            {projectId && (
+              <div className="flex flex-col gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-[var(--text-primary)]">
+                    {t("projectInstructionsLabel")}
+                  </span>
+                  <InstructionStatusBadge tone={projectStatus.tone} label={projectStatus.badge} />
+                </div>
+                <span className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {projectStatus.detail}
+                </span>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
       {/* Global System Instructions (unified ACP systemPrompt.append; empty = Antigravity Native) */}
       <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
         <div className="flex flex-wrap items-start justify-between gap-2">
@@ -377,6 +556,9 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
                 <Sparkles className="h-3.5 w-3.5 text-[var(--status-running)]" />
                 <span>{t("globalInstructionsLabel")}</span>
               </span>
+              {snapshot && (
+                <InstructionStatusBadge tone={globalStatus.tone} label={globalStatus.badge} />
+              )}
               <span className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
                 {trimmedGlobal
                   ? t("globalInstructionsAppendBadge", { tokens: globalTokens })
@@ -439,19 +621,24 @@ export function InstructionsEditorPane({ projectId }: { projectId: string | null
         </div>
       </section>
 
-      {/* Project Instructions (Standard AGENTS.md, natively discovered by Antigravity) */}
+      {/* Project Instructions (Standard AGENTS.md) */}
       {projectId && (
         <section className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
             <div className="min-w-0 flex-1">
-              <div className="text-xs font-semibold text-[var(--text-primary)]">
-                {t("projectInstructionsLabel")}
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs font-semibold text-[var(--text-primary)]">
+                  {t("projectInstructionsLabel")}
+                </span>
+                {snapshot && (
+                  <InstructionStatusBadge tone={projectStatus.tone} label={projectStatus.badge} />
+                )}
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-[var(--text-secondary)]">
                 {t("projectInstructionsSubtitle")}
               </p>
               <div className="selectable-content mt-0.5 truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                AGENTS.md · {t("instructionsChars", { count: projectDraft.length })}
+                {projectFileLabel} · {t("instructionsChars", { count: projectDraft.length })}
               </div>
             </div>
 
