@@ -48,7 +48,7 @@
     "lint:arch": "node scripts/lint-architecture.mjs"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.6.9",
+    "@biomejs/biome": "^2.6.10",
     "@types/node": "^24.0.0",
     "typescript": "^5.9.3",
     "vitest": "^4.0.0"
