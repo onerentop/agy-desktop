@@ -6,14 +6,17 @@ import {
   buildA2aAgentCatalog,
   buildAutoBotDraft,
   buildPinnedMemoryDraftFromL2,
+  CreateMentalModelInputSchema,
   clampPermissionMode,
   DEFAULT_MEMORY_BOT_ID,
+  DeleteMentalModelInputSchema,
   evaluateRemoteRpcAccess,
   extractMemoryAttributionFromPayload,
   extractSpeakerBotFromPayload,
   GenerateBotDraftInputSchema,
   generateMemoryBotId,
   getBotStarterPrompts,
+  getRecommendedMentalModelTemplates,
   isL2TextPinnedInLocalMemories,
   isSilentHeartbeatReply,
   LongTermMemoryConfigSchema,
@@ -710,5 +713,46 @@ describe("longTermMemory shared contract", () => {
     });
     expect(rendered).toContain('<untrusted_event_payload trust="data_only">');
     expect(rendered).toContain('{"severity":"high"}');
+  });
+
+  it("validates mental model create/delete schemas, remote access gates, and preset templates", () => {
+    const parsedCreate = CreateMentalModelInputSchema.parse({
+      bankId: "  agy-project-demo  ",
+      name: "  项目架构与工程红线  ",
+      sourceQuery: "  汇总核心架构与强约束  ",
+      trigger: {
+        mode: "delta",
+        refreshAfterConsolidation: true,
+        excludeMentalModels: true,
+      },
+    });
+    expect(parsedCreate.bankId).toBe("agy-project-demo");
+    expect(parsedCreate.name).toBe("项目架构与工程红线");
+    expect(parsedCreate.trigger?.mode).toBe("delta");
+
+    const parsedDelete = DeleteMentalModelInputSchema.parse({
+      bankId: "agy-project-demo",
+      mentalModelId: "mm-123",
+    });
+    expect(parsedDelete.mentalModelId).toBe("mm-123");
+
+    // Write operations require remote full access
+    expect(evaluateRemoteRpcAccess("longTermMemory:createMentalModel", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("longTermMemory:createMentalModel", true).allowed).toBe(true);
+    expect(evaluateRemoteRpcAccess("longTermMemory:deleteMentalModel", false).allowed).toBe(false);
+    expect(evaluateRemoteRpcAccess("longTermMemory:deleteMentalModel", true).allowed).toBe(true);
+
+    // Preset templates cover both scopes and locales
+    const projectZh = getRecommendedMentalModelTemplates("project", "zh-CN");
+    const projectEn = getRecommendedMentalModelTemplates("project", "en-US");
+    const botZh = getRecommendedMentalModelTemplates("bot", "zh-CN");
+    const botEn = getRecommendedMentalModelTemplates("bot", "en-US");
+    expect(projectZh).toHaveLength(3);
+    expect(projectEn).toHaveLength(3);
+    expect(botZh).toHaveLength(2);
+    expect(botEn).toHaveLength(2);
+    expect(projectZh[0]?.trigger.mode).toBe("delta");
+    expect(projectZh[0]?.trigger.refreshAfterConsolidation).toBe(true);
+    expect(botEn[0]?.trigger.excludeMentalModels).toBe(true);
   });
 });

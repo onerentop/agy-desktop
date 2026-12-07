@@ -269,6 +269,33 @@ export interface LongTermMemoryRecallItem {
   tags?: string[];
 }
 
+export const MentalModelRefreshModeSchema = z.enum(["delta", "full"]);
+export type MentalModelRefreshMode = z.infer<typeof MentalModelRefreshModeSchema>;
+
+export const MentalModelTriggerSchema = z.object({
+  mode: MentalModelRefreshModeSchema.optional(),
+  refreshAfterConsolidation: z.boolean().optional(),
+  refreshCron: z.string().trim().max(64).nullable().optional(),
+  excludeMentalModels: z.boolean().optional(),
+});
+export type MentalModelTrigger = z.infer<typeof MentalModelTriggerSchema>;
+
+export const CreateMentalModelInputSchema = z.object({
+  bankId: z.string().trim().min(1).max(128),
+  name: z.string().trim().min(1).max(120),
+  sourceQuery: z.string().trim().min(1).max(2000),
+  tags: z.array(z.string().trim().min(1).max(64)).max(16).optional(),
+  maxTokens: z.number().int().min(256).max(8192).optional(),
+  trigger: MentalModelTriggerSchema.optional(),
+});
+export type CreateMentalModelInput = z.infer<typeof CreateMentalModelInputSchema>;
+
+export const DeleteMentalModelInputSchema = z.object({
+  bankId: z.string().trim().min(1).max(128),
+  mentalModelId: z.string().trim().min(1).max(192),
+});
+export type DeleteMentalModelInput = z.infer<typeof DeleteMentalModelInputSchema>;
+
 export interface LongTermMemoryMentalModel {
   id: string;
   name: string;
@@ -276,6 +303,111 @@ export interface LongTermMemoryMentalModel {
   sourceQuery?: string | null;
   tags?: string[];
   updatedAt?: string | null;
+  trigger?: MentalModelTrigger | null;
+}
+
+export interface MentalModelTemplatePreset {
+  key: string;
+  name: string;
+  sourceQuery: string;
+  trigger: MentalModelTrigger;
+}
+
+export function getRecommendedMentalModelTemplates(
+  scope: "project" | "bot",
+  locale = "zh-CN",
+): MentalModelTemplatePreset[] {
+  const isZh = locale.toLowerCase().startsWith("zh");
+  const defaultTrigger: MentalModelTrigger = {
+    mode: "delta",
+    refreshAfterConsolidation: true,
+    excludeMentalModels: true,
+  };
+  if (scope === "project") {
+    if (isZh) {
+      return [
+        {
+          key: "project-architecture",
+          name: "项目架构与工程红线",
+          sourceQuery:
+            "汇总本项目的模块架构、技术栈、核心契约、强约束与工程开发规范；同一规范有新旧变更时以最新为准并注明。用简体中文回答。",
+          trigger: defaultTrigger,
+        },
+        {
+          key: "project-pitfalls",
+          name: "核心踩坑与解决方案",
+          sourceQuery:
+            "整理本项目已证实的 Bug 根因、环境/构建/运行时的常见坑及对应的正确做法，尽量标注涉及的模块、路径或命令；新旧结论冲突时以最新为准。用简体中文回答。",
+          trigger: defaultTrigger,
+        },
+        {
+          key: "project-progress",
+          name: "近期进展与待办事项",
+          sourceQuery:
+            "梳理本项目近期已完成的关键功能、未完结缺口、遗留技术债与下一步计划，按模块与优先级归纳。用简体中文回答。",
+          trigger: defaultTrigger,
+        },
+      ];
+    }
+    return [
+      {
+        key: "project-architecture",
+        name: "Project Architecture & Guardrails",
+        sourceQuery:
+          "Summarize this project's module architecture, tech stack, core contracts, hard engineering constraints, and coding conventions. When rules conflict, prefer the latest decision.",
+        trigger: defaultTrigger,
+      },
+      {
+        key: "project-pitfalls",
+        name: "Known Pitfalls & Solutions",
+        sourceQuery:
+          "Compile verified bug root causes, environment/build/runtime pitfalls, and proven fixes in this project, citing relevant modules or commands. Prefer the latest verified resolution.",
+        trigger: defaultTrigger,
+      },
+      {
+        key: "project-progress",
+        name: "Recent Progress & Next Steps",
+        sourceQuery:
+          "Summarize recently completed milestones, remaining gaps, open technical debt, and upcoming priorities for this project.",
+        trigger: defaultTrigger,
+      },
+    ];
+  }
+
+  if (isZh) {
+    return [
+      {
+        key: "bot-user-profile",
+        name: "用户画像与协作偏好",
+        sourceQuery:
+          "这位用户是谁？他的称呼、语言习惯、沟通风格、工作方式偏好、明确禁令与反复纠正有哪些？只列有证据的稳定偏好，用简体中文回答。",
+        trigger: defaultTrigger,
+      },
+      {
+        key: "bot-goals-context",
+        name: "长期目标与常用环境",
+        sourceQuery:
+          "用户的长期目标、进行中的重点事务、常用设备/工具链以及重要长期约定是什么？同一事实有新旧冲突时以最新为准。用简体中文回答。",
+        trigger: defaultTrigger,
+      },
+    ];
+  }
+  return [
+    {
+      key: "bot-user-profile",
+      name: "User Profile & Preferences",
+      sourceQuery:
+        "Who is the user? Summarize their preferred name, language, communication style, workflow preferences, explicit do-nots, and repeated corrections backed by evidence.",
+      trigger: defaultTrigger,
+    },
+    {
+      key: "bot-goals-context",
+      name: "Long-Term Goals & Environment",
+      sourceQuery:
+        "What are the user's ongoing goals, active initiatives, regular devices/toolchains, and standing agreements? Prefer the latest facts when conflicts exist.",
+      trigger: defaultTrigger,
+    },
+  ];
 }
 
 export interface LongTermMemoryTestResult {

@@ -17,8 +17,10 @@ import type {
   BotGatewayConfig,
   BotGatewayStatus,
   BotTestResult,
+  CreateMentalModelInput,
   CustomSecretMeta,
   DaemonStatus,
+  DeleteMentalModelInput,
   DiagnosticsSnapshot,
   ExternalAcpSessionEntry,
   GenerateBotDraftResult,
@@ -457,6 +459,13 @@ export interface AgyDesktopSystemApi {
     listMentalModels: (input: {
       bankId: string;
     }) => Promise<{ bankId: string; items: LongTermMemoryMentalModel[] }>;
+    createMentalModel: (input: CreateMentalModelInput) => Promise<{
+      ok: boolean;
+      mentalModelId?: string | null;
+      operationId?: string | null;
+      error?: string;
+    }>;
+    deleteMentalModel: (input: DeleteMentalModelInput) => Promise<{ ok: boolean; error?: string }>;
     refreshMentalModel: (input: {
       bankId: string;
       mentalModelId: string;

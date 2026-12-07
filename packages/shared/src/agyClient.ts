@@ -586,6 +586,8 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       listMemories: (input) => transport.invoke("longTermMemory:listMemories", [input]),
       invalidateMemory: (input) => transport.invoke("longTermMemory:invalidateMemory", [input]),
       listMentalModels: (input) => transport.invoke("longTermMemory:listMentalModels", [input]),
+      createMentalModel: (input) => transport.invoke("longTermMemory:createMentalModel", [input]),
+      deleteMentalModel: (input) => transport.invoke("longTermMemory:deleteMentalModel", [input]),
       refreshMentalModel: (input) => transport.invoke("longTermMemory:refreshMentalModel", [input]),
       syncBankProfile: (input) => transport.invoke("longTermMemory:syncBankProfile", [input]),
       syncProjectMemories: (projectId) =>
