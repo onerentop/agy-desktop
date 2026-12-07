@@ -936,11 +936,22 @@ export async function startHeadlessServer(
     emitEvent,
     logger: diagnosticsLogger,
   });
+  const teamCoordinationService = new TeamCoordinationService({
+    persistPath: path.join(dataDir, "team-coordination.json"),
+    onChanged: () => emitEvent({ type: "sessions_updated", sessionId: "" }),
+  });
+  const { fleetGovernor, dispose: disposeFleetGovernor } = createFleetGovernorService({
+    host: hostClient,
+    agent: agentBridge,
+    team: teamCoordinationService,
+    emitEvent,
+  });
   const orchestratorService = new OrchestratorService({
     host: hostClient,
     agent: agentBridge,
     emitEvent,
     listSubagents: (projectPath) => extensions.listSubagents(projectPath),
+    fleetGovernor,
   });
   const vaultSyncService = new VaultSyncService({
     host: hostClient,
@@ -971,16 +982,6 @@ export async function startHeadlessServer(
     host: hostClient,
     settingsFilePath: path.join(dataDir, "data", "computer-use-settings.json"),
     enableRuntimeOverlays: false,
-  });
-  const teamCoordinationService = new TeamCoordinationService({
-    persistPath: path.join(dataDir, "team-coordination.json"),
-    onChanged: () => emitEvent({ type: "sessions_updated", sessionId: "" }),
-  });
-  const { fleetGovernor, dispose: disposeFleetGovernor } = createFleetGovernorService({
-    host: hostClient,
-    agent: agentBridge,
-    team: teamCoordinationService,
-    emitEvent,
   });
   const visualRenderStore = new VisualRenderStore(dataDir);
   const previewStub = createHeadlessServiceStub<DesktopPreviewManagerPort>("PreviewViewManager");

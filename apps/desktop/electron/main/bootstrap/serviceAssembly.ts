@@ -304,6 +304,7 @@ export async function assembleCoreServices(params: {
     agent: agentBridge,
     emitEvent,
     listSubagents: (projectPath) => extensions.listSubagents(projectPath),
+    fleetGovernor,
     onWorkerStopped: (workerSessionId) => {
       sessionOrchestrationMcpRef?.markChildSessionCancelled(workerSessionId, "Stopped by user");
     },

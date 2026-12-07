@@ -1,9 +1,10 @@
-import type {
-  FleetAgentItem,
-  FleetBoardStatus,
-  FleetPolicyMode,
-  FleetQueueReason,
-  FleetSnapshot,
+import {
+  type FleetAgentItem,
+  type FleetBoardStatus,
+  type FleetPolicyMode,
+  type FleetQueueReason,
+  type FleetSnapshot,
+  resolveFleetPolicyMaxSlots,
 } from "@agy-desktop/shared";
 import {
   AlertTriangle,
@@ -82,17 +83,33 @@ const BOARD_COLUMNS: Array<{
   },
 ];
 
-const POLICY_OPTIONS: Array<{
+function buildPolicyOptions(configuredMaxWorkers?: number): Array<{
   id: FleetPolicyMode;
   labelZh: string;
   labelEn: string;
   hintZh: string;
   hintEn: string;
-}> = [
-  { id: "saver", labelZh: "省资源", labelEn: "Saver", hintZh: "≤5 并发", hintEn: "≤5 slots" },
-  { id: "balanced", labelZh: "均衡", labelEn: "Balanced", hintZh: "≤10 并发", hintEn: "≤10 slots" },
-  { id: "max", labelZh: "全速", labelEn: "Max", hintZh: "动态资源准入", hintEn: "CPU/Mem gated" },
-];
+}> {
+  const saverMax = resolveFleetPolicyMaxSlots("saver", configuredMaxWorkers);
+  const balancedMax = resolveFleetPolicyMaxSlots("balanced", configuredMaxWorkers);
+  return [
+    {
+      id: "saver",
+      labelZh: "省资源",
+      labelEn: "Saver",
+      hintZh: `≤${saverMax} 并发`,
+      hintEn: `≤${saverMax} slots`,
+    },
+    {
+      id: "balanced",
+      labelZh: "均衡",
+      labelEn: "Balanced",
+      hintZh: `≤${balancedMax} 并发`,
+      hintEn: `≤${balancedMax} slots`,
+    },
+    { id: "max", labelZh: "全速", labelEn: "Max", hintZh: "动态资源准入", hintEn: "CPU/Mem gated" },
+  ];
+}
 
 export function FleetBoardTab() {
   const { i18n } = useTranslation();
@@ -101,6 +118,11 @@ export function FleetBoardTab() {
   const closeBoard = useAppStore((s) => s.closeBoard);
   const showToast = useAppStore((s) => s.showToast);
   const activeSessionId = useAppStore((s) => s.activeSessionId);
+  const configuredMaxWorkers = useAppStore((s) => s.config.maxConcurrentWorkers);
+  const policyOptions = useMemo(
+    () => buildPolicyOptions(configuredMaxWorkers),
+    [configuredMaxWorkers],
+  );
   const activeProjectId = useAppStore(
     (s) => s.sessions.find((item) => item.id === s.activeSessionId)?.projectId ?? null,
   );
@@ -223,10 +245,18 @@ export function FleetBoardTab() {
 
   const handleCleanupExternal = async () => {
     const extList = snapshot?.externalProcesses ?? [];
-    const targets = extList
-      .filter((p) => selectedExtPids[p.pid])
-      .map((p) => ({ pid: p.pid, expectedName: p.name }));
+    const selectedProcs = extList.filter((p) => selectedExtPids[p.pid]);
+    const targets = selectedProcs.map((p) => ({ pid: p.pid, expectedName: p.name }));
     if (targets.length === 0) return;
+
+    const activeSelected = selectedProcs.filter((p) => !p.idle);
+    if (activeSelected.length > 0) {
+      const pidList = activeSelected.map((p) => `${p.name} (PID ${p.pid})`).join(", ");
+      const confirmMsg = isZh
+        ? `以下外部 CLI 进程可能仍在活跃运行：${pidList}。强行终止可能导致其他窗口任务中断，确认继续？`
+        : `These external CLI process(es) may still be active: ${pidList}. Terminating them could interrupt another running session. Continue?`;
+      if (!window.confirm(confirmMsg)) return;
+    }
 
     setCleaningExt(true);
     try {
@@ -313,7 +343,7 @@ export function FleetBoardTab() {
                 </button>
               </div>
               <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-                {POLICY_OPTIONS.map((opt) => {
+                {policyOptions.map((opt) => {
                   const active = (snapshot?.policyMode ?? "balanced") === opt.id;
                   return (
                     <button

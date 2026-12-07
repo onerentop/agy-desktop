@@ -2,26 +2,27 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  type AcpNormalizedEvent,
+  type AgentBackendConfig,
+  type AppConfig,
   buildSelectableModelCatalog,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
   DEFAULT_ORCHESTRATOR_SETTINGS,
   resolveBackendModelCatalog,
   resolveEffectiveOrchestratorPair,
-  type AcpNormalizedEvent,
-  type AgentBackendConfig,
-  type AppConfig,
   type Session,
 } from "@agy-desktop/shared";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { AgentBridge } from "../src/agentBridge.ts";
 import { parseSubagentMarkdown } from "../src/builtinSubagents.ts";
+import { FleetGovernorService } from "../src/fleet/fleetGovernorService.ts";
 import { OrchestratorService } from "../src/orchestratorService.ts";
 import { SessionOrchestrationMcpService } from "../src/sessionOrchestrationMcp.ts";
+import { TeamCoordinationService } from "../src/teamCoordinationService.ts";
 
 const { probeKeychainMock } = vi.hoisted(() => ({
-  probeKeychainMock: vi.fn<
-    () => Promise<{ available: boolean; email: string | null; expired: boolean }>
-  >(),
+  probeKeychainMock:
+    vi.fn<() => Promise<{ available: boolean; email: string | null; expired: boolean }>>(),
 }));
 
 vi.mock("@agy-desktop/antigravity-acp", async (importOriginal) => {
@@ -226,7 +227,20 @@ rl.on("line", (line) => {
         }
         if (method === "session.get") return sessionObj;
         if (method === "project.list") {
-          return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         }
         if (method === "turn.startWithUserMessage") {
           return {
@@ -243,15 +257,45 @@ rl.on("line", (line) => {
               startedAt: 1000,
               endedAt: null,
             },
-            block: { id: "blk-u1", sessionId, turnId, role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            block: {
+              id: "blk-u1",
+              sessionId,
+              turnId,
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId, role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId,
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
           finishPayload = params ?? null;
-          return { id: turnId, sessionId, seq: 1, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: turnId,
+            sessionId,
+            seq: 1,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
         if (method === "profile.getActive") {
           return {
@@ -267,7 +311,13 @@ rl.on("line", (line) => {
             updatedAt: 1000,
           };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") {
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        ) {
           return [];
         }
         if (method === "review.capturePreTurn") return { treeOid: null };
@@ -279,7 +329,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -291,14 +346,22 @@ rl.on("line", (line) => {
       } as never,
       emitEvent: (ev) => {
         emittedEvents.push(ev);
-        if (ev.type === "text_delta" && ev.delta.includes("[planner-backend]") && handoffStep === 0) {
+        if (
+          ev.type === "text_delta" &&
+          ev.delta.includes("[planner-backend]") &&
+          handoffStep === 0
+        ) {
           handoffStep = 1;
           bridge.handleOrchestratorHandoff({
             sessionId,
             type: "exit_plan",
             payload: "1. Execute on backend B",
           });
-        } else if (ev.type === "text_delta" && ev.delta.includes("[executor-backend]") && handoffStep === 1) {
+        } else if (
+          ev.type === "text_delta" &&
+          ev.delta.includes("[executor-backend]") &&
+          handoffStep === 1
+        ) {
           handoffStep = 2;
           bridge.handleOrchestratorHandoff({
             sessionId,
@@ -321,8 +384,12 @@ rl.on("line", (line) => {
     expect(finishPayload).not.toBeNull();
     expect(finishPayload?.inputTokens).toBe(400);
     expect(finishPayload?.outputTokens).toBe(160);
-    expect(emittedEvents.some((e) => e.type === "text_delta" && e.delta.includes("[planner-backend]"))).toBe(true);
-    expect(emittedEvents.some((e) => e.type === "text_delta" && e.delta.includes("[executor-backend]"))).toBe(true);
+    expect(
+      emittedEvents.some((e) => e.type === "text_delta" && e.delta.includes("[planner-backend]")),
+    ).toBe(true);
+    expect(
+      emittedEvents.some((e) => e.type === "text_delta" && e.delta.includes("[executor-backend]")),
+    ).toBe(true);
 
     await bridge.shutdown();
   });
@@ -454,7 +521,9 @@ rl.on("line", (line) => {
     );
     expect(catalog).toHaveLength(1);
     expect(catalog[0]?.id).toBe(CUSTOM_ORCHESTRATOR_MODEL_ID);
-    expect(catalog[0]?.description).toContain("Claude Code (ACP) · Default → OpenAI Codex · Default");
+    expect(catalog[0]?.description).toContain(
+      "Claude Code (ACP) · Default → OpenAI Codex · Default",
+    );
   });
 
   it("skips idle primary backend, replays prior history, and avoids overwriting acpSessionId when initial planner differs from session backend", async () => {
@@ -507,9 +576,33 @@ rl.on("line", (line) => {
     const turnId = "turn-legacy-cross";
     const sessionUpdateCalls: Array<Record<string, unknown>> = [];
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-primary", kind: "custom-acp", label: "Legacy Primary", enabled: true, command: process.execPath, args: [primaryScript], env: {} },
-      { id: "mock-planner", kind: "custom-acp", label: "Cross Planner", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
-      { id: "mock-executor", kind: "custom-acp", label: "Cross Executor", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
+      {
+        id: "mock-primary",
+        kind: "custom-acp",
+        label: "Legacy Primary",
+        enabled: true,
+        command: process.execPath,
+        args: [primaryScript],
+        env: {},
+      },
+      {
+        id: "mock-planner",
+        kind: "custom-acp",
+        label: "Cross Planner",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
+      {
+        id: "mock-executor",
+        kind: "custom-acp",
+        label: "Cross Executor",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
     ];
     const sessionObj: Session = {
       id: sessionId,
@@ -568,27 +661,106 @@ rl.on("line", (line) => {
           return sessionObj;
         }
         if (method === "project.list") {
-          return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         }
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: turnId, sessionId, seq: 2, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u2", sessionId, turnId, role: "user", kind: "text", payload: {}, seq: 3, createdAt: 1000 },
+            turn: {
+              id: turnId,
+              sessionId,
+              seq: 2,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u2",
+              sessionId,
+              turnId,
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 3,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId, role: "assistant", kind: "text", payload: {}, seq: 4, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId,
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 4,
+            createdAt: 1000,
+          };
         }
         if (method === "transcript.list") {
           return [
-            { id: "blk-u1", sessionId, turnId: "t1", role: "user", kind: "text", payload: { text: "Previous user question about auth" }, seq: 1, createdAt: 900 },
-            { id: "blk-a1", sessionId, turnId: "t1", role: "assistant", kind: "text", payload: { text: "Previous assistant answer about JWT" }, seq: 2, createdAt: 950 },
+            {
+              id: "blk-u1",
+              sessionId,
+              turnId: "t1",
+              role: "user",
+              kind: "text",
+              payload: { text: "Previous user question about auth" },
+              seq: 1,
+              createdAt: 900,
+            },
+            {
+              id: "blk-a1",
+              sessionId,
+              turnId: "t1",
+              role: "assistant",
+              kind: "text",
+              payload: { text: "Previous assistant answer about JWT" },
+              seq: 2,
+              createdAt: 950,
+            },
           ];
         }
         if (method === "turn.finish") {
-          return { id: turnId, sessionId, seq: 2, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: turnId,
+            sessionId,
+            seq: 2,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -597,7 +769,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -693,8 +870,24 @@ rl.on("line", (line) => {
     const sessionId = "sess-steer-cancel";
     const turnId = "turn-steer-cancel";
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-planner", kind: "custom-acp", label: "Mock Planner", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
-      { id: "mock-executor", kind: "custom-acp", label: "Mock Executor", enabled: true, command: process.execPath, args: [executorScript], env: {} },
+      {
+        id: "mock-planner",
+        kind: "custom-acp",
+        label: "Mock Planner",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
+      {
+        id: "mock-executor",
+        kind: "custom-acp",
+        label: "Mock Executor",
+        enabled: true,
+        command: process.execPath,
+        args: [executorScript],
+        env: {},
+      },
     ];
     const sessionObj: Session = {
       id: sessionId,
@@ -748,20 +941,83 @@ rl.on("line", (line) => {
           };
         }
         if (method === "session.get") return sessionObj;
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: turnId, sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u1", sessionId, turnId, role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            turn: {
+              id: turnId,
+              sessionId,
+              seq: 1,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u1",
+              sessionId,
+              turnId,
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId, role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId,
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: turnId, sessionId, seq: 1, status: "cancelled", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: turnId,
+            sessionId,
+            seq: 1,
+            status: "cancelled",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -773,7 +1029,12 @@ rl.on("line", (line) => {
     bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -786,13 +1047,23 @@ rl.on("line", (line) => {
       emitEvent: (ev) => {
         if (ev.type === "text_delta" && ev.delta.includes("[planner-ready]") && !handedOff) {
           handedOff = true;
-          bridge.handleOrchestratorHandoff({ sessionId, type: "exit_plan", payload: "1. Run on executor" });
-        } else if (ev.type === "text_delta" && ev.delta.includes("[exec-started]") && !execActionStarted) {
+          bridge.handleOrchestratorHandoff({
+            sessionId,
+            type: "exit_plan",
+            payload: "1. Run on executor",
+          });
+        } else if (
+          ev.type === "text_delta" &&
+          ev.delta.includes("[exec-started]") &&
+          !execActionStarted
+        ) {
           execActionStarted = true;
           void (async () => {
-            const activeRt = (bridge as unknown as {
-              getActiveTurnRuntime(id: string): { canSteer?: boolean } | undefined;
-            }).getActiveTurnRuntime(sessionId);
+            const activeRt = (
+              bridge as unknown as {
+                getActiveTurnRuntime(id: string): { canSteer?: boolean } | undefined;
+              }
+            ).getActiveTurnRuntime(sessionId);
             if (activeRt) {
               Object.defineProperty(activeRt, "canSteer", { value: true, configurable: true });
             }
@@ -806,8 +1077,13 @@ rl.on("line", (line) => {
     const turnRes = await bridge.runTurnAndWait({ sessionId, text: "Execute and cancel" });
     expect(turnRes.status).toBe("cancelled");
 
-    const events = JSON.parse(fs.readFileSync(executorLogPath, "utf8")) as Array<{ type: string; text?: string }>;
-    expect(events.some((e) => e.type === "prompt" && (e.text ?? "").includes("Steer executor now"))).toBe(true);
+    const events = JSON.parse(fs.readFileSync(executorLogPath, "utf8")) as Array<{
+      type: string;
+      text?: string;
+    }>;
+    expect(
+      events.some((e) => e.type === "prompt" && (e.text ?? "").includes("Steer executor now")),
+    ).toBe(true);
     expect(events.some((e) => e.type === "cancel")).toBe(true);
 
     await bridge.shutdown();
@@ -841,8 +1117,24 @@ rl.on("line", (line) => {
     const turnId = "turn-non-agy-to-agy";
     let profileGetActiveCalls = 0;
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-planner", kind: "custom-acp", label: "Mock Planner", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
-      { id: "antigravity", kind: "antigravity", label: "Antigravity", enabled: true, command: "definitely-missing-agy-binary-xyz-999", args: [], env: {} },
+      {
+        id: "mock-planner",
+        kind: "custom-acp",
+        label: "Mock Planner",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
+      {
+        id: "antigravity",
+        kind: "antigravity",
+        label: "Antigravity",
+        enabled: true,
+        command: "definitely-missing-agy-binary-xyz-999",
+        args: [],
+        env: {},
+      },
     ];
     const sessionObj: Session = {
       id: sessionId,
@@ -884,7 +1176,9 @@ rl.on("line", (line) => {
         if (method === "config.getAll") {
           return {
             defaultBackendId: "mock-planner",
-            cachedModels: [{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [] }],
+            cachedModels: [
+              { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [] },
+            ],
             agentBackends: customBackends,
             orchestratorSettings: {
               plannerBackendId: "mock-planner",
@@ -897,7 +1191,21 @@ rl.on("line", (line) => {
           };
         }
         if (method === "session.get") return sessionObj;
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "profile.getActive") {
           profileGetActiveCalls += 1;
           return {
@@ -915,17 +1223,66 @@ rl.on("line", (line) => {
         }
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: turnId, sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u1", sessionId, turnId, role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            turn: {
+              id: turnId,
+              sessionId,
+              seq: 1,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u1",
+              sessionId,
+              turnId,
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId, role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId,
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: turnId, sessionId, seq: 1, status: "failed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: turnId,
+            sessionId,
+            seq: 1,
+            status: "failed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -936,7 +1293,12 @@ rl.on("line", (line) => {
     bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -949,13 +1311,20 @@ rl.on("line", (line) => {
       emitEvent: (ev) => {
         if (ev.type === "text_delta" && ev.delta.includes("[planner-handoff-agy]") && !handedOff) {
           handedOff = true;
-          bridge.handleOrchestratorHandoff({ sessionId, type: "exit_plan", payload: "1. Hand off to AGY" });
+          bridge.handleOrchestratorHandoff({
+            sessionId,
+            type: "exit_plan",
+            payload: "1. Hand off to AGY",
+          });
         }
       },
     });
 
     try {
-      const turnRes = await bridge.runTurnAndWait({ sessionId, text: "Plan on non-AGY then hand off to AGY" });
+      const turnRes = await bridge.runTurnAndWait({
+        sessionId,
+        text: "Plan on non-AGY then hand off to AGY",
+      });
       expect(profileGetActiveCalls).toBe(1);
       expect(turnRes.status).toBe("error");
       expect(turnRes.error).toBeTruthy();
@@ -1014,8 +1383,24 @@ rl.on("line", (line) => {
     const sessionId = "sess-slot-cleanup";
     let turnSeq = 0;
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-planner", kind: "custom-acp", label: "Mock Planner", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
-      { id: "mock-executor", kind: "custom-acp", label: "Mock Executor", enabled: true, command: process.execPath, args: [executorScript], env: {} },
+      {
+        id: "mock-planner",
+        kind: "custom-acp",
+        label: "Mock Planner",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
+      {
+        id: "mock-executor",
+        kind: "custom-acp",
+        label: "Mock Executor",
+        enabled: true,
+        command: process.execPath,
+        args: [executorScript],
+        env: {},
+      },
     ];
     const sessionObj: Session = {
       id: sessionId,
@@ -1069,21 +1454,84 @@ rl.on("line", (line) => {
           };
         }
         if (method === "session.get") return sessionObj;
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "turn.startWithUserMessage") {
           turnSeq += 1;
           return {
-            turn: { id: `turn-${turnSeq}`, sessionId, seq: turnSeq, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: `blk-u-${turnSeq}`, sessionId, turnId: `turn-${turnSeq}`, role: "user", kind: "text", payload: {}, seq: turnSeq * 2 - 1, createdAt: 1000 },
+            turn: {
+              id: `turn-${turnSeq}`,
+              sessionId,
+              seq: turnSeq,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: `blk-u-${turnSeq}`,
+              sessionId,
+              turnId: `turn-${turnSeq}`,
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: turnSeq * 2 - 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId: `turn-${turnSeq}`, role: "assistant", kind: "text", payload: {}, seq: turnSeq * 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId: `turn-${turnSeq}`,
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: turnSeq * 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: `turn-${turnSeq}`, sessionId, seq: turnSeq, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: `turn-${turnSeq}`,
+            sessionId,
+            seq: turnSeq,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -1095,7 +1543,12 @@ rl.on("line", (line) => {
     bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1108,8 +1561,16 @@ rl.on("line", (line) => {
       emitEvent: (ev) => {
         if (ev.type === "text_delta" && ev.delta.includes("[planner-done]")) {
           handoffCount += 1;
-          bridge.handleOrchestratorHandoff({ sessionId, type: "exit_plan", payload: `Step ${handoffCount}` });
-        } else if (ev.type === "text_delta" && ev.delta.includes("[exec-done]") && !invalidatedDuringExec) {
+          bridge.handleOrchestratorHandoff({
+            sessionId,
+            type: "exit_plan",
+            payload: `Step ${handoffCount}`,
+          });
+        } else if (
+          ev.type === "text_delta" &&
+          ev.delta.includes("[exec-done]") &&
+          !invalidatedDuringExec
+        ) {
           invalidatedDuringExec = true;
           void bridge.invalidateRuntimes();
         }
@@ -1135,8 +1596,24 @@ rl.on("line", (line) => {
     let configState: Record<string, unknown> = {
       defaultBackendId: "custom-a",
       agentBackends: [
-        { id: "custom-a", kind: "custom-acp", label: "Custom A", enabled: true, command: process.execPath, args: [], env: {} },
-        { id: "custom-b", kind: "custom-acp", label: "Custom B", enabled: true, command: process.execPath, args: [], env: {} },
+        {
+          id: "custom-a",
+          kind: "custom-acp",
+          label: "Custom A",
+          enabled: true,
+          command: process.execPath,
+          args: [],
+          env: {},
+        },
+        {
+          id: "custom-b",
+          kind: "custom-acp",
+          label: "Custom B",
+          enabled: true,
+          command: process.execPath,
+          args: [],
+          env: {},
+        },
       ],
       orchestratorSettings: {
         plannerBackendId: "custom-a",
@@ -1148,7 +1625,11 @@ rl.on("line", (line) => {
       },
       sessionOrchestratorOverrides: {
         "sess-1": { plannerBackendId: "custom-a" },
-        "sess-2": { plannerBackendId: "custom-a", plannerModelId: "m-keep", plannerThoughtLevel: "medium" },
+        "sess-2": {
+          plannerBackendId: "custom-a",
+          plannerModelId: "m-keep",
+          plannerThoughtLevel: "medium",
+        },
         "sess-3": { plannerBackendId: "custom-b" },
       },
     };
@@ -1171,7 +1652,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1291,7 +1777,15 @@ rl.on("line", (line) => {
     };
 
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-non-agy", kind: "custom-acp", label: "Mock Non-AGY", enabled: true, command: process.execPath, args: [mockScript], env: {} },
+      {
+        id: "mock-non-agy",
+        kind: "custom-acp",
+        label: "Mock Non-AGY",
+        enabled: true,
+        command: process.execPath,
+        args: [mockScript],
+        env: {},
+      },
     ];
 
     const host = {
@@ -1301,15 +1795,35 @@ rl.on("line", (line) => {
             agyBinaryOverride: "definitely-missing-agy-binary-xyz-999",
             defaultBackendId: "antigravity",
             defaultModelId: "gemini-4-hydrogen",
-            cachedModels: [{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [] }],
+            cachedModels: [
+              { id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [] },
+            ],
             agentBackends: customBackends,
           };
         }
         if (method === "session.get") return sessionObj;
         if (method === "transcript.list") {
           return [
-            { id: "b1", sessionId, turnId: "t1", role: "user", kind: "text", payload: { text: "Explain module A" }, seq: 1, createdAt: 1000 },
-            { id: "b2", sessionId, turnId: "t1", role: "assistant", kind: "text", payload: { text: "Module A handles auth." }, seq: 2, createdAt: 1001 },
+            {
+              id: "b1",
+              sessionId,
+              turnId: "t1",
+              role: "user",
+              kind: "text",
+              payload: { text: "Explain module A" },
+              seq: 1,
+              createdAt: 1000,
+            },
+            {
+              id: "b2",
+              sessionId,
+              turnId: "t1",
+              role: "assistant",
+              kind: "text",
+              payload: { text: "Module A handles auth." },
+              seq: 2,
+              createdAt: 1001,
+            },
           ];
         }
         if (method === "context.listCheckpoints") return [];
@@ -1325,7 +1839,16 @@ rl.on("line", (line) => {
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: "blk-cp", sessionId, turnId: null, role: "system", kind: "context_compacted", payload: {}, seq: 3, createdAt: 2000 };
+          return {
+            id: "blk-cp",
+            sessionId,
+            turnId: null,
+            role: "system",
+            kind: "context_compacted",
+            payload: {},
+            seq: 3,
+            createdAt: 2000,
+          };
         }
         return {};
       }),
@@ -1334,7 +1857,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1356,8 +1884,13 @@ rl.on("line", (line) => {
       expect(compactRes.strategy).toBe("llm");
       expect(compactRes.checkpoint.summary).toContain("Compaction from non-AGY backend");
 
-      const logged = JSON.parse(fs.readFileSync(logPath, "utf8")) as Array<{ type: string; modelId?: string | null }>;
-      expect(logged.some((e) => e.type === "set_model" && e.modelId === "gemini-4-hydrogen")).toBe(false);
+      const logged = JSON.parse(fs.readFileSync(logPath, "utf8")) as Array<{
+        type: string;
+        modelId?: string | null;
+      }>;
+      expect(logged.some((e) => e.type === "set_model" && e.modelId === "gemini-4-hydrogen")).toBe(
+        false,
+      );
     } finally {
       await bridge.shutdown();
     }
@@ -1369,7 +1902,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: { call: vi.fn(async () => ({})) } as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1477,7 +2015,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1497,7 +2040,9 @@ rl.on("line", (line) => {
     }));
 
     try {
-      const resNew = await bridge.importSystemKeychainAccount({ createProfileName: "New Keychain Profile" });
+      const resNew = await bridge.importSystemKeychainAccount({
+        createProfileName: "New Keychain Profile",
+      });
       expect(resNew.ok).toBe(false);
       expect(hostCalls).not.toContain("profile.create");
       expect(hostCalls).not.toContain("profile.activate");
@@ -1684,8 +2229,24 @@ rl.on("line", (line) => {
     };
 
     const customBackends: AgentBackendConfig[] = [
-      { id: "mock-planner", kind: "custom-acp", label: "Mock Planner", enabled: true, command: process.execPath, args: [plannerScript], env: {} },
-      { id: "mock-executor", kind: "custom-acp", label: "Mock Executor", enabled: true, command: process.execPath, args: [executorScript], env: {} },
+      {
+        id: "mock-planner",
+        kind: "custom-acp",
+        label: "Mock Planner",
+        enabled: true,
+        command: process.execPath,
+        args: [plannerScript],
+        env: {},
+      },
+      {
+        id: "mock-executor",
+        kind: "custom-acp",
+        label: "Mock Executor",
+        enabled: true,
+        command: process.execPath,
+        args: [executorScript],
+        env: {},
+      },
     ];
 
     const host = {
@@ -1706,20 +2267,83 @@ rl.on("line", (line) => {
           };
         }
         if (method === "session.get") return sessionObj;
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: "turn-no-agy", sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u", sessionId, turnId: "turn-no-agy", role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            turn: {
+              id: "turn-no-agy",
+              sessionId,
+              seq: 1,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u",
+              sessionId,
+              turnId: "turn-no-agy",
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId: "turn-no-agy", role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId: "turn-no-agy",
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: "turn-no-agy", sessionId, seq: 1, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: "turn-no-agy",
+            sessionId,
+            seq: 1,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -1730,7 +2354,12 @@ rl.on("line", (line) => {
     bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1833,27 +2462,104 @@ rl.on("line", (line) => {
             defaultBackendId: "antigravity",
             defaultModelId: "gemini-4-hydrogen",
             defaultThoughtLevel: "high",
-            cachedModels: [{ id: "gemini-4-hydrogen", name: "Gemini 4 Hydrogen", thoughtLevels: [{ value: "high", label: "High" }] }],
+            cachedModels: [
+              {
+                id: "gemini-4-hydrogen",
+                name: "Gemini 4 Hydrogen",
+                thoughtLevels: [{ value: "high", label: "High" }],
+              },
+            ],
             agentBackends: [
-              { id: "mock-non-agy", kind: "custom-acp", label: "Mock Non-AGY", enabled: true, command: process.execPath, args: [mockScript], env: {} },
+              {
+                id: "mock-non-agy",
+                kind: "custom-acp",
+                label: "Mock Non-AGY",
+                enabled: true,
+                command: process.execPath,
+                args: [mockScript],
+                env: {},
+              },
             ],
           };
         }
         if (method === "session.get") return sessionObj;
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: "turn-clean", sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u", sessionId, turnId: "turn-clean", role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            turn: {
+              id: "turn-clean",
+              sessionId,
+              seq: 1,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u",
+              sessionId,
+              turnId: "turn-clean",
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId: "turn-clean", role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId: "turn-clean",
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: "turn-clean", sessionId, seq: 1, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: "turn-clean",
+            sessionId,
+            seq: 1,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -1862,7 +2568,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -1878,7 +2589,10 @@ rl.on("line", (line) => {
     try {
       const res = await bridge.runTurnAndWait({ sessionId, text: "Hello non-AGY" });
       expect(res.status).toBe("completed");
-      const calls = JSON.parse(fs.readFileSync(rpcLogPath, "utf8")) as Array<{ configId: string; value: string }>;
+      const calls = JSON.parse(fs.readFileSync(rpcLogPath, "utf8")) as Array<{
+        configId: string;
+        value: string;
+      }>;
       expect(calls).toEqual([]);
     } finally {
       await bridge.shutdown();
@@ -2053,10 +2767,22 @@ rl.on("line", (line) => {
             defaultBackendId: "claude-code",
             defaultModelId: "gemini-4-neon",
             cachedModels: [
-              { id: "gemini-4-neon", name: "Gemini 4 Neon", thoughtLevels: [{ value: "high", label: "High" }] },
+              {
+                id: "gemini-4-neon",
+                name: "Gemini 4 Neon",
+                thoughtLevels: [{ value: "high", label: "High" }],
+              },
             ],
             agentBackends: [
-              { id: "claude-code", kind: "claude-code", label: "Claude Code (ACP)", enabled: true, command: process.execPath, args: [claudeScript], env: {} },
+              {
+                id: "claude-code",
+                kind: "claude-code",
+                label: "Claude Code (ACP)",
+                enabled: true,
+                command: process.execPath,
+                args: [claudeScript],
+                env: {},
+              },
             ],
           };
         }
@@ -2096,20 +2822,83 @@ rl.on("line", (line) => {
             updatedAt: 1000,
           };
         }
-        if (method === "project.list") return [{ id: "proj-1", name: "Proj", rootPath: workDir, roots: [], pinned: false, archived: false, sortOrder: 0, instructionsEnabled: true, createdAt: 1000, updatedAt: 1000 }];
+        if (method === "project.list")
+          return [
+            {
+              id: "proj-1",
+              name: "Proj",
+              rootPath: workDir,
+              roots: [],
+              pinned: false,
+              archived: false,
+              sortOrder: 0,
+              instructionsEnabled: true,
+              createdAt: 1000,
+              updatedAt: 1000,
+            },
+          ];
         if (method === "turn.startWithUserMessage") {
           return {
-            turn: { id: `turn-${Date.now()}`, sessionId, seq: 1, status: "running", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: null },
-            block: { id: "blk-u1", sessionId, turnId: "t1", role: "user", kind: "text", payload: {}, seq: 1, createdAt: 1000 },
+            turn: {
+              id: `turn-${Date.now()}`,
+              sessionId,
+              seq: 1,
+              status: "running",
+              preTreeOid: null,
+              postTreeOid: null,
+              inputTokens: 0,
+              outputTokens: 0,
+              thinkingTokens: 0,
+              startedAt: 1000,
+              endedAt: null,
+            },
+            block: {
+              id: "blk-u1",
+              sessionId,
+              turnId: "t1",
+              role: "user",
+              kind: "text",
+              payload: {},
+              seq: 1,
+              createdAt: 1000,
+            },
           };
         }
         if (method === "transcript.appendBlock") {
-          return { id: `blk-${Math.random().toString(36).slice(2)}`, sessionId, turnId: "t1", role: "assistant", kind: "text", payload: {}, seq: 2, createdAt: 1000 };
+          return {
+            id: `blk-${Math.random().toString(36).slice(2)}`,
+            sessionId,
+            turnId: "t1",
+            role: "assistant",
+            kind: "text",
+            payload: {},
+            seq: 2,
+            createdAt: 1000,
+          };
         }
         if (method === "turn.finish") {
-          return { id: "t1", sessionId, seq: 1, status: "completed", preTreeOid: null, postTreeOid: null, inputTokens: 0, outputTokens: 0, thinkingTokens: 0, startedAt: 1000, endedAt: 2000 };
+          return {
+            id: "t1",
+            sessionId,
+            seq: 1,
+            status: "completed",
+            preTreeOid: null,
+            postTreeOid: null,
+            inputTokens: 0,
+            outputTokens: 0,
+            thinkingTokens: 0,
+            startedAt: 1000,
+            endedAt: 2000,
+          };
         }
-        if (method === "mcp.list" || method === "memory.list" || method === "memory.listEnabled" || method === "context.listCheckpoints" || method === "transcript.list") return [];
+        if (
+          method === "mcp.list" ||
+          method === "memory.list" ||
+          method === "memory.listEnabled" ||
+          method === "context.listCheckpoints" ||
+          method === "transcript.list"
+        )
+          return [];
         if (method === "review.capturePreTurn") return { treeOid: null };
         return {};
       }),
@@ -2118,7 +2907,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -2231,7 +3025,12 @@ rl.on("line", (line) => {
     const bridge = new AgentBridge({
       userDataDir: workDir,
       host: host as never,
-      secrets: { has: () => false, get: () => null, set: () => ({ encrypted: false }), delete: () => {} } as never,
+      secrets: {
+        has: () => false,
+        get: () => null,
+        set: () => ({ encrypted: false }),
+        delete: () => {},
+      } as never,
       extensions: {
         getGlobalInstructionsContent: () => "",
         getInstructions: async () => ({ globalContent: "", projectContent: null, sources: [] }),
@@ -2258,9 +3057,7 @@ rl.on("line", (line) => {
     ).toBe(true);
     expect(configSets.some((u) => u.key === "cachedModels")).toBe(false);
     expect(
-      emitted.some(
-        (e) => e.type === "config_options_updated" && e.backendId === "claude-code",
-      ),
+      emitted.some((e) => e.type === "config_options_updated" && e.backendId === "claude-code"),
     ).toBe(true);
 
     await bridge.shutdown();
@@ -2340,5 +3137,224 @@ rl.on("line", (line) => {
     expect(customEntry?.thoughtLevels.map((l) => l.value)).toEqual(["max"]);
 
     await bridge.shutdown();
+  });
+
+  it("DEFECT-12: rejects explicit worker permission escalation and clamps high-privilege subagents to parent ceiling", async () => {
+    const spawnCalls: Array<Record<string, unknown>> = [];
+    const orch = new OrchestratorService({
+      host: {
+        call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "session.get") {
+            return {
+              id: "parent-ask",
+              projectId: "proj-1",
+              mode: "agent",
+              permissionMode: "ask",
+            };
+          }
+          if (method === "orchestrator.spawnWorker") {
+            spawnCalls.push(params ?? {});
+            return {
+              id: `worker-${spawnCalls.length}`,
+              projectId: "proj-1",
+              title: `[Worker] ${String(params?.role ?? "Worker")}`,
+              mode: (params?.mode as string) ?? "agent",
+              permissionMode: (params?.permissionMode as string) ?? "ask",
+              parentSessionId: "parent-ask",
+              workerRole: String(params?.role ?? "Worker"),
+              workerStatus: "idle",
+              workerTask: String(params?.task ?? ""),
+              worktreePath: null,
+              createdAt: 1000,
+              updatedAt: 1000,
+            };
+          }
+          return [];
+        }),
+      } as never,
+      agent: {
+        getConfig: async () => ({ maxConcurrentWorkers: 4 }),
+        runTurnAndWait: vi.fn(async () => ({ status: "completed", text: "ok" })),
+        cancelTurn: vi.fn(async () => {}),
+      } as never,
+      listSubagents: async () => [
+        {
+          id: "sa-full",
+          slug: "fixer",
+          name: "Fixer",
+          description: "High perm",
+          systemPrompt: "Fix",
+          permissionMode: "full-access",
+          enabled: true,
+          createdAt: 1000,
+          updatedAt: 1000,
+        },
+      ],
+      emitEvent: () => {},
+    });
+
+    await expect(
+      orch.spawnWorkers({
+        parentSessionId: "parent-ask",
+        workers: [
+          { role: "Escalator", task: "Try full access", permissionMode: "full-access" },
+          { role: "Safe", task: "Also in batch" },
+        ],
+      }),
+    ).rejects.toThrow("Permission ceiling exceeded");
+    expect(spawnCalls).toHaveLength(0);
+
+    const clamped = await orch.spawnWorkers({
+      parentSessionId: "parent-ask",
+      workers: [{ role: "Fixer", task: "Apply patch", subagentId: "sa-full" }],
+    });
+    expect(clamped).toHaveLength(1);
+    expect(spawnCalls).toHaveLength(1);
+    expect(spawnCalls[0]?.permissionMode).toBe("ask");
+  });
+
+  it("DEFECT-12 & DEFECT-13: routes concurrent orchestrator workers through FleetGovernor isolation/slots and preserves cancelled state on stopWorker", async () => {
+    const statusHistory: Array<{ sessionId: string; status: string }> = [];
+    const worktreeCalls: Array<Record<string, unknown>> = [];
+    const sharedCalls: Array<Record<string, unknown>> = [];
+    const rejectBySession = new Map<string, (err: Error) => void>();
+
+    const team = new TeamCoordinationService();
+    const fleetGovernor = new FleetGovernorService({
+      host: {
+        systemResources: async () => ({
+          sampledAt: Date.now(),
+          totalMemoryBytes: 16e9,
+          availableMemoryBytes: 8e9,
+          usedMemoryBytes: 8e9,
+          memoryUsedPercent: 50,
+          memoryFreePercent: 50,
+          cpuUsagePercent: 10,
+          pressure: "normal",
+        }),
+        listExternalCliProcesses: async () => [],
+        suspendProcessTree: async () => ({ ok: true, affectedPids: [] }),
+        resumeProcessTree: async () => ({ ok: true, affectedPids: [] }),
+        terminateExternalProcess: async () => ({ ok: true }),
+      },
+      team,
+      getConfig: async () => ({ maxConcurrentWorkers: 4 }) as AppConfig,
+      updateConfig: async () => ({ maxConcurrentWorkers: 4 }) as AppConfig,
+      listSessions: async () => [],
+      listProjects: async () => [],
+      isSessionRunning: () => false,
+      getSessionProcessPid: () => null,
+      getManagedProcessPids: () => [],
+      recycleIdleSessionRuntime: async () => false,
+      steerSession: async () => {},
+    });
+
+    const orch = new OrchestratorService({
+      host: {
+        call: vi.fn(async (method: string, params?: Record<string, unknown>) => {
+          if (method === "session.get") {
+            return {
+              id: String(params?.id ?? "parent-1"),
+              projectId: "proj-1",
+              mode: "agent",
+              permissionMode: "ask",
+              parentSessionId: params?.id === "parent-1" ? null : "parent-1",
+              worktreePath: null,
+            };
+          }
+          if (method === "project.list") {
+            return [{ id: "proj-1", name: "Repo", rootPath: "/repo" }];
+          }
+          if (method === "orchestrator.spawnWorker") {
+            sharedCalls.push(params ?? {});
+            return {
+              id: "worker-shared-1",
+              projectId: "proj-1",
+              title: "[Worker] W1",
+              mode: "agent",
+              permissionMode: "ask",
+              parentSessionId: "parent-1",
+              workerRole: "W1",
+              workerStatus: "idle",
+              workerTask: String(params?.task ?? ""),
+              worktreePath: null,
+              createdAt: 1000,
+              updatedAt: 1000,
+            };
+          }
+          if (method === "orchestrator.updateWorkerStatus") {
+            statusHistory.push({
+              sessionId: String(params?.sessionId),
+              status: String(params?.status),
+            });
+            return null;
+          }
+          return [];
+        }),
+      } as never,
+      agent: {
+        getConfig: async () => ({ maxConcurrentWorkers: 4 }),
+        runTurnAndWait: vi.fn(
+          (turnInput: { sessionId: string }) =>
+            new Promise<{ status: "completed" | "error" | "cancelled"; text?: string }>(
+              (_resolve, reject) => {
+                rejectBySession.set(turnInput.sessionId, reject);
+              },
+            ),
+        ),
+        cancelTurn: vi.fn(async () => {}),
+      } as never,
+      fleetGovernor,
+      createWorktreeSession: async (input) => {
+        worktreeCalls.push(input as unknown as Record<string, unknown>);
+        return {
+          session: {
+            id: "worker-wt-2",
+            projectId: input.projectId,
+            title: input.sessionTitle ?? "[Worker] W2",
+            mode: input.mode ?? "agent",
+            permissionMode: input.permissionMode ?? "ask",
+            parentSessionId: input.parentSessionId ?? "parent-1",
+            workerRole: input.workerRole ?? "W2",
+            workerStatus: "idle",
+            workerTask: input.workerTask ?? "",
+            worktreePath: "/repo/.worktrees/w2",
+            createdAt: 1000,
+            updatedAt: 1000,
+          } as Session,
+        };
+      },
+      emitEvent: () => {},
+    });
+
+    const workers = await orch.spawnWorkers({
+      parentSessionId: "parent-1",
+      workers: [
+        { role: "W1", task: "Edit file A" },
+        { role: "W2", task: "Edit file B" },
+      ],
+    });
+    expect(workers).toHaveLength(2);
+    expect(sharedCalls).toHaveLength(1);
+    expect(worktreeCalls).toHaveLength(1);
+    expect(workers[1]?.worktreePath).toBe("/repo/.worktrees/w2");
+
+    // Wait a tick for launchWorker to acquire Fleet slots
+    await new Promise((r) => setTimeout(r, 20));
+    expect(fleetGovernor.scheduler.getStats().activeSlots).toBe(2);
+
+    // Stop W1 and reject its underlying turn — final status MUST stay "cancelled", never "failed"
+    await orch.stopWorker("worker-shared-1");
+    rejectBySession.get("worker-shared-1")?.(new Error("ACP process exited after cancel"));
+    await orch.stopWorker("worker-wt-2");
+    rejectBySession.get("worker-wt-2")?.(new Error("ACP process exited after cancel"));
+    await new Promise((r) => setTimeout(r, 20));
+
+    const w1Statuses = statusHistory
+      .filter((s) => s.sessionId === "worker-shared-1")
+      .map((s) => s.status);
+    expect(w1Statuses).not.toContain("failed");
+    expect(w1Statuses[w1Statuses.length - 1]).toBe("cancelled");
+    expect(fleetGovernor.scheduler.getStats().activeSlots).toBe(0);
   });
 });

@@ -170,7 +170,9 @@ export function WorkersTab({ parentSessionId }: { parentSessionId: string | null
   const isDoneWorker = useCallback(
     (w: Session) =>
       !(w.workerStatus === "running" || runningSessions[w.id] === true) &&
-      (w.workerStatus === "completed" || w.workerStatus === "cancelled"),
+      (w.workerStatus === "completed" ||
+        w.workerStatus === "cancelled" ||
+        w.workerStatus === "failed"),
     [runningSessions],
   );
 
