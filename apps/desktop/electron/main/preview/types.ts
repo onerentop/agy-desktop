@@ -44,6 +44,8 @@ export interface PreviewTabEntry {
   pickerNonce: string | null;
   choiceNonce: string | null;
   viewportPreset: PreviewViewportPreset;
+  emulationApplied: boolean;
+  hasCommittedLoad: boolean;
   defaultUserAgent: string;
 }
 

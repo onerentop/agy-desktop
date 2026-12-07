@@ -117,6 +117,8 @@ export function createPreviewTabEntry(deps: TabCreationDeps, initialUrl?: string
     pickerNonce: null,
     choiceNonce: null,
     viewportPreset: "desktop",
+    emulationApplied: false,
+    hasCommittedLoad: false,
     defaultUserAgent: view.webContents.getUserAgent(),
   };
 
@@ -152,6 +154,7 @@ export function createPreviewTabEntry(deps: TabCreationDeps, initialUrl?: string
   view.webContents.on("did-start-loading", sync);
   view.webContents.on("did-stop-loading", sync);
   view.webContents.on("did-finish-load", () => {
+    entry.hasCommittedLoad = true;
     const currentUrl = (!view.webContents.isDestroyed() && view.webContents.getURL()) || entry.url;
     if (isPreviewArtifactUrl(currentUrl)) {
       const nonce = crypto.randomBytes(12).toString("hex");
@@ -162,9 +165,13 @@ export function createPreviewTabEntry(deps: TabCreationDeps, initialUrl?: string
     } else {
       entry.choiceNonce = null;
     }
-    if (entry.viewportPreset !== "desktop") {
+    if (entry.viewportPreset !== "desktop" || entry.emulationApplied) {
       deps.applyEmulation(entry);
     }
+  });
+  view.webContents.on("render-process-gone", () => {
+    entry.hasCommittedLoad = false;
+    entry.emulationApplied = false;
   });
   view.webContents.on("did-navigate", (_ev, url) => {
     entry.url = url;

@@ -55,6 +55,21 @@ export function computeBoundsForEntry(
   return { x, y, width, height };
 }
 
+export function isWebContentsReadyForDeviceEmulation(
+  wc: PreviewTabEntry["view"]["webContents"],
+  hasCommittedLoad = true,
+): boolean {
+  if (!hasCommittedLoad) return false;
+  if (wc.isDestroyed()) return false;
+  if (typeof wc.isCrashed === "function" && wc.isCrashed()) return false;
+  if (typeof wc.isLoadingMainFrame === "function" && wc.isLoadingMainFrame()) return false;
+  const url = wc.getURL();
+  if (!url || url === "about:blank") return false;
+  const mainFrame = wc.mainFrame;
+  if (!mainFrame || mainFrame.detached) return false;
+  return true;
+}
+
 export function applyViewportEmulation(
   entry: PreviewTabEntry,
   lastBounds: PreviewBounds | null,
@@ -63,19 +78,33 @@ export function applyViewportEmulation(
 ): void {
   const wc = entry.view.webContents;
   if (wc.isDestroyed()) return;
-  if (applyBounds && lastBounds && attachedTabId === entry.tabId) {
+  const isAttached = attachedTabId === entry.tabId;
+  if (applyBounds && lastBounds && isAttached) {
     entry.view.setBounds(computeBoundsForEntry(entry, lastBounds));
   }
   try {
     if (entry.viewportPreset === "desktop") {
-      wc.disableDeviceEmulation();
       if (entry.defaultUserAgent && wc.getUserAgent() !== entry.defaultUserAgent) {
         wc.setUserAgent(entry.defaultUserAgent);
+      }
+      // Electron 45.5.0 WebContents::DisableDeviceEmulation dereferences frame->GetView()
+      // without a null check (0xC0000005). Only disable when emulation was actually applied
+      // and the attached WebContents has a live committed RenderWidgetHostView.
+      if (
+        entry.emulationApplied &&
+        isAttached &&
+        isWebContentsReadyForDeviceEmulation(wc, entry.hasCommittedLoad)
+      ) {
+        wc.disableDeviceEmulation();
+        entry.emulationApplied = false;
       }
     } else {
       const spec = VIEWPORT_PRESET_SIZES[entry.viewportPreset];
       if (wc.getUserAgent() !== MOBILE_EMULATION_USER_AGENT) {
         wc.setUserAgent(MOBILE_EMULATION_USER_AGENT);
+      }
+      if (!isAttached || !isWebContentsReadyForDeviceEmulation(wc, entry.hasCommittedLoad)) {
+        return;
       }
       wc.enableDeviceEmulation({
         screenPosition: spec.mobile ? "mobile" : "desktop",
@@ -85,6 +114,7 @@ export function applyViewportEmulation(
         viewSize: { width: spec.width, height: spec.height },
         scale: 1,
       });
+      entry.emulationApplied = true;
     }
   } catch {
     // ignore emulation errors when WebContents is mid-teardown
