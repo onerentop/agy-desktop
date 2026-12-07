@@ -1,3 +1,4 @@
+import { createAgyClient } from "@agy-desktop/shared";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgyElectronBridge } from "../electron/preload/index.ts";
 
@@ -41,6 +42,7 @@ describe("Electron preload subscribe channel allowlist", () => {
   it("allows all legitimate renderer event channels and cleans up listeners", () => {
     const allowedChannels = [
       "agent:event",
+      "mcp:elicitation",
       "preview:state",
       "preview:elementPicked",
       "preview:choiceSelected",
@@ -60,6 +62,34 @@ describe("Electron preload subscribe channel allowlist", () => {
       unsubscribe();
       expect(ipcRemoveListenerMock).toHaveBeenCalledWith(channel, expect.any(Function));
     }
+  });
+
+  it("allows every event subscription channel registered by createAgyClient", () => {
+    const subscribedChannels: string[] = [];
+    const client = createAgyClient({
+      mode: "electron",
+      platform: bridge.platform,
+      invoke: () => Promise.resolve(undefined) as never,
+      subscribe: (channel, listener) => {
+        subscribedChannels.push(channel);
+        return bridge.subscribe(channel, listener);
+      },
+    });
+
+    for (const namespace of Object.values(client)) {
+      if (!namespace || typeof namespace !== "object") continue;
+      for (const [methodName, value] of Object.entries(namespace as Record<string, unknown>)) {
+        if (!/^on[A-Z]/.test(methodName) || typeof value !== "function") continue;
+        const unsubscribe = (value as (listener: () => void) => () => void)(vi.fn());
+        expect(typeof unsubscribe).toBe("function");
+        unsubscribe();
+      }
+    }
+
+    expect(subscribedChannels.length).toBeGreaterThan(0);
+    expect(subscribedChannels).toContain("mcp:elicitation");
+    expect(ipcOnMock).toHaveBeenCalledTimes(subscribedChannels.length);
+    expect(ipcRemoveListenerMock).toHaveBeenCalledTimes(subscribedChannels.length);
   });
 
   it("rejects unauthorized channels without registering on ipcRenderer", () => {

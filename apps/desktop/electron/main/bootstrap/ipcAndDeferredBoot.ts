@@ -3,7 +3,7 @@ import type { DiagnosticsLogger } from "@agy-desktop/server/diagnosticsLogger";
 import { registerIpcHandlers } from "@agy-desktop/server/ipc";
 import { applyElectronProxy } from "@agy-desktop/server/networkProxy";
 import { RelayTunnelClient } from "@agy-desktop/server/relayClient";
-import { app } from "electron";
+import { app, shell } from "electron";
 import { bindDesktopControlPlaneIpc } from "../ipcBridge.ts";
 import { RemoteControlPlaneProxy } from "../remoteControlPlaneProxy.ts";
 import { buildSessionExportHtml, exportSessionHtmlToBinary } from "../sessionExportRender.ts";
@@ -86,6 +86,14 @@ export function wireDesktopIpcAndRelay(params: {
     teamCoordination: services.teamCoordination,
     fleetGovernor: services.fleetGovernor,
     visualRenderStore: services.visualRenderStore,
+    costGuardrail: services.enterpriseServices.costGuardrail,
+    otelExporter: services.enterpriseServices.otelExporter,
+    mcpOAuth: services.enterpriseServices.mcpOAuth,
+    mcpInteractiveBridge: services.enterpriseServices.mcpInteractiveBridge,
+    a2aClient: services.enterpriseServices.a2aClient,
+    swarmBoard: services.enterpriseServices.swarmBoard,
+    autoUpdater: services.autoUpdater,
+    openExternalUrl: (url) => shell.openExternal(url),
     diagnosticsLogger,
     terminalService: services.terminalService,
     daemonRuntime: state.daemonRuntimeInstance,
@@ -113,6 +121,7 @@ export function wireDesktopIpcAndRelay(params: {
     router: ipcHandles.router,
     remoteControlPlaneProxy,
     onDispose: () => {
+      services.enterpriseServices.dispose();
       services.disposeFleetGovernor();
       ipcHandles.dispose();
     },

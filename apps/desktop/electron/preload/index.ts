@@ -8,6 +8,7 @@ const AGY_RPC_IPC_CHANNEL = "agy:rpc" as const;
 
 const ALLOWED_SUBSCRIBE_CHANNELS: ReadonlySet<string> = new Set([
   "agent:event",
+  "mcp:elicitation",
   "preview:state",
   "preview:elementPicked",
   "preview:choiceSelected",

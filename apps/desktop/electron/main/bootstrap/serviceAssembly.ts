@@ -3,6 +3,10 @@ import { AgentBridge } from "@agy-desktop/server/agentBridge";
 import { BuiltInBrowserMcpServer } from "@agy-desktop/server/builtInBrowserMcp";
 import { ComputerUseService } from "@agy-desktop/server/computerUseService";
 import type { DiagnosticsLogger } from "@agy-desktop/server/diagnosticsLogger";
+import {
+  createEnterpriseServices,
+  type EnterpriseServicesBundle,
+} from "@agy-desktop/server/enterpriseServicesFactory";
 import { ExtensionsService } from "@agy-desktop/server/extensionsService";
 import { createFleetGovernorService } from "@agy-desktop/server/fleet/createFleetGovernor";
 import type { FleetGovernorService } from "@agy-desktop/server/fleet/fleetGovernorService";
@@ -28,11 +32,13 @@ import { VoiceService } from "@agy-desktop/server/voiceService";
 import { runWorktreeSetup } from "@agy-desktop/server/worktreeSetupService";
 import {
   type AcpNormalizedEvent,
+  DEFAULT_COMMAND_SANDBOX_CONFIG,
   isCustomOrchestratorModel,
   type LauncherAction,
 } from "@agy-desktop/shared";
 import { app, net, session } from "electron";
 import { AutostartService } from "../autostartService.ts";
+import { DesktopAutoUpdateService } from "../autoUpdateService.ts";
 import { ComputerUseOverlayHud } from "../computerUseOverlay.ts";
 import { LauncherService } from "../launcherService.ts";
 import { LocalAppsService } from "../localApps.ts";
@@ -75,6 +81,8 @@ export interface AssembledServices {
   lanWebUiServer: LanWebUiServer;
   launcherService: LauncherService;
   autostartService: AutostartService;
+  enterpriseServices: EnterpriseServicesBundle;
+  autoUpdater: DesktopAutoUpdateService;
 }
 
 export async function assembleCoreServices(params: {
@@ -512,8 +520,33 @@ export async function assembleCoreServices(params: {
       }
       state.lanWebUiServer?.broadcastControlPlaneEvent("terminal:portDetected", payload);
     },
+    ptyHost: hostClient,
+    getSandboxConfig: async () =>
+      (await agentBridge.getConfig()).commandSandbox ?? DEFAULT_COMMAND_SANDBOX_CONFIG,
   });
   state.terminalServiceInstance = terminalService;
+
+  const enterpriseServices = createEnterpriseServices({
+    userDataDir,
+    secrets,
+    agent: agentBridge,
+    builtInBrowserMcp,
+    onElicitation: (request) => {
+      if (state.mainWindow && !state.mainWindow.isDestroyed()) {
+        state.mainWindow.webContents.send("mcp:elicitation", request);
+      }
+      state.lanWebUiServer?.broadcastControlPlaneEvent("mcp:elicitation", request);
+    },
+  });
+
+  const autoUpdater = new DesktopAutoUpdateService({
+    onStatusChanged: (status) => {
+      if (state.mainWindow && !state.mainWindow.isDestroyed()) {
+        state.mainWindow.webContents.send("updater:status", status);
+      }
+      state.lanWebUiServer?.broadcastControlPlaneEvent("updater:status", status);
+    },
+  });
 
   const lanWebUiServer = createLanWebUiServer({
     state,
@@ -579,5 +612,7 @@ export async function assembleCoreServices(params: {
     lanWebUiServer,
     launcherService,
     autostartService,
+    enterpriseServices,
+    autoUpdater,
   };
 }
