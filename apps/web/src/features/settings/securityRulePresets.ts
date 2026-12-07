@@ -169,6 +169,13 @@ export const SECURITY_PRESET_PACKS: SecurityPresetPack[] = [
         priority: 10,
         description: "Block destructive git hard reset",
       },
+      {
+        effect: "deny",
+        toolKind: "execute",
+        pattern: "Remove-Item *-Recurse*",
+        priority: 10,
+        description: "Block destructive recursive PowerShell deletion",
+      },
     ],
   },
   {

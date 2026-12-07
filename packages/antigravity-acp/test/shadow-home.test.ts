@@ -96,6 +96,13 @@ describe("Shadow Home isolation (CodexHomeLayout-inspired)", () => {
     expect(openRes.envOverrides.XDG_CONFIG_HOME).toBe(path.join(openRes.shadowDir, "config"));
     expect(openRes.envOverrides.XDG_DATA_HOME).toBe(path.join(openRes.shadowDir, "data"));
     expect(openRes.envOverrides.XDG_STATE_HOME).toBe(path.join(openRes.shadowDir, "state"));
+    expect(JSON.parse(openRes.envOverrides.OPENCODE_CONFIG_CONTENT ?? "{}")).toEqual({
+      permission: {
+        bash: "ask",
+        edit: "ask",
+        external_directory: "ask",
+      },
+    });
   });
 
   it("mirrors gemini-cli config into .gemini subdir under GEMINI_CLI_HOME and opencode config into OPENCODE_CONFIG_DIR", () => {
@@ -137,9 +144,9 @@ describe("Shadow Home isolation (CodexHomeLayout-inspired)", () => {
       mirrorSharedConfig: true,
       sourceHomeDir: fakeHome,
     });
-    expect(
-      fs.existsSync(path.join(openRes.shadowDir, "config", "opencode", "opencode.json")),
-    ).toBe(true);
+    expect(fs.existsSync(path.join(openRes.shadowDir, "config", "opencode", "opencode.json"))).toBe(
+      true,
+    );
     expect(fs.existsSync(path.join(openRes.shadowDir, "config", "opencode", "auth.json"))).toBe(
       false,
     );

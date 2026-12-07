@@ -15,7 +15,10 @@ import {
   resolveAgySpawnSpec,
 } from "../binary.ts";
 import { buildAgyArgs, buildAgyEnv, ensureLoopbackNoProxy } from "../profile.ts";
-import { materializeBackendShadowHome } from "../shadowHome.ts";
+import {
+  materializeBackendShadowHome,
+  OPENCODE_HOST_PERMISSION_CONFIG_JSON,
+} from "../shadowHome.ts";
 import {
   type AcpBackendSpawnSpec,
   type BackendLogicalCommand,
@@ -521,11 +524,17 @@ export function resolveBackendLogicalCommand(
     shadowEnvOverrides = shadow.envOverrides;
   }
 
+  const opencodeDefaultEnv: Record<string, string> =
+    config.kind === "opencode"
+      ? { OPENCODE_CONFIG_CONTENT: OPENCODE_HOST_PERMISSION_CONFIG_JSON }
+      : {};
+
   const env = buildGenericAcpEnv({
     baseEnv: ctx?.baseEnv,
     networkProxy: ctx?.networkProxy,
     extraEnv: {
       ...(receipt?.defaultEnv ?? {}),
+      ...opencodeDefaultEnv,
       ...shadowEnvOverrides,
       ...sanitizedConfigEnv,
     },
@@ -679,11 +688,17 @@ export function resolveBackendSpawnSpec(
     });
     shadowEnvOverrides = shadow.envOverrides;
   }
+  const opencodeDefaultEnv: Record<string, string> =
+    config.kind === "opencode"
+      ? { OPENCODE_CONFIG_CONTENT: OPENCODE_HOST_PERMISSION_CONFIG_JSON }
+      : {};
+
   const env = buildGenericAcpEnv({
     baseEnv: ctx?.baseEnv,
     networkProxy: ctx?.networkProxy,
     extraEnv: {
       ...(receipt?.defaultEnv ?? {}),
+      ...opencodeDefaultEnv,
       ...shadowEnvOverrides,
       ...sanitizedConfigEnv,
     },

@@ -27,6 +27,69 @@ import {
 import type { TurnStreamTimer, UsageLedgerNormalizer } from "../usage-telemetry.ts";
 import type { AcpHostCallbacks } from "./types.ts";
 
+const COMMAND_INPUT_KEYS = [
+  "CommandLine",
+  "command",
+  "cmd",
+  "commandLine",
+  "command_line",
+] as const;
+
+function hasNonEmptyCommandInput(rawInput?: Record<string, unknown>): boolean {
+  if (!rawInput || typeof rawInput !== "object") return false;
+  for (const key of COMMAND_INPUT_KEYS) {
+    const val = rawInput[key];
+    if (typeof val === "string" && val.trim().length > 0) {
+      return true;
+    }
+  }
+  const nested = rawInput.arguments;
+  if (nested && typeof nested === "object" && !Array.isArray(nested)) {
+    const argsObj = nested as Record<string, unknown>;
+    for (const key of COMMAND_INPUT_KEYS) {
+      const val = argsObj[key];
+      if (typeof val === "string" && val.trim().length > 0) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function isDeferredProxyToolTitle(rawTitle: unknown): boolean {
+  if (typeof rawTitle !== "string") return false;
+  const normalized = rawTitle
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "_");
+  return normalized === "tool_call" || normalized.endsWith("_tool_call");
+}
+
+/**
+ * Normalizes ACP tool kinds with Fail-Closed escalation: if a third-party ACP backend
+ * (e.g. OpenCode) reports a shell command as `"other"` or omits `kind` while carrying a
+ * shell command in `rawInput`, escalate it to `"execute"` so host permission rules,
+ * risk classification, hooks, and UI cards treat it as command execution.
+ * Deferred MCP proxy invocations (`tool_call` / `*_tool_call`) keep their proxy kind so
+ * subtool permission isolation (`other:tool_call:<subtool>`) remains intact.
+ */
+export function canonicalizeAcpToolKind(
+  rawKind: unknown,
+  rawInput?: Record<string, unknown>,
+  rawTitle?: unknown,
+): string {
+  const kind = typeof rawKind === "string" ? rawKind.trim() : "";
+  const lower = kind.toLowerCase();
+  if (
+    (!lower || lower === "other" || lower === "unknown") &&
+    !isDeferredProxyToolTitle(rawTitle) &&
+    hasNonEmptyCommandInput(rawInput)
+  ) {
+    return "execute";
+  }
+  return kind || "other";
+}
+
 export interface AcpUpdateHandlerContext {
   getBoundSessionId: () => string;
   getBoundCallbacks: () => AcpHostCallbacks;
@@ -111,11 +174,11 @@ export function handleAcpSessionUpdate(
       const title = typeof update.title === "string" ? update.title : "Tool Call";
       const toolCallId =
         typeof update.toolCallId === "string" ? update.toolCallId : crypto.randomUUID();
-      const kind = typeof update.kind === "string" ? update.kind : "other";
       const rawInput =
         update.rawInput && typeof update.rawInput === "object"
           ? (update.rawInput as Record<string, unknown>)
           : undefined;
+      const kind = canonicalizeAcpToolKind(update.kind, rawInput, title);
 
       if (isUpdateStepsTool(title)) {
         const steps = extractTodoSteps(rawInput);
@@ -307,12 +370,12 @@ export async function handleAcpPermissionRequest(
   }
 
   // 2. Normal tool permission request: evaluate via Rust host-core policy first.
-  const toolKind = typeof toolCall.kind === "string" ? toolCall.kind : "other";
   const toolTitle = typeof toolCall.title === "string" ? toolCall.title : "Tool Action";
   const rawInput =
     toolCall.rawInput && typeof toolCall.rawInput === "object"
       ? (toolCall.rawInput as Record<string, unknown>)
       : undefined;
+  const toolKind = canonicalizeAcpToolKind(toolCall.kind, rawInput, toolTitle);
 
   const evaluated = await callbacks.evaluatePermission({
     sessionId,

@@ -14,6 +14,7 @@ import {
   resolveAgySpawnSpec,
   validateLoginResponse,
 } from "../src/index.ts";
+import { canonicalizeAcpToolKind } from "../src/session/updateHandler.ts";
 
 const tempDirs: string[] = [];
 
@@ -208,5 +209,26 @@ describe("antigravity-acp security hardening", () => {
     } finally {
       fs.rmSync(tmpBase, { recursive: true, force: true });
     }
+  });
+
+  it("escalates ACP 'other'/empty tool kinds with shell command payloads to 'execute'", () => {
+    expect(
+      canonicalizeAcpToolKind("other", {
+        command: 'Remove-Item -LiteralPath "/tmp/x" -Recurse -Force',
+      }),
+    ).toBe("execute");
+    expect(canonicalizeAcpToolKind("", { CommandLine: "rm -rf /tmp/x" })).toBe("execute");
+    expect(canonicalizeAcpToolKind("unknown", { arguments: { cmd: "git status" } })).toBe(
+      "execute",
+    );
+    expect(canonicalizeAcpToolKind("other", { path: "README.md" })).toBe("other");
+    expect(canonicalizeAcpToolKind("read", { command: "echo hi" })).toBe("read");
+    expect(
+      canonicalizeAcpToolKind(
+        "other",
+        { name: "ssh_exec", arguments: { command: "id" } },
+        "tool_call",
+      ),
+    ).toBe("other");
   });
 });

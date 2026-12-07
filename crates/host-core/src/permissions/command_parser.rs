@@ -205,8 +205,28 @@ fn extract_deferred_subtool(raw_input: Option<&Value>) -> Option<String> {
     None
 }
 
-pub fn derive_tool_key(tool_kind: &str, tool_title: &str, raw_input: Option<&Value>) -> String {
+fn is_deferred_tool_call_title(tool_title: &str) -> bool {
+    let normalized_title = normalize_key_segment(tool_title);
+    normalized_title == "tool_call" || normalized_title.ends_with("_tool_call")
+}
+
+pub(super) fn canonicalize_tool_kind(
+    tool_kind: &str,
+    tool_title: &str,
+    raw_input: Option<&Value>,
+) -> String {
     let kind = tool_kind.trim().to_lowercase();
+    if (kind.is_empty() || kind == "other" || kind == "unknown")
+        && !is_deferred_tool_call_title(tool_title)
+        && extract_command(raw_input).is_some()
+    {
+        return "execute".to_string();
+    }
+    kind
+}
+
+pub fn derive_tool_key(tool_kind: &str, tool_title: &str, raw_input: Option<&Value>) -> String {
+    let kind = canonicalize_tool_kind(tool_kind, tool_title, raw_input);
     if kind == "execute" {
         if let Some(cmd) = extract_command(raw_input) {
             return derive_execute_tool_key(&cmd);

@@ -10,6 +10,7 @@ use serde::Serialize;
 use serde_json::{json, Value};
 
 pub use command_parser::derive_tool_key;
+use command_parser::canonicalize_tool_kind;
 #[allow(unused_imports)]
 pub use modes::is_safe_readonly_plan_command;
 #[allow(unused_imports)]
@@ -86,7 +87,7 @@ fn evaluate_core(
     raw_input: Option<&Value>,
     write_audit: bool,
 ) -> Result<PermissionEvaluation> {
-    let kind = tool_kind.trim().to_lowercase();
+    let kind = canonicalize_tool_kind(tool_kind, tool_title, raw_input);
     let tool_key = derive_tool_key(&kind, tool_title, raw_input);
     let safe_readonly_plan_exec =
         session_mode == "plan" && is_safe_readonly_plan_execute(&kind, raw_input);

@@ -6,6 +6,19 @@ import type { AgentBackendKind } from "@agy-desktop/shared";
 const CONTROL_CHAR_RE = /[\0\r\n]/;
 const UNC_PATH_RE = /^(\\\\|\/\/)/;
 
+/**
+ * Runtime overlay config for OpenCode ACP (`OPENCODE_CONFIG_CONTENT`) that delegates shell
+ * execution, file edits, and external directory access back to AGY Desktop's ACP
+ * `session/request_permission` engine without overwriting the user's `opencode.json` providers.
+ */
+export const OPENCODE_HOST_PERMISSION_CONFIG_JSON = JSON.stringify({
+  permission: {
+    bash: "ask",
+    edit: "ask",
+    external_directory: "ask",
+  },
+});
+
 export interface MaterializeBackendShadowHomeOptions {
   backendId: string;
   kind: AgentBackendKind;
@@ -193,6 +206,7 @@ export function materializeBackendShadowHome(
       XDG_CONFIG_HOME: xdgConfig,
       XDG_DATA_HOME: xdgData,
       XDG_STATE_HOME: xdgState,
+      OPENCODE_CONFIG_CONTENT: OPENCODE_HOST_PERMISSION_CONFIG_JSON,
     };
   } else if (options.kind === "custom-acp") {
     const xdgConfig = path.join(shadowDir, "config");

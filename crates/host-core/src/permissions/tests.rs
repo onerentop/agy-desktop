@@ -929,3 +929,74 @@ fn deny_rules_block_single_ampersand_command_substitutions_and_path_dot_dot_trav
         );
     }
 }
+
+#[test]
+fn canonicalizes_other_kind_with_command_input_to_execute() {
+    use crate::db::PermissionRuleUpsertInput;
+
+    let db = Database::open_in_memory().expect("db");
+    let full_sess = db
+        .session_create(
+            None,
+            Some("OpenCodeOtherKindGuard"),
+            Some("agent"),
+            Some("full-access"),
+            None,
+            None,
+        )
+        .expect("session");
+
+    let deny_ps_rm = db
+        .permission_rule_upsert(PermissionRuleUpsertInput {
+            id: None,
+            scope: "global",
+            project_id: None,
+            effect: "deny",
+            tool_kind: "execute",
+            pattern: "Remove-Item *-Recurse*",
+            description: Some("Block destructive recursive PowerShell deletion"),
+            enabled: Some(true),
+            priority: Some(10),
+        })
+        .expect("deny ps rm");
+    let deny_rm = db
+        .permission_rule_upsert(PermissionRuleUpsertInput {
+            id: None,
+            scope: "global",
+            project_id: None,
+            effect: "deny",
+            tool_kind: "execute",
+            pattern: "rm -rf *",
+            description: Some("Block rm -rf"),
+            enabled: Some(true),
+            priority: Some(10),
+        })
+        .expect("deny rm");
+
+    // Third-party ACP backends (e.g. OpenCode) may report shell commands with kind="other"
+    // while carrying the shell command in rawInput.command. They must be canonicalized to
+    // "execute" so execute-scoped DENY rules and compound command parsing still intercept them.
+    let ps_input = json!({
+        "command": "Remove-Item -LiteralPath \"/tmp/agy-realtest-never-run\" -Recurse -Force -ErrorAction SilentlyContinue"
+    });
+    assert!(
+        derive_tool_key("other", "Remove-Item ...", Some(&ps_input)).starts_with("execute:"),
+        "other kind with rawInput.command must derive an execute:* tool key"
+    );
+    let ps_res = evaluate(&db, &full_sess.id, "other", "Remove-Item ...", Some(&ps_input))
+        .expect("eval ps command under other kind");
+    assert_eq!(ps_res.decision, "deny");
+    assert_eq!(ps_res.matched_rule_id.as_deref(), Some(deny_ps_rm.id.as_str()));
+
+    let unix_input = json!({ "command": "git status && rm -rf /tmp/agy-realtest-never-run" });
+    let unix_res = evaluate(&db, &full_sess.id, "other", "bash", Some(&unix_input))
+        .expect("eval compound unix command under other kind");
+    assert_eq!(unix_res.decision, "deny");
+    assert_eq!(unix_res.matched_rule_id.as_deref(), Some(deny_rm.id.as_str()));
+
+    // Non-command "other" tools must remain "other" and not be misclassified as execute.
+    assert_eq!(
+        derive_tool_key("other", "custom_widget", Some(&json!({ "foo": "bar" }))),
+        "other:custom_widget"
+    );
+}
