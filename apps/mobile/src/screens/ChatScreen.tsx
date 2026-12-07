@@ -1,8 +1,12 @@
 import {
+  type AppConfig,
   anchorResolvedPlansToBlocks,
+  DEFAULT_GROUP_DISCUSSION_POLICY,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  type GroupDiscussionMode,
+  type GroupDiscussionPolicy,
   type MemoryBotProfile,
 } from "@agy-desktop/shared";
 import { ArrowDown, Loader2, Plus, Sparkles } from "lucide-react";
@@ -27,6 +31,7 @@ import { showToast } from "../components/ToastHost.tsx";
 import { TodoListSheet } from "../components/TodoListSheet.tsx";
 import { VisualRenderCard } from "../components/VisualRenderCard.tsx";
 import { useMobileStore } from "../stores/mobileStore.ts";
+import { mobileRuntime } from "../stores/slices/runtime.ts";
 import { buildSessionFamilyTree } from "../utils/topologyLayout.ts";
 import {
   buildProcessSummary,
@@ -44,6 +49,14 @@ import { MobileBotEmptyState } from "./chat/MobileBotEmptyState.tsx";
 import { buildQuoteExcerpt, TranscriptBlockView } from "./chat/TranscriptBlockView.tsx";
 
 export { isLikelyEnglishThought, normalizeLegacyTurnBlockOrder };
+
+const GROUP_DISCUSSION_MODES: ReadonlyArray<{ value: GroupDiscussionMode; label: string }> = [
+  { value: "relay", label: "顺序接力" },
+  { value: "parallel", label: "并行盲答" },
+  { value: "independent_review", label: "独立盲审" },
+  { value: "roundtable", label: "圆桌讨论" },
+];
+const ROUNDTABLE_ROUNDS = [1, 2, 3, 4, 5] as const;
 
 const LazySessionTopologySheet = lazy(() =>
   import("../components/MobileTopologyGraph.tsx").then((m) => ({
@@ -111,6 +124,73 @@ export function ChatScreen({
     if (!activeSession.projectId) return "临时会话";
     return projects.find((p) => p.id === activeSession.projectId)?.name ?? "项目会话";
   }, [activeSession, activeBot, projects]);
+
+  const isGroupChat =
+    Array.isArray(activeSession?.participantBotIds) && activeSession.participantBotIds.length >= 2;
+
+  const [groupChatPolicies, setGroupChatPolicies] = useState<Record<string, GroupDiscussionPolicy>>(
+    {},
+  );
+  const [savingGroupPolicy, setSavingGroupPolicy] = useState(false);
+
+  useEffect(() => {
+    if (!isGroupChat || !activeSessionId) return;
+    const client = mobileRuntime.activeApiClient;
+    if (!client) return;
+    let cancelled = false;
+    void client
+      .callRpc<AppConfig>("config:get", [])
+      .then((cfg) => {
+        if (cancelled) return;
+        if (cfg && typeof cfg === "object" && cfg.groupChatPolicies) {
+          setGroupChatPolicies(cfg.groupChatPolicies);
+        }
+      })
+      .catch(() => {
+        // Ignore transient read errors; fallback policy will be displayed
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isGroupChat, activeSessionId]);
+
+  const currentGroupPolicy: GroupDiscussionPolicy = activeSessionId
+    ? (groupChatPolicies[activeSessionId] ?? DEFAULT_GROUP_DISCUSSION_POLICY)
+    : DEFAULT_GROUP_DISCUSSION_POLICY;
+
+  const handleUpdateGroupPolicy = useCallback(
+    async (patch: Partial<GroupDiscussionPolicy>) => {
+      if (!activeSessionId || savingGroupPolicy) return;
+      const client = mobileRuntime.activeApiClient;
+      if (!client) {
+        showToast("当前未连接到主机，无法保存群聊讨论模式", "warn");
+        return;
+      }
+      const prevPolicies = groupChatPolicies;
+      const base = prevPolicies[activeSessionId] ?? DEFAULT_GROUP_DISCUSSION_POLICY;
+      const nextPolicy: GroupDiscussionPolicy = { ...base, ...patch };
+      const nextPolicies: Record<string, GroupDiscussionPolicy> = {
+        ...prevPolicies,
+        [activeSessionId]: nextPolicy,
+      };
+      setGroupChatPolicies(nextPolicies);
+      setSavingGroupPolicy(true);
+      try {
+        const updated = await client.callRpc<AppConfig>("config:update", [
+          { groupChatPolicies: nextPolicies },
+        ]);
+        if (updated && typeof updated === "object" && updated.groupChatPolicies) {
+          setGroupChatPolicies(updated.groupChatPolicies);
+        }
+      } catch (err) {
+        setGroupChatPolicies(prevPolicies);
+        showToast(err instanceof Error ? err.message : "保存讨论模式失败", "error");
+      } finally {
+        setSavingGroupPolicy(false);
+      }
+    },
+    [activeSessionId, groupChatPolicies, savingGroupPolicy],
+  );
 
   const [topologySheetOpen, setTopologySheetOpen] = useState(false);
   const [todoSheetOpen, setTodoSheetOpen] = useState(false);
@@ -474,6 +554,70 @@ export function ChatScreen({
           )
         }
       />
+
+      {/* Multi-Bot Group Chat Discussion Mode Strip */}
+      {isGroupChat && activeSessionId && (
+        <div className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-2">
+          <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5">
+            <fieldset
+              aria-label="群聊讨论模式"
+              className="m-0 inline-flex shrink-0 items-center gap-1 border-0 p-0"
+            >
+              {GROUP_DISCUSSION_MODES.map((item) => {
+                const active = currentGroupPolicy.mode === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    disabled={savingGroupPolicy}
+                    aria-pressed={active}
+                    onClick={() => void handleUpdateGroupPolicy({ mode: item.value })}
+                    className={`min-h-[28px] shrink-0 rounded-full border px-2.5 py-1 text-[11.5px] font-medium transition enabled:active:scale-[0.96] disabled:opacity-60 ${
+                      active
+                        ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+          </div>
+
+          {currentGroupPolicy.mode === "roundtable" && (
+            <div className="mt-1.5 flex items-center gap-1.5 overflow-x-auto">
+              <span className="shrink-0 text-[11px] font-medium text-[var(--text-muted)]">
+                讨论轮次
+              </span>
+              <fieldset
+                aria-label="圆桌讨论轮次"
+                className="m-0 inline-flex shrink-0 items-center gap-1 border-0 p-0"
+              >
+                {ROUNDTABLE_ROUNDS.map((round) => {
+                  const active = currentGroupPolicy.maxRounds === round;
+                  return (
+                    <button
+                      key={round}
+                      type="button"
+                      disabled={savingGroupPolicy}
+                      aria-pressed={active}
+                      onClick={() => void handleUpdateGroupPolicy({ maxRounds: round })}
+                      className={`min-h-[26px] min-w-[36px] shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-semibold tabular-nums transition enabled:active:scale-[0.96] disabled:opacity-60 ${
+                        active
+                          ? "border-[var(--accent-brand)] bg-[var(--accent-brand-soft)] text-[var(--accent-brand-text)]"
+                          : "border-[var(--border-subtle)] bg-[var(--bg-subtle)] text-[var(--text-secondary)]"
+                      }`}
+                    >
+                      {round}轮
+                    </button>
+                  );
+                })}
+              </fieldset>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Transcript & Live Stream Container */}
       <div className="relative flex min-h-0 flex-1 flex-col">
