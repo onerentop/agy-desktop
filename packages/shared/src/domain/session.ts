@@ -23,6 +23,7 @@ export const ManagedTerminalSummarySchema = z.object({
   exitCode: z.number().int().nullable().optional(),
   seq: z.number().int().optional(),
   detectedPorts: z.array(z.number().int()).optional(),
+  isPty: z.boolean().optional(),
 });
 export type ManagedTerminalSummary = z.infer<typeof ManagedTerminalSummarySchema>;
 

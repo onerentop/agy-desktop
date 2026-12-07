@@ -19,6 +19,9 @@ import type {
   IssueTriggerRun,
   LifecycleHookConfigFile,
   ManagedTerminalSummary,
+  McpElicitationRequest,
+  McpElicitationResponse,
+  McpOAuthStatus,
   McpScope,
   McpServer,
   McpServerSecurityStatus,
@@ -139,6 +142,11 @@ export interface AgyDesktopWorkspaceApi {
     test: (id: string) => Promise<McpTestResult>;
     getSecurityStatus: () => Promise<Record<string, McpServerSecurityStatus>>;
     trustBaseline: (serverId: string) => Promise<McpServerSecurityStatus | null>;
+    getOAuthStatus?: (serverId: string) => Promise<McpOAuthStatus>;
+    startOAuth?: (serverId: string) => Promise<McpOAuthStatus>;
+    revokeOAuth?: (serverId: string) => Promise<{ ok: boolean }>;
+    respondElicitation?: (input: McpElicitationResponse) => Promise<{ ok: boolean }>;
+    onElicitation?: (listener: (req: McpElicitationRequest) => void) => () => void;
   };
   skills: {
     list: (projectPath?: string | null) => Promise<SkillEntry[]>;
@@ -369,6 +377,7 @@ export interface AgyDesktopWorkspaceApi {
     ) => Promise<ManagedTerminalSummary>;
     write: (id: string, input: string) => Promise<{ ok: boolean; error?: string }>;
     writeRaw?: (id: string, data: string) => Promise<{ ok: boolean; error?: string }>;
+    resize?: (id: string, cols: number, rows: number) => Promise<{ ok: boolean }>;
     rename?: (id: string, title: string) => Promise<{ ok: boolean }>;
     interrupt: (id: string) => Promise<{ ok: boolean }>;
     getBuffer: (

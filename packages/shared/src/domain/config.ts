@@ -15,6 +15,16 @@ import {
   ThoughtLevelOptionSchema,
   WindowBoundsSchema,
 } from "./common.ts";
+import {
+  CommandSandboxConfigSchema,
+  CostGuardrailConfigSchema,
+  DEFAULT_COMMAND_SANDBOX_CONFIG,
+  DEFAULT_COST_GUARDRAIL_CONFIG,
+  DEFAULT_TELEMETRY_CONFIG,
+  McpServerPolicyOverrideSchema,
+  RemoteA2aAgentEntrySchema,
+  TelemetryConfigSchema,
+} from "./enterprise.ts";
 import { DEFAULT_FLEET_CONFIG, FleetConfigSchema } from "./fleet.ts";
 import { DEFAULT_LONG_TERM_MEMORY_CONFIG, LongTermMemoryConfigSchema } from "./memory.ts";
 import {
@@ -130,6 +140,11 @@ export const AppConfigSchema = z.object({
   longTermMemory: LongTermMemoryConfigSchema.default(DEFAULT_LONG_TERM_MEMORY_CONFIG),
   fleet: FleetConfigSchema.default(DEFAULT_FLEET_CONFIG),
   securityPrivacy: SecurityPrivacyConfigSchema.default(DEFAULT_SECURITY_PRIVACY_CONFIG),
+  commandSandbox: CommandSandboxConfigSchema.default(DEFAULT_COMMAND_SANDBOX_CONFIG),
+  costGuardrails: CostGuardrailConfigSchema.default(DEFAULT_COST_GUARDRAIL_CONFIG),
+  telemetry: TelemetryConfigSchema.default(DEFAULT_TELEMETRY_CONFIG),
+  remoteA2aAgents: z.array(RemoteA2aAgentEntrySchema).default([]),
+  mcpServerPolicies: z.record(z.string(), McpServerPolicyOverrideSchema).default({}),
   groupChatPolicies: z.record(z.string(), GroupDiscussionPolicySchema).default({}),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

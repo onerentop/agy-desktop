@@ -22,6 +22,9 @@ export const DEFAULT_GROUP_DISCUSSION_POLICY: GroupDiscussionPolicy = {
 export const WorkflowEdgeRelationSchema = z.enum(["handoff", "broadcast", "merge", "review_loop"]);
 export type WorkflowEdgeRelation = z.infer<typeof WorkflowEdgeRelationSchema>;
 
+export const WorkflowEdgeConditionSchema = z.enum(["on_success", "on_failure", "always"]);
+export type WorkflowEdgeCondition = z.infer<typeof WorkflowEdgeConditionSchema>;
+
 export const WorkflowExecutionModeSchema = z.enum(["manual", "watch"]);
 export type WorkflowExecutionMode = z.infer<typeof WorkflowExecutionModeSchema>;
 
@@ -44,8 +47,10 @@ export const WorkflowEdgeSchema = z.object({
   sourceId: z.string().min(1).max(80),
   targetId: z.string().min(1).max(80),
   relation: WorkflowEdgeRelationSchema.default("handoff"),
+  condition: WorkflowEdgeConditionSchema.default("on_success"),
   instruction: z.string().max(4000).default(""),
   maxRounds: z.number().int().min(1).max(6).default(2),
+  maxRetries: z.number().int().min(0).max(3).default(0),
 });
 export type WorkflowEdge = z.infer<typeof WorkflowEdgeSchema>;
 
@@ -91,6 +96,14 @@ export interface WorkflowNodeRunState {
   finishedAt: number | null;
 }
 
+export interface WorkflowRunTimelineEvent {
+  at: number;
+  nodeId: string;
+  label: string;
+  event: "queued" | "started" | "retry" | "completed" | "failed" | "skipped" | "stopped";
+  detail?: string;
+}
+
 export interface WorkflowRunRecord {
   id: string;
   workflowId: string;
@@ -98,6 +111,7 @@ export interface WorkflowRunRecord {
   goal: string;
   status: "running" | "completed" | "failed" | "stopped";
   nodeStates: Record<string, WorkflowNodeRunState>;
+  timeline?: WorkflowRunTimelineEvent[];
   startedAt: number;
   finishedAt: number | null;
   error?: string;

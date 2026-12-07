@@ -48,6 +48,11 @@ import type {
   Project,
   ProjectMemory,
   ProxyValidationResult,
+  PtyCreateParams,
+  PtyCreateResult,
+  PtyReadResult,
+  PtyResizeParams,
+  PtyWriteParams,
   QuotaSummaryStats,
   RemoteHost,
   RemoteHostAuthKind,
@@ -1166,6 +1171,11 @@ export interface HostRpcMethods {
     };
     result: IssueTriggerRun | null;
   };
+  "pty.create": { params: PtyCreateParams; result: PtyCreateResult };
+  "pty.write": { params: PtyWriteParams; result: { ok: boolean } };
+  "pty.resize": { params: PtyResizeParams; result: { ok: boolean } };
+  "pty.read": { params: { id: string }; result: PtyReadResult };
+  "pty.kill": { params: { id: string }; result: { ok: boolean } };
 }
 
 export type HostRpcMethod = keyof HostRpcMethods;

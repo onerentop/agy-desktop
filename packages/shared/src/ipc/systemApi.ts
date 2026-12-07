@@ -1,10 +1,12 @@
 import type {
+  A2aInvokeResult,
   AcpDistributionPreference,
   AcpRegistryAgentSummary,
   AgentBackendConfig,
   AgentBackendStatus,
   AppConfig,
   AppNotification,
+  AppUpdateStatus,
   AuditLogEntry,
   AuthMethod,
   AuthProfile,
@@ -17,6 +19,7 @@ import type {
   BotGatewayConfig,
   BotGatewayStatus,
   BotTestResult,
+  CostGuardrailStatus,
   CreateMentalModelInput,
   CustomSecretMeta,
   DaemonStatus,
@@ -47,12 +50,14 @@ import type {
   QuotaStatus,
   RelayClientState,
   RelayLoginInput,
+  RemoteA2aAgentEntry,
   RemoteDirEntry,
   RemoteHost,
   RemoteHostAuthKind,
   RemoteProbeResult,
   RemotePushConfig,
   S3SyncConfig,
+  SandboxCapabilityStatus,
   ScheduledRun,
   ScheduledTask,
   ScheduledTriggerResult,
@@ -66,6 +71,7 @@ import type {
   StorageCleanupResult,
   StorageInfo,
   StorageRelocateResult,
+  TelemetryTestResult,
   ThemeMode,
   TokenUsageStats,
   TurnTaintState,
@@ -320,6 +326,15 @@ export interface AgyDesktopSystemApi {
       remotePath: string;
       name?: string;
     }) => Promise<Project>;
+    writeFile?: (input: {
+      id: string;
+      remotePath: string;
+      content: string;
+    }) => Promise<{ ok: boolean; bytesWritten?: number; error?: string }>;
+    bootstrapServer?: (input: {
+      id: string;
+      port?: number;
+    }) => Promise<{ ok: boolean; output: string; endpoint?: string | null; error?: string }>;
   };
   bots: {
     getConfig: () => Promise<BotGatewayConfig>;
@@ -503,6 +518,30 @@ export interface AgyDesktopSystemApi {
     removeCustomSecret: (id: string) => Promise<{ ok: boolean }>;
     getTurnTaintState: (sessionId: string) => Promise<TurnTaintState>;
     clearTurnTaintState: (sessionId: string) => Promise<{ ok: boolean }>;
+    getSandboxStatus?: () => Promise<SandboxCapabilityStatus>;
+    getCostGuardrailStatus?: () => Promise<CostGuardrailStatus>;
+    testTelemetry?: (override?: {
+      otlpEndpoint?: string;
+      headers?: Record<string, string>;
+    }) => Promise<TelemetryTestResult>;
+  };
+  updater?: {
+    getStatus: () => Promise<AppUpdateStatus>;
+    checkNow: () => Promise<AppUpdateStatus>;
+    downloadAndInstall: () => Promise<AppUpdateStatus>;
+  };
+  a2a?: {
+    discover: (url: string) => Promise<{
+      ok: boolean;
+      agent?: RemoteA2aAgentEntry;
+      error?: string;
+    }>;
+    invoke: (input: {
+      url: string;
+      agentName?: string;
+      message: string;
+      timeoutMs?: number;
+    }) => Promise<A2aInvokeResult>;
   };
   swarmBoard: {
     list: (projectId?: string | null) => Promise<SwarmBoardSnapshot>;

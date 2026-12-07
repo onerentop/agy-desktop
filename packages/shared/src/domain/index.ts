@@ -1,6 +1,7 @@
 export * from "./agent.ts";
 export * from "./common.ts";
 export * from "./config.ts";
+export * from "./enterprise.ts";
 export * from "./eventTriggers.ts";
 export * from "./extensions.ts";
 export * from "./fleet.ts";

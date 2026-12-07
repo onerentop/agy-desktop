@@ -100,6 +100,11 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       test: (id) => transport.invoke("mcp:test", [id]),
       getSecurityStatus: () => transport.invoke("mcp:getSecurityStatus", []),
       trustBaseline: (serverId) => transport.invoke("mcp:trustBaseline", [serverId]),
+      getOAuthStatus: (serverId) => transport.invoke("mcp:getOAuthStatus", [serverId]),
+      startOAuth: (serverId) => transport.invoke("mcp:startOAuth", [serverId]),
+      revokeOAuth: (serverId) => transport.invoke("mcp:revokeOAuth", [serverId]),
+      respondElicitation: (input) => transport.invoke("mcp:respondElicitation", [input]),
+      onElicitation: (listener) => subscribeChannel(transport, "mcp:elicitation", listener),
     },
     skills: {
       list: (projectPath) => transport.invoke("skills:list", [projectPath]),
@@ -419,6 +424,8 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       listRemoteDirs: (id, remotePath) =>
         transport.invoke("remoteHosts:listRemoteDirs", [id, remotePath]),
       bindRemoteProject: (input) => transport.invoke("remoteHosts:bindRemoteProject", [input]),
+      writeFile: (input) => transport.invoke("remoteHosts:writeFile", [input]),
+      bootstrapServer: (input) => transport.invoke("remoteHosts:bootstrapServer", [input]),
     },
     computer: {
       getPolicyState: () => transport.invoke("computer:getPolicyState", []),
@@ -448,6 +455,7 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       create: (input) => transport.invoke("terminal:create", [input ?? null]),
       write: (id, input) => transport.invoke("terminal:write", [id, input]),
       writeRaw: (id, data) => transport.invoke("terminal:writeRaw", [id, data]),
+      resize: (id, cols, rows) => transport.invoke("terminal:resize", [id, cols, rows]),
       rename: (id, title) => transport.invoke("terminal:rename", [id, title]),
       interrupt: (id) => transport.invoke("terminal:interrupt", [id]),
       getBuffer: (id, options) => transport.invoke("terminal:getBuffer", [id, options]),
@@ -607,6 +615,18 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       getTurnTaintState: (sessionId) => transport.invoke("security:getTurnTaintState", [sessionId]),
       clearTurnTaintState: (sessionId) =>
         transport.invoke("security:clearTurnTaintState", [sessionId]),
+      getSandboxStatus: () => transport.invoke("security:getSandboxStatus", []),
+      getCostGuardrailStatus: () => transport.invoke("security:getCostGuardrailStatus", []),
+      testTelemetry: (override) => transport.invoke("security:testTelemetry", [override]),
+    },
+    updater: {
+      getStatus: () => transport.invoke("updater:getStatus", []),
+      checkNow: () => transport.invoke("updater:checkNow", []),
+      downloadAndInstall: () => transport.invoke("updater:downloadAndInstall", []),
+    },
+    a2a: {
+      discover: (url) => transport.invoke("a2a:discover", [url]),
+      invoke: (input) => transport.invoke("a2a:invoke", [input]),
     },
     swarmBoard: {
       list: (projectId) => transport.invoke("swarmBoard:list", [projectId ?? null]),
