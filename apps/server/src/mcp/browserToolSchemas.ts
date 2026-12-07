@@ -9,6 +9,16 @@ import {
 import { COMPUTER_USE_MCP_TOOLS } from "./computerUseToolSchemas.ts";
 import type { McpToolDefinition } from "./mcpProtocolUtils.ts";
 import { SESSION_ORCHESTRATION_MCP_TOOLS } from "./orchestrationToolSchemas.ts";
+import { A2A_REMOTE_MCP_TOOLS, SWARM_BOARD_MCP_TOOLS } from "./swarmAndA2aTools.ts";
+
+export {
+  A2A_DELEGATE_TOOL_NAME,
+  A2A_DISCOVER_TOOL_NAME,
+  A2A_REMOTE_MCP_TOOLS,
+  SWARM_BOARD_LIST_TOOL_NAME,
+  SWARM_BOARD_MCP_TOOLS,
+  SWARM_BOARD_POST_TOOL_NAME,
+} from "./swarmAndA2aTools.ts";
 
 export const BUILT_IN_BROWSER_MCP_NAME = "agy-browser";
 
@@ -715,6 +725,8 @@ export function selectMcpToolsForSession(input: {
   hasLongTermMemory?: boolean;
   hasBotKnowledge?: boolean;
   hasBotDelegation?: boolean;
+  hasSwarmBoard?: boolean;
+  hasA2aRemote?: boolean;
   policy: SessionMcpToolPolicy | null;
   deferSecondaryTools?: boolean;
 }): {
@@ -727,6 +739,8 @@ export function selectMcpToolsForSession(input: {
   includeLongTermMemory: boolean;
   includeBotKnowledge: boolean;
   includeBotDelegation: boolean;
+  includeSwarmBoard: boolean;
+  includeA2aRemote: boolean;
   tools: McpToolDefinition[];
   deferredTools: McpToolDefinition[];
   allTools: McpToolDefinition[];
@@ -740,6 +754,8 @@ export function selectMcpToolsForSession(input: {
     hasLongTermMemory,
     hasBotKnowledge,
     hasBotDelegation,
+    hasSwarmBoard,
+    hasA2aRemote,
     policy,
     deferSecondaryTools,
   } = input;
@@ -781,6 +797,8 @@ export function selectMcpToolsForSession(input: {
     Boolean(hasBotKnowledge) && Boolean(policy?.botKnowledgeEnabled) && !policy?.isWorker;
   const includeBotDelegation =
     Boolean(hasBotDelegation) && Boolean(policy?.botDelegationEnabled) && !policy?.isWorker;
+  const includeSwarmBoard = Boolean(hasSwarmBoard);
+  const includeA2aRemote = Boolean(hasA2aRemote) && !policy?.isWorker;
 
   const allTools: McpToolDefinition[] = [
     ...(includeBrowser ? BROWSER_MCP_TOOLS : []),
@@ -792,6 +810,8 @@ export function selectMcpToolsForSession(input: {
     ...(includeLongTermMemory ? LONG_TERM_MEMORY_MCP_TOOLS : []),
     ...(includeBotKnowledge ? BOT_KNOWLEDGE_MCP_TOOLS : []),
     ...(includeBotDelegation ? BOT_DELEGATION_MCP_TOOLS : []),
+    ...(includeSwarmBoard ? SWARM_BOARD_MCP_TOOLS : []),
+    ...(includeA2aRemote ? A2A_REMOTE_MCP_TOOLS : []),
   ];
 
   if (!deferSecondaryTools) {
@@ -806,6 +826,8 @@ export function selectMcpToolsForSession(input: {
       includeLongTermMemory,
       includeBotKnowledge,
       includeBotDelegation,
+      includeSwarmBoard,
+      includeA2aRemote,
       tools: canonicalAll,
       deferredTools: [],
       allTools: canonicalAll,
@@ -838,6 +860,8 @@ export function selectMcpToolsForSession(input: {
     includeLongTermMemory,
     includeBotKnowledge,
     includeBotDelegation,
+    includeSwarmBoard,
+    includeA2aRemote,
     tools,
     deferredTools: canonicalDeferred,
     allTools: canonicalAll,

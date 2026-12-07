@@ -197,6 +197,9 @@ export function registerOrchestrationHandlers(ctx: IpcHandlerContext): void {
   handleTrusted("terminal:writeRaw", (_ev, id: string, data: string) => {
     return terminalService.writeRaw(id, data);
   });
+  handleTrusted("terminal:resize", (_ev, id: string, cols: number, rows: number) => {
+    return terminalService.resize(id, cols, rows);
+  });
   handleTrusted("terminal:rename", (_ev, id: string, title: string) => {
     return terminalService.rename(id, title);
   });

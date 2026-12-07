@@ -36,10 +36,15 @@ export interface BackendAuthFlowEntry {
 }
 
 export interface AuthTerminalLauncher {
-  create: (opts: { cwd: string; title: string; env: Record<string, string> }) => {
-    id: string;
-    cwd: string;
-  };
+  create: (opts: { cwd: string; title: string; env: Record<string, string> }) =>
+    | {
+        id: string;
+        cwd: string;
+      }
+    | Promise<{
+        id: string;
+        cwd: string;
+      }>;
   onExit: (cb: (ev: { id: string; exitCode: number | null }) => void) => () => void;
 }
 
@@ -162,6 +167,7 @@ export interface TurnAccumulator {
   memoryAttributionBlockId?: string | null;
   speakerBotId?: string | null;
   speakerBotName?: string | null;
+  startedAt?: number;
   cancelled?: boolean;
   finalized?: boolean;
   cancelForceTimer?: ReturnType<typeof setTimeout>;

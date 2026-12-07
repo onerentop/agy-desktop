@@ -1,4 +1,5 @@
 import type {
+  AppUpdateStatus,
   CloseBehavior,
   NotificationKind,
   Session,
@@ -22,12 +23,16 @@ import type {
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { ExtensionsService } from "../extensionsService.ts";
 import type { FleetGovernorService } from "../fleet/fleetGovernorService.ts";
+import type { SwarmBoardService } from "../fleet/swarmBoardService.ts";
 import type { RustHostClient } from "../hostClient.ts";
 import type { HostIpcInvokeEvent, HostIpcMain, HostWindowLike } from "../hostPlatform.ts";
 import type { IssueTrackerService } from "../issueTrackerService.ts";
 import type { IssueTriggerService } from "../issueTriggerService.ts";
 import type { LanWebUiServer } from "../lanWebUiServer.ts";
+import type { McpInteractiveBridge } from "../mcp/mcpInteractiveBridge.ts";
+import type { McpOAuthService } from "../mcp/mcpOAuthService.ts";
 import type { McpRugPullGuard } from "../mcpRugPullGuard.ts";
+import type { A2aRemoteClient } from "../memory/a2aRemoteClient.ts";
 import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import type { OrchestratorService } from "../orchestratorService.ts";
 import type { PrAutoFixService } from "../prAutoFixService.ts";
@@ -36,9 +41,18 @@ import type { RemoteSshService } from "../remoteSshService.ts";
 import type { ReviewQueueService } from "../reviewQueueService.ts";
 import type { SchedulerService } from "../schedulerService.ts";
 import type { SecretStore } from "../secrets.ts";
+import type { CostGuardrailService } from "../security/costGuardrailService.ts";
 import { isAppRendererOrigin } from "../securityPolicy.ts";
 import type { TeamCoordinationService } from "../teamCoordinationService.ts";
+import type { OtelGenAiExporter } from "../telemetry/otelGenAiExporter.ts";
 import type { InteractiveTerminalService } from "../terminalService.ts";
+
+export interface DesktopAutoUpdaterPort {
+  getStatus: () => AppUpdateStatus;
+  checkNow: () => Promise<AppUpdateStatus>;
+  downloadAndInstall: () => Promise<AppUpdateStatus>;
+}
+
 import type { ThoughtTranslatorService } from "../thoughtTranslator.ts";
 import type { VaultSyncService } from "../vaultSyncService.ts";
 import type { VisualRenderStore } from "../visualRenderStore.ts";
@@ -84,6 +98,14 @@ export interface RegisterIpcHandlersDeps {
   teamCoordination: TeamCoordinationService;
   fleetGovernor?: FleetGovernorService;
   visualRenderStore?: VisualRenderStore;
+  costGuardrail?: CostGuardrailService;
+  otelExporter?: OtelGenAiExporter;
+  mcpOAuth?: McpOAuthService;
+  mcpInteractiveBridge?: McpInteractiveBridge;
+  a2aClient?: A2aRemoteClient;
+  swarmBoard?: SwarmBoardService;
+  autoUpdater?: DesktopAutoUpdaterPort;
+  openExternalUrl?: (url: string) => Promise<void>;
   diagnosticsLogger: DiagnosticsLogger;
   thoughtTranslator?: ThoughtTranslatorService;
   terminalService?: InteractiveTerminalService;
@@ -151,6 +173,14 @@ export interface IpcHandlerContext {
   teamCoordination: TeamCoordinationService;
   fleetGovernor?: FleetGovernorService;
   visualRenderStore?: VisualRenderStore;
+  costGuardrail?: CostGuardrailService;
+  otelExporter?: OtelGenAiExporter;
+  mcpOAuth?: McpOAuthService;
+  mcpInteractiveBridge?: McpInteractiveBridge;
+  a2aClient?: A2aRemoteClient;
+  swarmBoard?: SwarmBoardService;
+  autoUpdater?: DesktopAutoUpdaterPort;
+  openExternalUrl?: (url: string) => Promise<void>;
   diagnosticsLogger: DiagnosticsLogger;
   defaultDataDir: string;
   activeDataDir: string;

@@ -1,12 +1,16 @@
 import crypto from "node:crypto";
 import {
+  type AppUpdateStatus,
   type CustomSecretMeta,
+  DEFAULT_COST_GUARDRAIL_CONFIG,
   DEFAULT_SECURITY_PRIVACY_CONFIG,
   type PostSwarmMessageInput,
   type SecurityPrivacyConfig,
+  type TelemetryConfig,
 } from "@agy-desktop/shared";
 import type { ModelPricingSyncService } from "../agent/modelPricingSync.ts";
 import type { SwarmBoardService } from "../fleet/swarmBoardService.ts";
+import { probeSandboxCapabilities } from "../security/commandSandbox.ts";
 import {
   buildSecretPreview,
   CUSTOM_SECRET_KEY_PREFIX,
@@ -16,14 +20,50 @@ import {
 import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
 import type { IpcHandlerContext } from "./context.ts";
 
+function buildDefaultIdleUpdateStatus(): AppUpdateStatus {
+  return {
+    state: "idle",
+    currentVersion: "0.0.0",
+    latestVersion: null,
+    releaseUrl: null,
+    assetName: null,
+    assetDownloadUrl: null,
+    releaseNotes: null,
+    publishedAt: null,
+    downloadProgress: null,
+    downloadedFilePath: null,
+    checkedAt: null,
+    error: null,
+  };
+}
+
 export function registerSecurityAndPricingHandlers(
-  ctx: Pick<IpcHandlerContext, "handleTrusted" | "agent" | "secrets" | "recordAudit">,
+  ctx: Pick<
+    IpcHandlerContext,
+    | "handleTrusted"
+    | "agent"
+    | "secrets"
+    | "recordAudit"
+    | "costGuardrail"
+    | "otelExporter"
+    | "a2aClient"
+    | "autoUpdater"
+  >,
   deps: {
     swarmBoard: SwarmBoardService;
     pricingSync: ModelPricingSyncService;
   },
 ): void {
-  const { handleTrusted, agent, secrets, recordAudit } = ctx;
+  const {
+    handleTrusted,
+    agent,
+    secrets,
+    recordAudit,
+    costGuardrail,
+    otelExporter,
+    a2aClient,
+    autoUpdater,
+  } = ctx;
   const { swarmBoard, pricingSync } = deps;
 
   handleTrusted(
@@ -172,5 +212,97 @@ export function registerSecurityAndPricingHandlers(
 
   handleTrusted("pricing:getRates", (_ev, query?: string) => {
     return pricingSync.getRates(typeof query === "string" ? query : "");
+  });
+
+  handleTrusted("security:getSandboxStatus", () => {
+    return probeSandboxCapabilities();
+  });
+
+  handleTrusted("security:getCostGuardrailStatus", async () => {
+    if (costGuardrail) {
+      return await costGuardrail.getStatus();
+    }
+    const cfg = await agent.getConfig().catch(() => null);
+    const guardCfg = cfg?.costGuardrails ?? DEFAULT_COST_GUARDRAIL_CONFIG;
+    return {
+      enabled: guardCfg.enabled,
+      action: guardCfg.action,
+      dailySpentUsd: 0,
+      dailyBudgetUsd: guardCfg.dailyBudgetUsd,
+      dailyPercent: null,
+      sessionBudgetUsd: guardCfg.sessionBudgetUsd,
+      perBotDailyBudgetUsd: guardCfg.perBotDailyBudgetUsd,
+      maxTurnsPerAutoRun: guardCfg.maxTurnsPerAutoRun,
+      botSpentTodayUsd: {},
+      recentTrips: [],
+    };
+  });
+
+  handleTrusted("security:testTelemetry", async (_ev, override?: Partial<TelemetryConfig>) => {
+    if (!otelExporter) {
+      return {
+        ok: false,
+        status: null,
+        latencyMs: 0,
+        endpoint: override?.otlpEndpoint ?? "",
+        error: "OpenTelemetry exporter is not configured.",
+      };
+    }
+    return await otelExporter.testEndpoint(override);
+  });
+
+  handleTrusted("a2a:discover", async (_ev, url: string) => {
+    if (!a2aClient) {
+      return { ok: false, error: "Remote A2A client is not configured." };
+    }
+    try {
+      const discovered = await a2aClient.discoverAgent(typeof url === "string" ? url : "");
+      recordAudit("a2a", "a2a.discover", `Discovered remote A2A agent "${discovered.name}"`, {
+        url: discovered.url,
+        skillsCount: discovered.skills.length,
+      });
+      return { ok: true, agent: discovered };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  handleTrusted(
+    "a2a:invoke",
+    async (
+      _ev,
+      input: { url: string; agentName?: string; message: string; timeoutMs?: number },
+    ) => {
+      if (!a2aClient) {
+        return {
+          ok: false,
+          agentName: input?.agentName ?? "remote-a2a-agent",
+          agentUrl: input?.url ?? "",
+          text: "",
+          error: "Remote A2A client is not configured.",
+        };
+      }
+      const res = await a2aClient.invokeTask(input);
+      recordAudit(
+        "a2a",
+        "a2a.invoke",
+        `Invoked remote A2A agent "${res.agentName}": ${res.ok ? "ok" : "failed"}`,
+        { url: res.agentUrl, ok: res.ok, status: res.status ?? null },
+        res.ok ? "info" : "warn",
+      );
+      return res;
+    },
+  );
+
+  handleTrusted("updater:getStatus", () => {
+    return autoUpdater ? autoUpdater.getStatus() : buildDefaultIdleUpdateStatus();
+  });
+
+  handleTrusted("updater:checkNow", async () => {
+    return autoUpdater ? await autoUpdater.checkNow() : buildDefaultIdleUpdateStatus();
+  });
+
+  handleTrusted("updater:downloadAndInstall", async () => {
+    return autoUpdater ? await autoUpdater.downloadAndInstall() : buildDefaultIdleUpdateStatus();
   });
 }

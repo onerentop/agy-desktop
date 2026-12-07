@@ -4,6 +4,7 @@ import path from "node:path";
 import type {
   DistillSkillFromSessionInput,
   IssueTrackerProvider,
+  McpElicitationResponse,
   McpScope,
   McpTransport,
   PermissionMode,
@@ -23,6 +24,9 @@ export function registerExtensionsHandlers(ctx: IpcHandlerContext): void {
     extensions,
     scheduler,
     mcpRugPullGuard,
+    mcpOAuth,
+    mcpInteractiveBridge,
+    openExternalUrl,
     issueTriggerService,
     handleTrusted,
     recordAudit,
@@ -128,6 +132,58 @@ export function registerExtensionsHandlers(ctx: IpcHandlerContext): void {
       await agent.invalidateRuntimes();
     }
     return updated ?? updatedConfig;
+  });
+  handleTrusted("mcp:getOAuthStatus", (_ev, serverId: string) => {
+    const cleanId = typeof serverId === "string" ? serverId.trim() : "";
+    if (!mcpOAuth) {
+      return {
+        serverId: cleanId,
+        authorized: false,
+        expiresAt: null,
+        scope: null,
+        authorizationServer: null,
+        tokenEndpoint: null,
+        error: "MCP OAuth service is not configured.",
+      };
+    }
+    return mcpOAuth.getStatus(cleanId);
+  });
+  handleTrusted("mcp:startOAuth", async (_ev, serverId: string) => {
+    const cleanId = typeof serverId === "string" ? serverId.trim() : "";
+    if (!mcpOAuth) {
+      throw new Error("MCP OAuth service is not configured.");
+    }
+    const all = await host.call("mcp.list", {});
+    const target = all.find((s) => s.id === cleanId);
+    if (!target) {
+      throw new Error(`MCP server not found: ${cleanId}`);
+    }
+    const cfg = await agent.getConfig().catch(() => null);
+    const policy = cfg?.mcpServerPolicies?.[target.id];
+    const flow = await mcpOAuth.startAuthorizationFlow(target, policy, openExternalUrl);
+    recordAudit(
+      "mcp",
+      "mcp.oauth_start",
+      `Started OAuth 2.1 flow for MCP server "${target.name}" (authorized=${flow.status.authorized})`,
+      { serverId: target.id, authorized: flow.status.authorized },
+    );
+    return flow.status;
+  });
+  handleTrusted("mcp:revokeOAuth", async (_ev, serverId: string) => {
+    const cleanId = typeof serverId === "string" ? serverId.trim() : "";
+    if (!mcpOAuth || !cleanId) return { ok: false };
+    await mcpOAuth.revoke(cleanId);
+    recordAudit("mcp", "mcp.oauth_revoke", `Revoked OAuth token for MCP server ${cleanId}`, {
+      serverId: cleanId,
+    });
+    return { ok: true };
+  });
+  handleTrusted("mcp:respondElicitation", (_ev, response: McpElicitationResponse) => {
+    if (!mcpInteractiveBridge || !response?.requestId) {
+      return { ok: false };
+    }
+    const ok = mcpInteractiveBridge.respondElicitation(response);
+    return { ok };
   });
 
   // Skills

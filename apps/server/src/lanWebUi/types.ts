@@ -255,7 +255,7 @@ export interface LanWebUiDelegate {
           projectId?: string | null;
           sessionId?: string | null;
         },
-  ) => ManagedTerminalSummary;
+  ) => ManagedTerminalSummary | Promise<ManagedTerminalSummary>;
   getTerminalBuffer?: (
     id: string,
     options?: { sinceSeq?: number | null },

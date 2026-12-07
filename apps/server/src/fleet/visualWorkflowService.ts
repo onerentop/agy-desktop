@@ -6,9 +6,11 @@ import {
   VisualWorkflowSchema,
   type VisualWorkflowUpsertInput,
   type WorkflowEdge,
+  type WorkflowEdgeCondition,
   type WorkflowNode,
   type WorkflowNodeRunState,
   type WorkflowRunRecord,
+  type WorkflowRunTimelineEvent,
 } from "@agy-desktop/shared";
 
 const MAX_WORKFLOWS = 80;
@@ -146,12 +148,33 @@ export class VisualWorkflowService {
     return { ok: true };
   }
 
+  private appendTimeline(
+    run: WorkflowRunRecord,
+    nodeId: string,
+    label: string,
+    event: WorkflowRunTimelineEvent["event"],
+    detail?: string,
+  ): void {
+    if (!run.timeline) {
+      run.timeline = [];
+    }
+    const entry: WorkflowRunTimelineEvent = {
+      at: Date.now(),
+      nodeId,
+      label,
+      event,
+      ...(detail ? { detail } : {}),
+    };
+    run.timeline.push(entry);
+  }
+
   listRuns(workflowId?: string | null): WorkflowRunRecord[] {
     const filter = workflowId?.trim();
     const items = filter ? this.runs.filter((r) => r.workflowId === filter) : this.runs;
     return items.map((r) => ({
       ...r,
       nodeStates: { ...r.nodeStates },
+      timeline: [...(r.timeline ?? [])],
     }));
   }
 
@@ -163,11 +186,20 @@ export class VisualWorkflowService {
     this.cancelledRunIds.add(runId);
     run.status = "stopped";
     run.finishedAt = Date.now();
+    const wf = this.workflows.find((w) => w.id === run.workflowId);
+    const labelByNodeId = new Map<string, string>(wf?.nodes.map((n) => [n.id, n.label]) ?? []);
     const cancelTargets: string[] = [];
     for (const st of Object.values(run.nodeStates)) {
       if (st.status === "running" || st.status === "queued") {
         st.status = "stopped";
         st.finishedAt = Date.now();
+        this.appendTimeline(
+          run,
+          st.nodeId,
+          labelByNodeId.get(st.nodeId) ?? st.nodeId,
+          "stopped",
+          "运行被手动停止",
+        );
         if (st.sessionId) cancelTargets.push(st.sessionId);
       }
     }
@@ -196,6 +228,7 @@ export class VisualWorkflowService {
 
     const now = Date.now();
     const nodeStates: Record<string, WorkflowNodeRunState> = {};
+    const timeline: WorkflowRunTimelineEvent[] = [];
     for (const node of wf.nodes) {
       nodeStates[node.id] = {
         nodeId: node.id,
@@ -206,6 +239,12 @@ export class VisualWorkflowService {
         startedAt: null,
         finishedAt: null,
       };
+      timeline.push({
+        at: now,
+        nodeId: node.id,
+        label: node.label,
+        event: "queued",
+      });
     }
 
     const run: WorkflowRunRecord = {
@@ -215,6 +254,7 @@ export class VisualWorkflowService {
       goal,
       status: "running",
       nodeStates,
+      timeline,
       startedAt: now,
       finishedAt: null,
     };
@@ -225,7 +265,7 @@ export class VisualWorkflowService {
     this.deps.onWorkflowUpdated?.();
 
     void this.executeGraph(wf, run);
-    return { ...run, nodeStates: { ...run.nodeStates } };
+    return { ...run, nodeStates: { ...run.nodeStates }, timeline: [...timeline] };
   }
 
   /**
@@ -243,7 +283,9 @@ export class VisualWorkflowService {
     for (const wf of watchWorkflows) {
       const sourceNodes = wf.nodes.filter((n) => n.sessionId === input.sessionId);
       for (const src of sourceNodes) {
-        const outgoing = wf.edges.filter((e) => e.sourceId === src.id);
+        const outgoing = wf.edges.filter(
+          (e) => e.sourceId === src.id && (e.condition ?? "on_success") !== "on_failure",
+        );
         for (const edge of outgoing) {
           const targetNode = wf.nodes.find((n) => n.id === edge.targetId);
           if (!targetNode) continue;
@@ -290,6 +332,15 @@ export class VisualWorkflowService {
     const outputsByNode = new Map<string, string>();
     const completedNodes = new Set<string>();
     const failedNodes = new Set<string>();
+    const skippedNodes = new Set<string>();
+    const settledNodes = new Set<string>();
+
+    const isEdgeTriggered = (edge: WorkflowEdge): boolean => {
+      const cond: WorkflowEdgeCondition = edge.condition ?? "on_success";
+      if (cond === "on_success") return completedNodes.has(edge.sourceId);
+      if (cond === "on_failure") return failedNodes.has(edge.sourceId);
+      return completedNodes.has(edge.sourceId) || failedNodes.has(edge.sourceId);
+    };
 
     const runSingleNode = async (
       node: WorkflowNode,
@@ -299,103 +350,176 @@ export class VisualWorkflowService {
         instruction: string;
         output: string;
       }>,
+      maxRetries = 0,
     ): Promise<boolean> => {
       if (this.cancelledRunIds.has(run.id)) return false;
       const st = run.nodeStates[node.id];
       if (!st) return false;
+
+      const clampedRetries = Math.max(0, Math.min(3, Math.floor(maxRetries)));
       st.status = "running";
       st.startedAt = st.startedAt ?? Date.now();
+      this.appendTimeline(run, node.id, node.label, "started");
       this.deps.onWorkflowUpdated?.();
-      try {
-        const sessionId = await this.deps.resolveOrCreateSessionForNode(wf, node);
-        st.sessionId = sessionId;
-        if (node.sessionId !== sessionId) {
-          node.sessionId = sessionId;
-          this.saveToDisk();
-        }
-        const prompt = this.buildNodePrompt({ goal: run.goal, upstreamOutputs: upstream });
-        const result = await this.deps.runSessionPrompt({ sessionId, prompt });
-        if (this.cancelledRunIds.has(run.id) || result.status === "cancelled") {
+
+      let lastError = "节点执行失败";
+      for (let attempt = 0; attempt <= clampedRetries; attempt += 1) {
+        if (this.cancelledRunIds.has(run.id)) {
           st.status = "stopped";
           st.finishedAt = Date.now();
+          this.appendTimeline(run, node.id, node.label, "stopped", "运行已取消");
+          this.deps.onWorkflowUpdated?.();
           return false;
         }
-        if (result.status === "error") {
+        if (attempt > 0) {
+          this.appendTimeline(
+            run,
+            node.id,
+            node.label,
+            "retry",
+            `第 ${attempt}/${clampedRetries} 次重试：${lastError}`,
+          );
+          this.deps.onWorkflowUpdated?.();
+        }
+
+        try {
+          const sessionId = await this.deps.resolveOrCreateSessionForNode(wf, node);
+          st.sessionId = sessionId;
+          if (node.sessionId !== sessionId) {
+            node.sessionId = sessionId;
+            this.saveToDisk();
+          }
+          const prompt = this.buildNodePrompt({ goal: run.goal, upstreamOutputs: upstream });
+          const result = await this.deps.runSessionPrompt({ sessionId, prompt });
+          if (this.cancelledRunIds.has(run.id) || result.status === "cancelled") {
+            st.status = "stopped";
+            st.finishedAt = Date.now();
+            this.appendTimeline(run, node.id, node.label, "stopped", "会话已取消");
+            this.deps.onWorkflowUpdated?.();
+            return false;
+          }
+          if (result.status === "error") {
+            lastError = result.error ?? "节点执行失败";
+            if (attempt < clampedRetries) {
+              continue;
+            }
+            st.status = "failed";
+            st.error = lastError;
+            st.finishedAt = Date.now();
+            failedNodes.add(node.id);
+            settledNodes.add(node.id);
+            this.appendTimeline(run, node.id, node.label, "failed", lastError);
+            this.deps.onWorkflowUpdated?.();
+            return false;
+          }
+
+          st.roundsExecuted += 1;
+          st.status = "completed";
+          st.error = undefined;
+          st.outputPreview = result.outputText.trim().slice(0, MAX_OUTPUT_PREVIEW_CHARS);
+          st.finishedAt = Date.now();
+          outputsByNode.set(node.id, result.outputText.trim());
+          completedNodes.add(node.id);
+          settledNodes.add(node.id);
+          this.appendTimeline(run, node.id, node.label, "completed");
+          this.deps.onWorkflowUpdated?.();
+          return true;
+        } catch (err) {
+          lastError = err instanceof Error ? err.message : String(err);
+          if (attempt < clampedRetries) {
+            continue;
+          }
           st.status = "failed";
-          st.error = result.error ?? "节点执行失败";
+          st.error = lastError;
           st.finishedAt = Date.now();
           failedNodes.add(node.id);
+          settledNodes.add(node.id);
+          this.appendTimeline(run, node.id, node.label, "failed", lastError);
+          this.deps.onWorkflowUpdated?.();
           return false;
         }
-        st.roundsExecuted += 1;
-        st.status = "completed";
-        st.outputPreview = result.outputText.trim().slice(0, MAX_OUTPUT_PREVIEW_CHARS);
-        st.finishedAt = Date.now();
-        outputsByNode.set(node.id, result.outputText.trim());
-        completedNodes.add(node.id);
-        this.deps.onWorkflowUpdated?.();
-        return true;
-      } catch (err) {
-        st.status = "failed";
-        st.error = err instanceof Error ? err.message : String(err);
-        st.finishedAt = Date.now();
-        failedNodes.add(node.id);
-        this.deps.onWorkflowUpdated?.();
-        return false;
       }
+
+      return false;
     };
 
     try {
-      // Topological wave execution (supports sequential handoff, parallel broadcast, and fan-in merge)
+      // Topological wave execution (supports conditional edges, retries, parallel broadcast, and fan-in merge)
       const remaining = new Set<string>(wf.nodes.map((n) => n.id));
       let safetyIterations = 0;
-      while (remaining.size > 0 && safetyIterations < wf.nodes.length + 4) {
+      while (remaining.size > 0 && safetyIterations < wf.nodes.length * 2 + 4) {
         safetyIterations += 1;
         if (this.cancelledRunIds.has(run.id)) break;
 
-        const ready: WorkflowNode[] = [];
-        for (const nodeId of remaining) {
+        const ready: Array<{ node: WorkflowNode; activeEdges: WorkflowEdge[] }> = [];
+        let skippedThisWave = false;
+
+        for (const nodeId of [...remaining]) {
           const deps = incomingForward.get(nodeId) ?? [];
-          const allDepsDone = deps.every((e) => completedNodes.has(e.sourceId));
-          const anyDepFailed = deps.some((e) => failedNodes.has(e.sourceId));
-          if (anyDepFailed) {
-            const st = run.nodeStates[nodeId];
-            if (st) {
-              st.status = "failed";
-              st.error = "上游节点执行失败，已跳过";
-              st.finishedAt = Date.now();
-            }
-            failedNodes.add(nodeId);
-            remaining.delete(nodeId);
+          if (deps.length === 0) {
+            const node = nodeMap.get(nodeId);
+            if (node) ready.push({ node, activeEdges: [] });
             continue;
           }
-          if (allDepsDone) {
+
+          const allDepsSettled = deps.every((e) => settledNodes.has(e.sourceId));
+          if (!allDepsSettled) continue;
+
+          const activeEdges = deps.filter((e) => isEdgeTriggered(e));
+          if (activeEdges.length === 0) {
             const node = nodeMap.get(nodeId);
-            if (node) ready.push(node);
+            const st = run.nodeStates[nodeId];
+            if (st) {
+              st.status = "idle";
+              st.error = "入边条件未满足，已跳过";
+              st.finishedAt = Date.now();
+            }
+            skippedNodes.add(nodeId);
+            settledNodes.add(nodeId);
+            remaining.delete(nodeId);
+            skippedThisWave = true;
+            this.appendTimeline(run, nodeId, node?.label ?? nodeId, "skipped", "入边条件未满足");
+            continue;
           }
+
+          const node = nodeMap.get(nodeId);
+          if (node) ready.push({ node, activeEdges });
         }
 
         if (ready.length === 0) {
+          if (skippedThisWave) {
+            this.deps.onWorkflowUpdated?.();
+            continue;
+          }
           // Cycle or pure review_loop graph: start from leftmost unexecuted node
           const fallback = [...remaining]
             .map((id) => nodeMap.get(id))
             .filter((n): n is WorkflowNode => Boolean(n))
             .sort((a, b) => a.x - b.x)[0];
           if (!fallback) break;
-          ready.push(fallback);
+          ready.push({ node: fallback, activeEdges: [] });
         }
 
         await Promise.all(
-          ready.map(async (node) => {
+          ready.map(async ({ node, activeEdges }) => {
             remaining.delete(node.id);
-            const deps = incomingForward.get(node.id) ?? [];
-            const upstream = deps.map((edge) => ({
-              fromLabel: nodeMap.get(edge.sourceId)?.label ?? edge.sourceId,
-              relation: edge.relation,
-              instruction: edge.instruction,
-              output: outputsByNode.get(edge.sourceId) ?? "",
-            }));
-            await runSingleNode(node, upstream);
+            const maxRetries = activeEdges.reduce((max, e) => Math.max(max, e.maxRetries ?? 0), 0);
+            const upstream = activeEdges.map((edge) => {
+              const sourceOutput = outputsByNode.get(edge.sourceId) ?? "";
+              const sourceError = run.nodeStates[edge.sourceId]?.error ?? "";
+              const effectiveOutput =
+                sourceOutput ||
+                ((edge.condition ?? "on_success") === "on_failure" && sourceError
+                  ? `[上游节点执行失败] ${sourceError}`
+                  : "");
+              return {
+                fromLabel: nodeMap.get(edge.sourceId)?.label ?? edge.sourceId,
+                relation: edge.relation,
+                instruction: edge.instruction,
+                output: effectiveOutput,
+              };
+            });
+            await runSingleNode(node, upstream, maxRetries);
           }),
         );
       }
@@ -407,44 +531,63 @@ export class VisualWorkflowService {
         const tgtNode = nodeMap.get(rEdge.targetId);
         if (!srcNode || !tgtNode) continue;
         const maxRounds = Math.max(1, Math.min(6, rEdge.maxRounds || 2));
+        const edgeRetries = rEdge.maxRetries ?? 0;
         for (let round = 1; round <= maxRounds; round += 1) {
           if (this.cancelledRunIds.has(run.id)) break;
           const srcOut = outputsByNode.get(srcNode.id) ?? "";
           if (!srcOut) break;
-          const reviewed = await runSingleNode(tgtNode, [
-            {
-              fromLabel: `${srcNode.label}（第 ${round}/${maxRounds} 轮）`,
-              relation: "review_loop",
-              instruction:
-                rEdge.instruction ||
-                "请严格审查上述产出；若已通过请明确回复 LGTM / 审核通过，否则给出具体修改意见。",
-              output: srcOut,
-            },
-          ]);
+          const reviewed = await runSingleNode(
+            tgtNode,
+            [
+              {
+                fromLabel: `${srcNode.label}（第 ${round}/${maxRounds} 轮）`,
+                relation: "review_loop",
+                instruction:
+                  rEdge.instruction ||
+                  "请严格审查上述产出；若已通过请明确回复 LGTM / 审核通过，否则给出具体修改意见。",
+                output: srcOut,
+              },
+            ],
+            edgeRetries,
+          );
           if (!reviewed) break;
           const reviewOut = outputsByNode.get(tgtNode.id) ?? "";
           if (/\b(lgtm|approved)\b|审核通过|审查通过|无需修改/i.test(reviewOut)) {
             break;
           }
           if (round < maxRounds) {
-            const reworked = await runSingleNode(srcNode, [
-              {
-                fromLabel: `${tgtNode.label}（审阅意见 · 第 ${round} 轮）`,
-                relation: "review_loop",
-                instruction: "请根据审阅意见修正并输出更新后的最终版本。",
-                output: reviewOut,
-              },
-            ]);
+            const reworked = await runSingleNode(
+              srcNode,
+              [
+                {
+                  fromLabel: `${tgtNode.label}（审阅意见 · 第 ${round} 轮）`,
+                  relation: "review_loop",
+                  instruction: "请根据审阅意见修正并输出更新后的最终版本。",
+                  output: reviewOut,
+                },
+              ],
+              edgeRetries,
+            );
             if (!reworked) break;
           }
         }
       }
 
+      const unhandledFailed = [...failedNodes].filter(
+        (failedId) =>
+          !forwardEdges.some(
+            (e) =>
+              e.sourceId === failedId &&
+              (e.condition ?? "on_success") === "on_failure" &&
+              completedNodes.has(e.targetId),
+          ),
+      );
+
       if (this.cancelledRunIds.has(run.id)) {
         run.status = "stopped";
-      } else if (failedNodes.size > 0) {
+      } else if (unhandledFailed.length > 0) {
         run.status = "failed";
-        run.error = `${failedNodes.size} 个节点执行失败`;
+        run.error = `${unhandledFailed.length} 个节点执行失败`;
       } else {
         run.status = "completed";
       }

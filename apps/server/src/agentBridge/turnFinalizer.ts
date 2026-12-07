@@ -13,6 +13,9 @@ import type { RustHostClient } from "../hostClient.ts";
 import { runLifecycleHooks } from "../lifecycleHooksService.ts";
 import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import { inferModeRunStage, resolvePostTurnModeRunAction } from "../promptContext.ts";
+import type { CostGuardrailService } from "../security/costGuardrailService.ts";
+import type { OtelGenAiExporter } from "../telemetry/otelGenAiExporter.ts";
+import { recordTurnEnterpriseTelemetry } from "./turnEnterpriseHooks.ts";
 
 export interface TurnFinalizerDeps {
   host: RustHostClient;
@@ -66,6 +69,8 @@ export interface TurnFinalizerDeps {
   refineAutoTitleAsync: (acc: TurnAccumulator) => Promise<void>;
   executeTurn: (input: SendPromptInput) => Promise<{ turnId: string }>;
   getLongTermMemoryService?: () => LongTermMemoryService | null;
+  getCostGuardrailService?: () => CostGuardrailService | null;
+  getOtelExporter?: () => OtelGenAiExporter | null;
 }
 
 function estimateFallbackTokens(text: string): number {
@@ -181,6 +186,19 @@ export async function finalizeTurnExecution(
       activeDecodeMs: totalActiveDecodeMs > 0 ? totalActiveDecodeMs : null,
     })
     .catch(() => {});
+
+  recordTurnEnterpriseTelemetry({
+    costGuardrail: deps.getCostGuardrailService?.() ?? null,
+    otelExporter: deps.getOtelExporter?.() ?? null,
+    cfg: deps.getCachedConfig(),
+    acc,
+    status,
+    errorMessage,
+    stopReason,
+    inputTokens: totalInputTokens,
+    outputTokens: finalOutputTokens,
+    cachedReadTokens: totalCachedReadTokens,
+  });
 
   // Emit turn_completed STRICTLY AFTER all blocks and turn.finish are committed to SQLite
   // so renderer refreshActiveTranscript() never observes a stale status="running" turn.

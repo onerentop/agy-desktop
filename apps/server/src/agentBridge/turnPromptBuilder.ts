@@ -56,6 +56,7 @@ import { buildSessionHandoffContext } from "../sessionContextHandoff.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import { buildBotPersonaPromptBlock } from "./botTurnHelpers.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
+import { resolveDifficultyRoutedModel } from "./turnEnterpriseHooks.ts";
 
 const appliedBotStaticBySession = new Map<string, string>();
 
@@ -85,6 +86,7 @@ export interface ConfigureModelAndOrchestratorParams {
   resolveRealModelTarget: (
     ...args: Parameters<ModelCatalogService["resolveRealModelTarget"]>
   ) => ReturnType<ModelCatalogService["resolveRealModelTarget"]>;
+  promptText?: string;
 }
 
 export async function configureModelAndOrchestrator(
@@ -114,6 +116,7 @@ export async function configureModelAndOrchestrator(
     vault,
     prewarmController,
     resolveRealModelTarget,
+    promptText,
   } = params;
 
   const subagentModelCompatible = Boolean(
@@ -193,13 +196,6 @@ export async function configureModelAndOrchestrator(
       ? acc.orchestratorState?.plannerBackend.kind === "antigravity"
       : isAntigravityBackend;
 
-  const desiredModel =
-    orchestratorModeEnabled && orchPair ? orchPair.planner.modelId : realModelTarget.modelId;
-
-  if (desiredModel && desiredModel.trim().length > 0 && desiredModel !== runtime.currentModel) {
-    await runtime.setModel(desiredModel).catch(() => {});
-  }
-  acc.modelId = runtime.currentModel ?? (desiredModel || acc.modelId);
   const discoveredModels =
     runtime.availableModels.length > 0 ? runtime.availableModels : (started?.models ?? []);
   const modelCatalog = isActiveStageAgy
@@ -207,6 +203,28 @@ export async function configureModelAndOrchestrator(
       ? mergeNormalizedModelCatalog(discoveredModels, cfg.cachedModels)
       : cfg.cachedModels.map(normalizeModelOption)
     : discoveredModels.map(normalizeModelOption);
+
+  let desiredModel =
+    orchestratorModeEnabled && orchPair ? orchPair.planner.modelId : realModelTarget.modelId;
+  let difficultyRoutedThought: string | null = null;
+  if (!orchestratorModeEnabled && !activeSubagent) {
+    const routed = resolveDifficultyRoutedModel({
+      cfg,
+      session,
+      effectiveModelId: desiredModel,
+      promptText,
+      availableModels: modelCatalog,
+    });
+    if (routed) {
+      desiredModel = routed.modelId;
+      difficultyRoutedThought = routed.thoughtLevel;
+    }
+  }
+
+  if (desiredModel && desiredModel.trim().length > 0 && desiredModel !== runtime.currentModel) {
+    await runtime.setModel(desiredModel).catch(() => {});
+  }
+  acc.modelId = runtime.currentModel ?? (desiredModel || acc.modelId);
   const activeModelObj = modelCatalog.find((m) => m.id === (runtime.currentModel ?? desiredModel));
   const isActiveOrch = isCloudOrchestratorModel(
     activeModelObj ?? runtime.currentModel ?? desiredModel,
@@ -234,13 +252,15 @@ export async function configureModelAndOrchestrator(
         ? realModelTarget.thoughtLevel
         : isActiveOrch
           ? null
-          : isActiveStageAgy
-            ? (resolveModelThought(activeSubagent?.thoughtLevel) ??
-              resolveModelThought(session.thoughtLevel) ??
-              resolveModelThought(cfg.defaultThoughtLevel) ??
-              balancedDefaultThought)
-            : (resolveModelThought(activeSubagent?.thoughtLevel) ??
-              resolveModelThought(session.thoughtLevel));
+          : difficultyRoutedThought
+            ? resolveModelThought(difficultyRoutedThought)
+            : isActiveStageAgy
+              ? (resolveModelThought(activeSubagent?.thoughtLevel) ??
+                resolveModelThought(session.thoughtLevel) ??
+                resolveModelThought(cfg.defaultThoughtLevel) ??
+                balancedDefaultThought)
+              : (resolveModelThought(activeSubagent?.thoughtLevel) ??
+                resolveModelThought(session.thoughtLevel));
   if (!isActiveOrch && desiredThought && desiredThought !== runtime.currentThought) {
     await runtime.setThoughtLevel(desiredThought).catch(() => {});
     if (

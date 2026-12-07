@@ -34,7 +34,6 @@ import type { PendingBackendHandoffEntry, TurnAccumulator } from "../agent/types
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { ExtensionsService } from "../extensionsService.ts";
 import type { RustHostClient } from "../hostClient.ts";
-import { formatBotKnowledgeBlock, searchBotKnowledge } from "../memory/botKnowledgeService.ts";
 import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
 import {
   deriveCleanAutoTitle,
@@ -44,6 +43,7 @@ import {
   resolveGlobalSystemPrompt,
 } from "../promptContext.ts";
 import type { SecretStore } from "../secrets.ts";
+import type { CostGuardrailService } from "../security/costGuardrailService.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import {
   composeSessionSystemPromptAppend,
@@ -55,6 +55,11 @@ import {
 } from "./botTurnHelpers.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
 import type { ToolImageApprovalTracker } from "./toolImageApproval.ts";
+import {
+  composeCombinedDynamicRecall,
+  enforceCostGuardrailBeforeTurn,
+  finalizeUnexpectedTurnError,
+} from "./turnEnterpriseHooks.ts";
 import {
   dispatchPromptAndWaitWithSteers,
   type PromptTurnResult,
@@ -89,6 +94,7 @@ export interface TurnExecutionRunnerDeps {
   >;
   getBuiltInMcpServers?: (sessionId: string) => AcpMcpServerInput[];
   getLongTermMemoryService?: () => LongTermMemoryService | null;
+  getCostGuardrailService?: () => CostGuardrailService | null;
   onRebindPrewarmSession?: (fromSessionId: string, toSessionId: string) => void;
   onRunningChanged?: () => void;
   hasPendingSyncChildren?: (parentSessionId: string) => boolean;
@@ -305,6 +311,12 @@ export class TurnExecutionRunner {
         cfg,
         opts?.overrideBotId,
       );
+      await enforceCostGuardrailBeforeTurn({
+        costGuardrail: deps.getCostGuardrailService?.() ?? null,
+        host: deps.host,
+        sessionId: session.id,
+        botId: session.botId ?? null,
+      });
 
       const sessionBackend = await deps.vault.resolveSessionBackendConfig(session, cfg);
       const isAntigravityBackend = sessionBackend.kind === "antigravity";
@@ -519,6 +531,7 @@ export class TurnExecutionRunner {
         modelId:
           sanitizedSessionModelId ??
           (allowGlobalDefaultModel ? (cfg.defaultModelId ?? null) : null),
+        startedAt: Date.now(),
         projectPath: effectiveWorkspacePath,
         preTreeOid: null,
         preTreeOidPromise: null,
@@ -992,23 +1005,15 @@ export class TurnExecutionRunner {
             vault: deps.vault,
             prewarmController: deps.prewarmController,
             resolveRealModelTarget: deps.resolveRealModelTarget,
+            promptText: input.text,
           });
 
           const activeBotForKnowledge = longTermMemoryPayload?.botProfile ?? activeBot;
-          const knowledgeBlock =
-            activeBotForKnowledge && (activeBotForKnowledge.knowledgePaths?.length ?? 0) > 0
-              ? formatBotKnowledgeBlock(
-                  searchBotKnowledge(activeBotForKnowledge.knowledgePaths, input.text, {
-                    limit: 4,
-                  }),
-                )
-              : "";
-          const combinedDynamicRecall = [
-            longTermMemoryPayload?.dynamicRecallBlock ?? "",
-            knowledgeBlock,
-          ]
-            .filter((part) => part.trim().length > 0)
-            .join("\n\n");
+          const combinedDynamicRecall = composeCombinedDynamicRecall(
+            longTermMemoryPayload?.dynamicRecallBlock,
+            activeBotForKnowledge?.knowledgePaths,
+            input.text,
+          );
 
           const { initialPromptToSend, effectiveCompactionSummary } = await buildTurnInitialPrompt({
             acc,
@@ -1160,22 +1165,13 @@ export class TurnExecutionRunner {
             res.stopReason,
           );
         } catch (err) {
-          if (acc.finalized) return;
-          const message = err instanceof Error ? err.message : String(err);
-          deps.logger?.log(
-            "acp",
-            "error",
-            `Turn ${turn.id} error (session=${session.id}): ${message}`,
-          );
-          deps.emitEvent({ type: "error", sessionId: input.sessionId, message });
-          await deps.host.call("transcript.appendBlock", {
+          await finalizeUnexpectedTurnError({
+            acc,
+            err,
             sessionId: input.sessionId,
             turnId: turn.id,
-            role: "system",
-            kind: "text",
-            payload: { text: `Error: ${message}`, isError: true },
+            ...deps,
           });
-          await deps.finalizeTurn(acc, "error", message, "error");
         }
       })();
 

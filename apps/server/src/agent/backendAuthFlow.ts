@@ -369,7 +369,7 @@ export class BackendAuthController {
       };
       const authLauncher = this.ctx.getAuthTerminalLauncher();
       if (authLauncher) {
-        const term = authLauncher.create({
+        const term = await authLauncher.create({
           cwd: authEnv.cwd,
           title: `Auth: ${authEnv.label}`,
           env: mergedEnv,

@@ -444,6 +444,14 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     computerUse,
     teamCoordination,
     visualRenderStore,
+    costGuardrail: deps.costGuardrail,
+    otelExporter: deps.otelExporter,
+    mcpOAuth: deps.mcpOAuth,
+    mcpInteractiveBridge: deps.mcpInteractiveBridge,
+    a2aClient: deps.a2aClient,
+    swarmBoard: deps.swarmBoard,
+    autoUpdater: deps.autoUpdater,
+    openExternalUrl: deps.openExternalUrl,
     diagnosticsLogger,
     defaultDataDir,
     activeDataDir,
@@ -508,9 +516,11 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   if (effectiveFleetGovernor) {
     registerFleetHandlers(ctx, effectiveFleetGovernor);
   }
-  const swarmBoard = new SwarmBoardService({
-    persistPath: path.join(activeDataDir, "swarm-board.json"),
-  });
+  const swarmBoard =
+    deps.swarmBoard ??
+    new SwarmBoardService({
+      persistPath: path.join(activeDataDir, "swarm-board.json"),
+    });
   const pricingSync = new ModelPricingSyncService({ userDataDir: activeDataDir });
   registerSecurityAndPricingHandlers(ctx, { swarmBoard, pricingSync });
 

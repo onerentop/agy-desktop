@@ -13,6 +13,7 @@ import { fileURLToPath } from "node:url";
 import { mergeBackendConfigs } from "@agy-desktop/antigravity-acp";
 import {
   type AcpNormalizedEvent,
+  DEFAULT_COMMAND_SANDBOX_CONFIG,
   type ModelOption,
   resolveBackendModelCatalog,
 } from "@agy-desktop/shared";
@@ -26,6 +27,7 @@ import type {
   DesktopPreviewManagerPort,
 } from "./desktopHostPorts.ts";
 import { DiagnosticsLogger } from "./diagnosticsLogger.ts";
+import { createEnterpriseServices } from "./enterpriseServicesFactory.ts";
 import { ExtensionsService } from "./extensionsService.ts";
 import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
 import { createHeadlessBuiltInMcpServer } from "./headlessBuiltInMcp.ts";
@@ -463,6 +465,9 @@ export async function startHeadlessServer(
     onPortDetected: (payload) => {
       lanWebUiServer?.broadcastControlPlaneEvent("terminal:portDetected", payload);
     },
+    ptyHost: hostClient,
+    getSandboxConfig: async () =>
+      (await agentBridge.getConfig()).commandSandbox ?? DEFAULT_COMMAND_SANDBOX_CONFIG,
   });
 
   const resolveProjectRootPath = async (projectId: string): Promise<string | null> => {
@@ -988,6 +993,15 @@ export async function startHeadlessServer(
     visualRenderStore,
     logger: diagnosticsLogger,
   });
+  const enterpriseServices = createEnterpriseServices({
+    userDataDir: dataDir,
+    secrets,
+    agent: agentBridge,
+    builtInBrowserMcp: builtInMcpServer,
+    onElicitation: (request) => {
+      lanWebUiServer?.broadcastControlPlaneEvent("mcp:elicitation", request);
+    },
+  });
 
   const ipcHandles = registerIpcHandlers({
     bindElectronIpc: false,
@@ -1011,6 +1025,7 @@ export async function startHeadlessServer(
     teamCoordination: teamCoordinationService,
     fleetGovernor,
     visualRenderStore,
+    ...enterpriseServices,
     diagnosticsLogger,
     terminalService,
     defaultDataDir: dataDir,
@@ -1062,29 +1077,21 @@ export async function startHeadlessServer(
   const stop = async (): Promise<void> => {
     if (stopPromise) return stopPromise;
     stopPromise = (async () => {
-      try {
-        disposeFleetGovernor();
-      } catch {
-        // ignore
-      }
-      try {
-        ipcHandles.dispose();
-      } catch {
-        // ignore
-      }
-      try {
-        schedulerService.stop();
-      } catch {
-        // ignore
-      }
+      const safeRun = (fn: () => void) => {
+        try {
+          fn();
+        } catch {
+          // ignore shutdown errors
+        }
+      };
+      safeRun(() => enterpriseServices.dispose());
+      safeRun(() => disposeFleetGovernor());
+      safeRun(() => ipcHandles.dispose());
+      safeRun(() => schedulerService.stop());
       await lanWebUiServer?.stop().catch(() => {});
       await builtInMcpServer?.stop().catch(() => {});
       await agentBridge.shutdown().catch(() => {});
-      try {
-        terminalService.disposeAll();
-      } catch {
-        // ignore
-      }
+      safeRun(() => terminalService.disposeAll());
       await hostClient.stop().catch(() => {});
       await secrets.flush().catch(() => {});
     })();
@@ -1110,23 +1117,18 @@ export async function startHeadlessServer(
 function isExecutedAsMainModule(): boolean {
   const entryArg = process.argv[1];
   if (!entryArg) return false;
-  try {
-    const currentFile = fs.realpathSync(fileURLToPath(import.meta.url));
-    const invokedFile = fs.realpathSync(path.resolve(entryArg));
-    return process.platform === "win32"
-      ? currentFile.toLowerCase() === invokedFile.toLowerCase()
-      : currentFile === invokedFile;
-  } catch {
+  const resolveSafe = (p: string) => {
     try {
-      const currentFile = path.resolve(fileURLToPath(import.meta.url));
-      const invokedFile = path.resolve(entryArg);
-      return process.platform === "win32"
-        ? currentFile.toLowerCase() === invokedFile.toLowerCase()
-        : currentFile === invokedFile;
+      return fs.realpathSync(p);
     } catch {
-      return false;
+      return path.resolve(p);
     }
-  }
+  };
+  const currentFile = resolveSafe(fileURLToPath(import.meta.url));
+  const invokedFile = resolveSafe(path.resolve(entryArg));
+  return process.platform === "win32"
+    ? currentFile.toLowerCase() === invokedFile.toLowerCase()
+    : currentFile === invokedFile;
 }
 
 async function runCli(): Promise<void> {

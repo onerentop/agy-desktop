@@ -305,6 +305,40 @@ export function registerRemoteHandlers(ctx: IpcHandlerContext): void {
       return proj;
     },
   );
+  handleTrusted(
+    "remoteHosts:writeFile",
+    async (_ev, input: { id?: string; hostId?: string; remotePath: string; content: string }) => {
+      const targetId = (input?.id ?? input?.hostId ?? "").trim();
+      const res = await remoteSsh.writeRemoteFile(
+        targetId,
+        input?.remotePath ?? "",
+        input?.content ?? "",
+      );
+      recordAudit(
+        "remote",
+        "remote.write_file",
+        `Wrote remote file "${input?.remotePath ?? ""}" on host ${targetId}: ${res.ok ? "ok" : "failed"}`,
+        { hostId: targetId, remotePath: input?.remotePath ?? "", ok: res.ok },
+        res.ok ? "info" : "warn",
+      );
+      return res;
+    },
+  );
+  handleTrusted(
+    "remoteHosts:bootstrapServer",
+    async (_ev, input: { id?: string; hostId?: string; port?: number }) => {
+      const targetId = (input?.id ?? input?.hostId ?? "").trim();
+      const res = await remoteSsh.bootstrapRemoteAgyServer(targetId, { port: input?.port });
+      recordAudit(
+        "remote",
+        "remote.bootstrap_server",
+        `Bootstrapped remote agy-server on host ${targetId}: ${res.ok ? "ok" : "failed"}`,
+        { hostId: targetId, port: input?.port ?? null, ok: res.ok, endpoint: res.endpoint ?? null },
+        res.ok ? "info" : "warn",
+      );
+      return res;
+    },
+  );
 
   // Unified Two-Way IM Bot Gateway
   handleTrusted("bots:getConfig", (_ev) => {

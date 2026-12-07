@@ -81,6 +81,8 @@ import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
 import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { SecretStore } from "./secrets.ts";
+import type { CostGuardrailService } from "./security/costGuardrailService.ts";
+import type { OtelGenAiExporter } from "./telemetry/otelGenAiExporter.ts";
 
 export type { TurnRecoveryContext, TurnUsageAccumulatorTarget };
 export {
@@ -167,6 +169,8 @@ export class AgentBridge {
   private readonly authFlowsByBackend = new Map<string, BackendAuthFlowEntry>();
   private authTerminalLauncher: AuthTerminalLauncher | null = null;
   private longTermMemoryService: LongTermMemoryService | null = null;
+  private costGuardrailService: CostGuardrailService | null = null;
+  private otelExporter: OtelGenAiExporter | null = null;
   private readonly probeGraceWaiters = new Map<string, () => void>();
   private readonly accountTierByProfile = new Map<string, AcpAccountTier>();
   private readonly officialQuotaByProfile = new Map<string, OfficialQuotaSnapshot>();
@@ -511,6 +515,7 @@ export class AgentBridge {
       turnCompletionWaiters: this.turnCompletionWaiters,
       getBuiltInMcpServers: options.getBuiltInMcpServers,
       getLongTermMemoryService: () => this.longTermMemoryService,
+      getCostGuardrailService: () => this.costGuardrailService,
       onRebindPrewarmSession: options.onRebindPrewarmSession,
       onRunningChanged: this.onRunningChanged,
       hasPendingSyncChildren: options.hasPendingSyncChildren,
@@ -556,13 +561,15 @@ export class AgentBridge {
     this.longTermMemoryService = service;
   }
 
-  setAuthTerminalLauncher(launcher: {
-    create: (opts: { cwd: string; title: string; env: Record<string, string> }) => {
-      id: string;
-      cwd: string;
-    };
-    onExit: (cb: (ev: { id: string; exitCode: number | null }) => void) => () => void;
-  }): void {
+  setCostGuardrailService(service: CostGuardrailService | null): void {
+    this.costGuardrailService = service;
+  }
+
+  setOtelExporter(exporter: OtelGenAiExporter | null): void {
+    this.otelExporter = exporter;
+  }
+
+  setAuthTerminalLauncher(launcher: AuthTerminalLauncher): void {
     this.authTerminalLauncher = launcher;
   }
 
@@ -1071,6 +1078,8 @@ export class AgentBridge {
         refineAutoTitleAsync: (targetAcc) => this.compactionService.refineAutoTitleAsync(targetAcc),
         executeTurn: (input) => this.turnRunner.executeTurn(input),
         getLongTermMemoryService: () => this.longTermMemoryService,
+        getCostGuardrailService: () => this.costGuardrailService,
+        getOtelExporter: () => this.otelExporter,
       },
       acc,
       status,

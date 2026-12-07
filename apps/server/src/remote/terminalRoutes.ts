@@ -93,7 +93,7 @@ export async function handleTerminalRoutes(ctx: RemoteRouteContext): Promise<boo
       safeCwd = resolved;
     }
     const hasMeta = title !== null || projectId !== null || sessionId !== null;
-    const created = ctx.delegate.createTerminal(
+    const created = await ctx.delegate.createTerminal(
       hasMeta ? { cwd: safeCwd ?? null, title, projectId, sessionId } : safeCwd,
     );
     ctx.delegate.onAudit?.(

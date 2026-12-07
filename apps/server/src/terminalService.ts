@@ -3,21 +3,24 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import type { DetectedTerminalPort, ManagedTerminalSummary } from "@agy-desktop/shared";
+import type {
+  CommandSandboxConfig,
+  DetectedTerminalPort,
+  ManagedTerminalSummary,
+} from "@agy-desktop/shared";
+import type { RustHostClient } from "./hostClient.ts";
+import { wrapCommandForSandbox } from "./security/commandSandbox.ts";
+
+const PTY_POLL_INTERVAL_MS = 45;
 
 const MAX_BUFFER_CHARS = 120_000;
-const STRIPPED_TERMINAL_ENV_KEYS = new Set([
-  "ELECTRON_RUN_AS_NODE",
-  "CHROME_CRASHPAD_PIPE_NAME",
-]);
+const STRIPPED_TERMINAL_ENV_KEYS = new Set(["ELECTRON_RUN_AS_NODE", "CHROME_CRASHPAD_PIPE_NAME"]);
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ANSI escape codes for port scanning
 const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
 const LOCAL_DEV_URL_RE =
   /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
 
-export function extractLocalDevServerUrls(
-  chunk: string,
-): Array<{ port: number; url: string }> {
+export function extractLocalDevServerUrls(chunk: string): Array<{ port: number; url: string }> {
   if (!chunk) return [];
   const clean = chunk.replace(ANSI_ESCAPE_RE, "");
   const found: Array<{ port: number; url: string }> = [];
@@ -64,6 +67,7 @@ export interface TerminalSessionSummary extends ManagedTerminalSummary {
   baseSeq?: number;
   chunks?: Array<{ seq: number; data: string }>;
   detectedPorts: number[];
+  isPty: boolean;
 }
 
 interface ManagedTerminal {
@@ -73,7 +77,10 @@ interface ManagedTerminal {
   title: string | null;
   projectId: string | null;
   sessionId: string | null;
-  child: ChildProcessWithoutNullStreams;
+  child: ChildProcessWithoutNullStreams | null;
+  isPty: boolean;
+  ptyPollTimer: ReturnType<typeof setInterval> | null;
+  ptyPollInFlight: boolean;
   running: boolean;
   exitCode: number | null;
   startedAt: number;
@@ -108,15 +115,21 @@ export class InteractiveTerminalService {
   private readonly onDataCallback: (event: { id: string; chunk: string; seq: number }) => void;
   private readonly onExitCallback: (event: { id: string; exitCode: number | null }) => void;
   private readonly onPortDetectedCallback?: (event: DetectedTerminalPort) => void;
+  private readonly ptyHost?: RustHostClient;
+  private readonly getSandboxConfig?: () => Promise<CommandSandboxConfig>;
 
   constructor(callbacks: {
     onData: (event: { id: string; chunk: string; seq: number }) => void;
     onExit: (event: { id: string; exitCode: number | null }) => void;
     onPortDetected?: (event: DetectedTerminalPort) => void;
+    ptyHost?: RustHostClient;
+    getSandboxConfig?: () => Promise<CommandSandboxConfig>;
   }) {
     this.onDataCallback = callbacks.onData;
     this.onExitCallback = callbacks.onExit;
     this.onPortDetectedCallback = callbacks.onPortDetected;
+    this.ptyHost = callbacks.ptyHost;
+    this.getSandboxConfig = callbacks.getSandboxConfig;
   }
 
   private listDetectedPortsForTerminal(terminalId: string): number[] {
@@ -146,6 +159,7 @@ export class InteractiveTerminalService {
       exitCode: t.exitCode,
       seq: t.seq,
       detectedPorts: this.listDetectedPortsForTerminal(t.id),
+      isPty: t.isPty,
     };
   }
 
@@ -236,7 +250,36 @@ export class InteractiveTerminalService {
     this.onDataCallback({ id: entry.id, chunk, seq: entry.seq });
   }
 
-  create(input?: string | null | CreateTerminalOptions): TerminalSessionSummary {
+  private handleTextChunk(entry: ManagedTerminal, chunk: string): void {
+    if (!chunk) return;
+    this.appendChunkAndEmit(entry, chunk);
+    const urls = extractLocalDevServerUrls(chunk);
+    for (const found of urls) {
+      const key = `${entry.id}:${found.port}`;
+      const prev = this.detectedPorts.get(key);
+      const now = Date.now();
+      if (!prev || prev.url !== found.url || now - prev.detectedAt > 5_000) {
+        const detected: DetectedTerminalPort = {
+          terminalId: entry.id,
+          port: found.port,
+          url: found.url,
+          cwd: entry.cwd,
+          detectedAt: now,
+        };
+        this.detectedPorts.set(key, detected);
+        this.onPortDetectedCallback?.(detected);
+      }
+    }
+  }
+
+  private stopPtyPoller(entry: ManagedTerminal): void {
+    if (entry.ptyPollTimer) {
+      clearInterval(entry.ptyPollTimer);
+      entry.ptyPollTimer = null;
+    }
+  }
+
+  async create(input?: string | null | CreateTerminalOptions): Promise<TerminalSessionSummary> {
     const opts: CreateTerminalOptions =
       typeof input === "string" || input == null ? { cwd: input ?? null } : input;
     const rawCwd = typeof opts.cwd === "string" ? opts.cwd.trim() : "";
@@ -272,14 +315,116 @@ export class InteractiveTerminalService {
       }
     }
 
-    const child = spawn(command, args, {
+    let finalCommand = command;
+    let finalArgs = args;
+    let finalEnv = spawnEnv;
+    let sandboxBackend = "none";
+
+    if (this.getSandboxConfig) {
+      const sandboxCfg = await this.getSandboxConfig().catch(() => null);
+      if (sandboxCfg && sandboxCfg.mode !== "off") {
+        const wrapped = wrapCommandForSandbox({
+          command,
+          args,
+          cwd: resolvedCwd,
+          env: spawnEnv,
+          config: sandboxCfg,
+        });
+        if (!wrapped.ok) {
+          throw new Error(wrapped.error ?? "Command sandbox failed to wrap terminal shell.");
+        }
+        finalCommand = wrapped.command;
+        finalArgs = wrapped.args;
+        finalEnv = wrapped.env;
+        sandboxBackend = wrapped.backend;
+      }
+    }
+
+    const initialBanner = `[${label}] ${resolvedCwd}\n`;
+
+    // Prefer native Rust PTY when available and not wrapped in Docker
+    if (this.ptyHost && sandboxBackend !== "docker") {
+      try {
+        const ptyResult = await this.ptyHost.call("pty.create", {
+          id,
+          shell: finalCommand,
+          args: finalArgs,
+          cwd: resolvedCwd,
+          cols: 120,
+          rows: 32,
+          env: finalEnv,
+        });
+        const entry: ManagedTerminal = {
+          id,
+          cwd: resolvedCwd,
+          shell: ptyResult.shell || label,
+          title: resolvedTitle,
+          projectId: resolvedProjectId,
+          sessionId: resolvedSessionId,
+          child: null,
+          isPty: Boolean(ptyResult.isPty),
+          ptyPollTimer: null,
+          ptyPollInFlight: false,
+          running: true,
+          exitCode: null,
+          startedAt: Date.now(),
+          buffer: initialBanner,
+          seq: 1,
+          baseSeq: 0,
+          chunks: [{ seq: 1, data: initialBanner }],
+          chunksChars: initialBanner.length,
+        };
+        this.terminals.set(id, entry);
+
+        const ptyHost = this.ptyHost;
+        entry.ptyPollTimer = setInterval(() => {
+          if (!entry.running || entry.ptyPollInFlight) return;
+          entry.ptyPollInFlight = true;
+          void ptyHost
+            .call("pty.read", { id })
+            .then((res) => {
+              if (res.chunk) {
+                this.handleTextChunk(entry, res.chunk);
+              }
+              if (!res.running && entry.running) {
+                entry.running = false;
+                entry.exitCode = res.exitCode;
+                this.stopPtyPoller(entry);
+                this.clearDetectedPortsForTerminal(id);
+                const footer = `\n[Process exited with code ${String(res.exitCode ?? 0)}]\n`;
+                this.appendChunkAndEmit(entry, footer);
+                this.onExitCallback({ id, exitCode: res.exitCode });
+              }
+            })
+            .catch(() => {
+              // Ignore transient poll errors; exit will be handled on next read or close
+            })
+            .finally(() => {
+              entry.ptyPollInFlight = false;
+            });
+        }, PTY_POLL_INTERVAL_MS);
+        entry.ptyPollTimer.unref?.();
+
+        if (typeof opts.initialCommand === "string" && opts.initialCommand.trim()) {
+          const initLine = opts.initialCommand.endsWith("\n")
+            ? opts.initialCommand
+            : `${opts.initialCommand}\n`;
+          void ptyHost.call("pty.write", { id, data: initLine }).catch(() => {});
+        }
+
+        return this.toSummary(entry);
+      } catch {
+        // Seamlessly fall back to child_process.spawn when native PTY is unavailable
+      }
+    }
+
+    const child = spawn(finalCommand, finalArgs, {
       cwd: resolvedCwd,
-      env: spawnEnv,
+      env: finalEnv,
       stdio: ["pipe", "pipe", "pipe"],
       windowsHide: true,
     });
 
-    const initialBanner = `[${label}] ${resolvedCwd}\n`;
     const entry: ManagedTerminal = {
       id,
       cwd: resolvedCwd,
@@ -288,6 +433,9 @@ export class InteractiveTerminalService {
       projectId: resolvedProjectId,
       sessionId: resolvedSessionId,
       child,
+      isPty: false,
+      ptyPollTimer: null,
+      ptyPollInFlight: false,
       running: true,
       exitCode: null,
       startedAt: Date.now(),
@@ -300,26 +448,7 @@ export class InteractiveTerminalService {
     this.terminals.set(id, entry);
 
     const pushChunk = (raw: Buffer) => {
-      const chunk = raw.toString("utf8");
-      if (!chunk) return;
-      this.appendChunkAndEmit(entry, chunk);
-      const urls = extractLocalDevServerUrls(chunk);
-      for (const found of urls) {
-        const key = `${id}:${found.port}`;
-        const prev = this.detectedPorts.get(key);
-        const now = Date.now();
-        if (!prev || prev.url !== found.url || now - prev.detectedAt > 5_000) {
-          const detected: DetectedTerminalPort = {
-            terminalId: id,
-            port: found.port,
-            url: found.url,
-            cwd: entry.cwd,
-            detectedAt: now,
-          };
-          this.detectedPorts.set(key, detected);
-          this.onPortDetectedCallback?.(detected);
-        }
-      }
+      this.handleTextChunk(entry, raw.toString("utf8"));
     };
 
     child.stdout.on("data", pushChunk);
@@ -354,10 +483,17 @@ export class InteractiveTerminalService {
 
   write(id: string, input: string): { ok: boolean; error?: string } {
     const entry = this.terminals.get(id);
-    if (!entry?.running || entry.child.stdin.destroyed) {
+    if (!entry?.running) {
       return { ok: false, error: "Terminal is not running." };
     }
     const line = input.endsWith("\n") ? input : `${input}\n`;
+    if (entry.isPty && this.ptyHost) {
+      void this.ptyHost.call("pty.write", { id, data: line }).catch(() => {});
+      return { ok: true };
+    }
+    if (!entry.child || entry.child.stdin.destroyed) {
+      return { ok: false, error: "Terminal is not running." };
+    }
     const echo = `$ ${input.replace(/\r?\n$/, "")}\n`;
     this.appendChunkAndEmit(entry, echo);
     entry.child.stdin.write(line, "utf8");
@@ -366,14 +502,35 @@ export class InteractiveTerminalService {
 
   writeRaw(id: string, rawData: string): { ok: boolean; error?: string } {
     const entry = this.terminals.get(id);
-    if (!entry?.running || entry.child.stdin.destroyed) {
+    if (!entry?.running) {
       return { ok: false, error: "Terminal is not running." };
     }
     if (typeof rawData !== "string" || rawData.length === 0) {
       return { ok: false, error: "Terminal input cannot be empty." };
     }
+    if (entry.isPty && this.ptyHost) {
+      void this.ptyHost.call("pty.write", { id, data: rawData }).catch(() => {});
+      return { ok: true };
+    }
+    if (!entry.child || entry.child.stdin.destroyed) {
+      return { ok: false, error: "Terminal is not running." };
+    }
     entry.child.stdin.write(rawData, "utf8");
     return { ok: true };
+  }
+
+  async resize(id: string, cols: number, rows: number): Promise<{ ok: boolean }> {
+    const entry = this.terminals.get(id);
+    if (!entry?.running || !entry.isPty || !this.ptyHost) {
+      return { ok: false };
+    }
+    const safeCols = Math.max(20, Math.min(500, Math.floor(cols)));
+    const safeRows = Math.max(5, Math.min(200, Math.floor(rows)));
+    try {
+      return await this.ptyHost.call("pty.resize", { id, cols: safeCols, rows: safeRows });
+    } catch {
+      return { ok: false };
+    }
   }
 
   rename(id: string, title: string): { ok: boolean } {
@@ -388,6 +545,11 @@ export class InteractiveTerminalService {
     const entry = this.terminals.get(id);
     if (!entry?.running) return { ok: false };
     try {
+      if (entry.isPty && this.ptyHost) {
+        void this.ptyHost.call("pty.write", { id, data: "\x03" }).catch(() => {});
+        return { ok: true };
+      }
+      if (!entry.child) return { ok: false };
       if (process.platform === "win32") {
         // Send Ctrl+C control byte on Windows stdin pipe
         entry.child.stdin.write("\x03");
@@ -453,9 +615,15 @@ export class InteractiveTerminalService {
     const entry = this.terminals.get(id);
     if (!entry) return;
     this.terminals.delete(id);
+    this.stopPtyPoller(entry);
     this.clearDetectedPortsForTerminal(id);
     if (entry.running) {
-      this.killTree(entry.child);
+      entry.running = false;
+      if (entry.isPty && this.ptyHost) {
+        void this.ptyHost.call("pty.kill", { id }).catch(() => {});
+      } else if (entry.child) {
+        this.killTree(entry.child);
+      }
     }
   }
 

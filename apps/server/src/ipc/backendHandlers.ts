@@ -60,7 +60,7 @@ export function registerBackendHandlers(ctx: IpcHandlerContext): void {
         };
       }
 
-      const term = terminalService.create({
+      const term = await terminalService.create({
         cwd: info.cwd,
         title: `Auth: ${info.label}`,
         env: info.envOverrides,

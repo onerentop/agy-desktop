@@ -32,12 +32,32 @@ const MAX_FILES_PER_SEARCH = 200;
 const MAX_DEPTH = 6;
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 256;
+const RRF_K = 60;
+const MIN_SPARSE_SEMANTIC_SIMILARITY = 0.08;
+const MIN_DENSE_SEMANTIC_SIMILARITY = 0.15;
+
+export interface HybridBotKnowledgeHit extends BotKnowledgeHit {
+  matchMode?: "hybrid" | "lexical";
+}
+
+export interface SearchBotKnowledgeOptions {
+  limit?: number;
+  maxCharsPerSnippet?: number;
+  /** Enable hybrid RRF (lexical + semantic) retrieval. Defaults to `true`. */
+  hybrid?: boolean;
+}
+
+export interface SearchBotKnowledgeAsyncOptions extends SearchBotKnowledgeOptions {
+  /** Optional external dense embedding hook; falls back to local sparse TF-IDF vectors on null/error. */
+  embedText?: (text: string) => Promise<number[] | null>;
+}
 
 interface KnowledgeChunk {
   heading: string | null;
   text: string;
   normalizedLower: string;
   tokens: Set<string>;
+  semanticTf: Map<string, number>;
 }
 
 interface CachedFileEntry {
@@ -75,6 +95,138 @@ export function tokenizeKnowledgeText(raw: string): string[] {
     }
   }
   return tokens;
+}
+
+const ASCII_STEM_SUFFIXES = [
+  "ization",
+  "ational",
+  "fulness",
+  "ousness",
+  "iveness",
+  "ically",
+  "ation",
+  "ition",
+  "ement",
+  "ment",
+  "ness",
+  "able",
+  "ible",
+  "ings",
+  "ing",
+  "ies",
+  "ied",
+  "ers",
+  "ed",
+  "es",
+  "ly",
+  "er",
+  "s",
+] as const;
+
+function stemAsciiWord(word: string): string {
+  if (word.length <= 4) return word;
+  for (const suffix of ASCII_STEM_SUFFIXES) {
+    if (word.endsWith(suffix) && word.length - suffix.length >= 3) {
+      return word.slice(0, word.length - suffix.length);
+    }
+  }
+  return word;
+}
+
+function addFeature(map: Map<string, number>, feature: string, weight = 1): void {
+  map.set(feature, (map.get(feature) ?? 0) + weight);
+}
+
+/**
+ * Extract lightweight stemmed words + character n-gram sparse term frequencies
+ * for local semantic cosine similarity without external dependencies.
+ */
+export function extractSemanticFeatures(raw: string): Map<string, number> {
+  const lower = raw.toLowerCase();
+  const tf = new Map<string, number>();
+
+  const asciiWords = lower.match(/[a-z0-9]{2,32}/g);
+  if (asciiWords) {
+    for (const word of asciiWords) {
+      const stem = stemAsciiWord(word);
+      addFeature(tf, `s:${stem}`, 1.2);
+      if (stem.length >= 3) {
+        const padded = `#${stem}#`;
+        for (let i = 0; i <= padded.length - 3; i += 1) {
+          addFeature(tf, `g:${padded.slice(i, i + 3)}`, 0.5);
+        }
+      }
+    }
+  }
+
+  const cjkRuns = lower.match(/[\u4e00-\u9fff]+/g);
+  if (cjkRuns) {
+    for (const run of cjkRuns) {
+      for (let i = 0; i < run.length; i += 1) {
+        addFeature(tf, `c1:${run[i]}`, 0.7);
+        if (i + 1 < run.length) {
+          addFeature(tf, `c2:${run.slice(i, i + 2)}`, 1.1);
+        }
+        if (i + 2 < run.length) {
+          addFeature(tf, `c3:${run.slice(i, i + 3)}`, 1.0);
+        }
+      }
+    }
+  }
+
+  return tf;
+}
+
+function computeSparseTfIdfCosine(
+  queryTf: ReadonlyMap<string, number>,
+  docTf: ReadonlyMap<string, number>,
+  idfByFeature: ReadonlyMap<string, number>,
+  defaultIdf: number,
+): number {
+  if (queryTf.size === 0 || docTf.size === 0) return 0;
+
+  let dot = 0;
+  let queryNormSq = 0;
+  let docNormSq = 0;
+
+  for (const [feat, qRaw] of queryTf) {
+    const idf = idfByFeature.get(feat) ?? defaultIdf;
+    const qWeight = (1 + Math.log(qRaw)) * idf;
+    queryNormSq += qWeight * qWeight;
+    const dRaw = docTf.get(feat);
+    if (dRaw !== undefined) {
+      const dWeight = (1 + Math.log(dRaw)) * idf;
+      dot += qWeight * dWeight;
+    }
+  }
+
+  if (dot <= 0 || queryNormSq <= 0) return 0;
+
+  for (const [feat, dRaw] of docTf) {
+    const idf = idfByFeature.get(feat) ?? defaultIdf;
+    const dWeight = (1 + Math.log(dRaw)) * idf;
+    docNormSq += dWeight * dWeight;
+  }
+
+  if (docNormSq <= 0) return 0;
+  return dot / (Math.sqrt(queryNormSq) * Math.sqrt(docNormSq));
+}
+
+function computeDenseCosine(a: readonly number[], b: readonly number[]): number {
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 0;
+  let dot = 0;
+  let normA = 0;
+  let normB = 0;
+  for (let i = 0; i < len; i += 1) {
+    const va = a[i] ?? 0;
+    const vb = b[i] ?? 0;
+    dot += va * vb;
+    normA += va * va;
+    normB += vb * vb;
+  }
+  if (normA <= 0 || normB <= 0) return 0;
+  return dot / (Math.sqrt(normA) * Math.sqrt(normB));
 }
 
 function unescapePdfString(raw: string): string {
@@ -162,30 +314,31 @@ function splitIntoChunks(text: string, isMarkdown: boolean): KnowledgeChunk[] {
   let currentHeading: string | null = null;
   let buffer: string[] = [];
 
+  const buildChunk = (heading: string | null, chunkText: string): KnowledgeChunk => {
+    const combined = `${heading ?? ""} ${chunkText}`;
+    return {
+      heading,
+      text: chunkText,
+      normalizedLower: combined.toLowerCase(),
+      tokens: new Set(tokenizeKnowledgeText(combined)),
+      semanticTf: extractSemanticFeatures(combined),
+    };
+  };
+
   const flush = () => {
     const body = buffer.join("\n").trim();
     buffer = [];
     if (!body) return;
     // Sub-split long sections (> 900 chars) on paragraph breaks or hard stride
     if (body.length <= 900) {
-      chunks.push({
-        heading: currentHeading,
-        text: body,
-        normalizedLower: `${currentHeading ?? ""} ${body}`.toLowerCase(),
-        tokens: new Set(tokenizeKnowledgeText(`${currentHeading ?? ""} ${body}`)),
-      });
+      chunks.push(buildChunk(currentHeading, body));
       return;
     }
     const paras = body.split(/\n{2,}/);
     let acc = "";
     for (const p of paras) {
       if (acc.length + p.length + 2 > 900 && acc) {
-        chunks.push({
-          heading: currentHeading,
-          text: acc.trim(),
-          normalizedLower: `${currentHeading ?? ""} ${acc}`.toLowerCase(),
-          tokens: new Set(tokenizeKnowledgeText(`${currentHeading ?? ""} ${acc}`)),
-        });
+        chunks.push(buildChunk(currentHeading, acc.trim()));
         acc = p;
       } else {
         acc = acc ? `${acc}\n\n${p}` : p;
@@ -193,12 +346,7 @@ function splitIntoChunks(text: string, isMarkdown: boolean): KnowledgeChunk[] {
     }
     if (acc.trim()) {
       const finalBody = acc.trim().slice(0, 1200);
-      chunks.push({
-        heading: currentHeading,
-        text: finalBody,
-        normalizedLower: `${currentHeading ?? ""} ${finalBody}`.toLowerCase(),
-        tokens: new Set(tokenizeKnowledgeText(`${currentHeading ?? ""} ${finalBody}`)),
-      });
+      chunks.push(buildChunk(currentHeading, finalBody));
     }
   };
 
@@ -314,70 +462,275 @@ function collectKnowledgeFiles(roots: readonly string[]): string[] {
   return files;
 }
 
-/**
- * Search a Bot's mounted local knowledge paths for the top-K relevant document snippets.
- */
-export function searchBotKnowledge(
-  knowledgePaths: readonly string[],
-  query: string,
-  options?: { limit?: number; maxCharsPerSnippet?: number },
-): BotKnowledgeHit[] {
-  if (!knowledgePaths || knowledgePaths.length === 0) return [];
-  const trimmedQuery = query.trim();
-  if (!trimmedQuery) return [];
+interface CandidateChunkEntry {
+  id: number;
+  filePath: string;
+  fileName: string;
+  fileNameLower: string;
+  chunk: KnowledgeChunk;
+  cleanSnippet: string;
+  lexicalScore: number;
+}
 
-  const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
-  const maxChars = Math.max(160, Math.min(1600, options?.maxCharsPerSnippet ?? 650));
-
-  const queryLower = trimmedQuery.toLowerCase();
-  const queryTokens = Array.from(new Set(tokenizeKnowledgeText(trimmedQuery)));
-  if (queryTokens.length === 0) return [];
-
-  const files = collectKnowledgeFiles(knowledgePaths);
-  const scored: BotKnowledgeHit[] = [];
+function collectCandidateChunks(
+  files: readonly string[],
+  queryLower: string,
+  queryTokens: readonly string[],
+): CandidateChunkEntry[] {
+  const candidates: CandidateChunkEntry[] = [];
+  let nextId = 0;
 
   for (const filePath of files) {
     const fileName = path.basename(filePath);
     const fileNameLower = fileName.toLowerCase();
     const chunks = loadChunksForFile(filePath);
     for (const chunk of chunks) {
+      const cleanSnippet = sanitizeInjectedMemorySnippet(chunk.text);
+      if (!cleanSnippet) continue;
+
       let overlap = 0;
       for (const qt of queryTokens) {
         if (chunk.tokens.has(qt)) overlap += 1;
       }
-      if (overlap === 0 && !chunk.normalizedLower.includes(queryLower)) {
-        continue;
-      }
-      let score =
-        overlap /
-        Math.max(1, Math.sqrt(queryTokens.length * Math.max(4, chunk.tokens.size * 0.25)));
-      if (chunk.normalizedLower.includes(queryLower)) {
-        score += 0.65;
-      }
-      if (chunk.heading?.toLowerCase().includes(queryLower)) {
-        score += 0.35;
-      }
-      if (fileNameLower.includes(queryLower)) {
-        score += 0.2;
+
+      let lexicalScore = 0;
+      if (overlap > 0 || chunk.normalizedLower.includes(queryLower)) {
+        lexicalScore =
+          overlap /
+          Math.max(
+            1,
+            Math.sqrt(Math.max(1, queryTokens.length) * Math.max(4, chunk.tokens.size * 0.25)),
+          );
+        if (chunk.normalizedLower.includes(queryLower)) {
+          lexicalScore += 0.65;
+        }
+        if (chunk.heading?.toLowerCase().includes(queryLower)) {
+          lexicalScore += 0.35;
+        }
+        if (fileNameLower.includes(queryLower)) {
+          lexicalScore += 0.2;
+        }
       }
 
-      const cleanSnippet = sanitizeInjectedMemorySnippet(chunk.text);
-      if (!cleanSnippet) continue;
-      scored.push({
+      candidates.push({
+        id: nextId,
         filePath,
         fileName,
-        heading: chunk.heading,
-        snippet:
-          cleanSnippet.length > maxChars
-            ? `${cleanSnippet.slice(0, maxChars - 1).trimEnd()}…`
-            : cleanSnippet,
-        score: Number(score.toFixed(3)),
+        fileNameLower,
+        chunk,
+        cleanSnippet,
+        lexicalScore,
       });
+      nextId += 1;
+    }
+  }
+  return candidates;
+}
+
+function scoreSparseSemanticCandidates(
+  candidates: readonly CandidateChunkEntry[],
+  queryTf: ReadonlyMap<string, number>,
+): Map<number, number> {
+  const scores = new Map<number, number>();
+  if (queryTf.size === 0 || candidates.length === 0) return scores;
+
+  const docFreq = new Map<string, number>();
+  for (const entry of candidates) {
+    for (const feat of entry.chunk.semanticTf.keys()) {
+      docFreq.set(feat, (docFreq.get(feat) ?? 0) + 1);
     }
   }
 
-  scored.sort((a, b) => b.score - a.score);
-  return scored.slice(0, limit);
+  const totalDocs = candidates.length;
+  const idfByFeature = new Map<string, number>();
+  for (const [feat, df] of docFreq) {
+    idfByFeature.set(feat, Math.log((totalDocs + 1) / (df + 1)) + 1);
+  }
+  const defaultIdf = Math.log(totalDocs + 1) + 1;
+
+  for (const entry of candidates) {
+    const sim = computeSparseTfIdfCosine(queryTf, entry.chunk.semanticTf, idfByFeature, defaultIdf);
+    if (sim >= MIN_SPARSE_SEMANTIC_SIMILARITY) {
+      scores.set(entry.id, sim);
+    }
+  }
+  return scores;
+}
+
+function fuseWithRrf(
+  candidates: readonly CandidateChunkEntry[],
+  semanticScores: ReadonlyMap<number, number> | null,
+  limit: number,
+  maxChars: number,
+): HybridBotKnowledgeHit[] {
+  const lexicalRanked = candidates
+    .filter((entry) => entry.lexicalScore > 0)
+    .sort((a, b) => b.lexicalScore - a.lexicalScore);
+
+  if (!semanticScores || semanticScores.size === 0) {
+    return lexicalRanked.slice(0, limit).map((entry) => ({
+      filePath: entry.filePath,
+      fileName: entry.fileName,
+      heading: entry.chunk.heading,
+      snippet:
+        entry.cleanSnippet.length > maxChars
+          ? `${entry.cleanSnippet.slice(0, maxChars - 1).trimEnd()}…`
+          : entry.cleanSnippet,
+      score: Number(entry.lexicalScore.toFixed(3)),
+      matchMode: "lexical",
+    }));
+  }
+
+  const lexicalRankById = new Map<number, number>();
+  lexicalRanked.forEach((entry, index) => {
+    lexicalRankById.set(entry.id, index + 1);
+  });
+
+  const semanticRankedIds = Array.from(semanticScores.entries())
+    .sort((a, b) => b[1] - a[1])
+    .map(([id]) => id);
+  const semanticRankById = new Map<number, number>();
+  semanticRankedIds.forEach((id, index) => {
+    semanticRankById.set(id, index + 1);
+  });
+
+  const candidateById = new Map<number, CandidateChunkEntry>();
+  for (const entry of candidates) {
+    candidateById.set(entry.id, entry);
+  }
+
+  const unionIds = new Set<number>([...lexicalRankById.keys(), ...semanticRankById.keys()]);
+  const fused: Array<{
+    entry: CandidateChunkEntry;
+    rrfScore: number;
+    lexScore: number;
+    semScore: number;
+    matchMode: "hybrid" | "lexical";
+  }> = [];
+
+  for (const id of unionIds) {
+    const entry = candidateById.get(id);
+    if (!entry) continue;
+    const lexRank = lexicalRankById.get(id);
+    const semRank = semanticRankById.get(id);
+    const rrfScore =
+      (lexRank !== undefined ? 1 / (RRF_K + lexRank) : 0) +
+      (semRank !== undefined ? 1 / (RRF_K + semRank) : 0);
+    fused.push({
+      entry,
+      rrfScore,
+      lexScore: entry.lexicalScore,
+      semScore: semanticScores.get(id) ?? 0,
+      matchMode: semRank !== undefined ? "hybrid" : "lexical",
+    });
+  }
+
+  fused.sort((a, b) => {
+    if (b.rrfScore !== a.rrfScore) return b.rrfScore - a.rrfScore;
+    if (b.lexScore !== a.lexScore) return b.lexScore - a.lexScore;
+    return b.semScore - a.semScore;
+  });
+
+  return fused.slice(0, limit).map(({ entry, rrfScore, matchMode }) => ({
+    filePath: entry.filePath,
+    fileName: entry.fileName,
+    heading: entry.chunk.heading,
+    snippet:
+      entry.cleanSnippet.length > maxChars
+        ? `${entry.cleanSnippet.slice(0, maxChars - 1).trimEnd()}…`
+        : entry.cleanSnippet,
+    score: Number((rrfScore * 30).toFixed(4)),
+    matchMode,
+  }));
+}
+
+/**
+ * Search a Bot's mounted local knowledge paths for the top-K relevant document snippets.
+ * Combines lexical scoring with local IDF-weighted stemmed/n-gram sparse vector cosine similarity via RRF.
+ */
+export function searchBotKnowledge(
+  knowledgePaths: readonly string[],
+  query: string,
+  options?: SearchBotKnowledgeOptions,
+): HybridBotKnowledgeHit[] {
+  if (!knowledgePaths || knowledgePaths.length === 0) return [];
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) return [];
+
+  const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
+  const maxChars = Math.max(160, Math.min(1600, options?.maxCharsPerSnippet ?? 650));
+  const useHybrid = options?.hybrid !== false;
+
+  const queryLower = trimmedQuery.toLowerCase();
+  const queryTokens = Array.from(new Set(tokenizeKnowledgeText(trimmedQuery)));
+  const queryTf = extractSemanticFeatures(trimmedQuery);
+  if (queryTokens.length === 0 && queryTf.size === 0) return [];
+
+  const files = collectKnowledgeFiles(knowledgePaths);
+  const candidates = collectCandidateChunks(files, queryLower, queryTokens);
+  if (candidates.length === 0) return [];
+
+  const semanticScores = useHybrid ? scoreSparseSemanticCandidates(candidates, queryTf) : null;
+  return fuseWithRrf(candidates, semanticScores, limit, maxChars);
+}
+
+/**
+ * Async hybrid search variant supporting an optional external dense `embedText` hook.
+ * Gracefully falls back to local sparse TF-IDF semantic scoring when `embedText` is omitted or returns null.
+ */
+export async function searchBotKnowledgeAsync(
+  knowledgePaths: readonly string[],
+  query: string,
+  options?: SearchBotKnowledgeAsyncOptions,
+): Promise<HybridBotKnowledgeHit[]> {
+  if (!knowledgePaths || knowledgePaths.length === 0) return [];
+  const trimmedQuery = query.trim();
+  if (!trimmedQuery) return [];
+
+  const limit = Math.max(1, Math.min(12, options?.limit ?? 4));
+  const maxChars = Math.max(160, Math.min(1600, options?.maxCharsPerSnippet ?? 650));
+  const useHybrid = options?.hybrid !== false;
+
+  const queryLower = trimmedQuery.toLowerCase();
+  const queryTokens = Array.from(new Set(tokenizeKnowledgeText(trimmedQuery)));
+  const queryTf = extractSemanticFeatures(trimmedQuery);
+  if (queryTokens.length === 0 && queryTf.size === 0) return [];
+
+  const files = collectKnowledgeFiles(knowledgePaths);
+  const candidates = collectCandidateChunks(files, queryLower, queryTokens);
+  if (candidates.length === 0) return [];
+
+  if (!useHybrid) {
+    return fuseWithRrf(candidates, null, limit, maxChars);
+  }
+
+  if (options?.embedText) {
+    try {
+      const queryVec = await options.embedText(trimmedQuery);
+      if (Array.isArray(queryVec) && queryVec.length > 0) {
+        const denseScores = new Map<number, number>();
+        for (const entry of candidates) {
+          const textToEmbed = entry.chunk.heading
+            ? `${entry.chunk.heading}\n${entry.chunk.text}`
+            : entry.chunk.text;
+          const docVec = await options.embedText(textToEmbed).catch(() => null);
+          if (!Array.isArray(docVec) || docVec.length === 0) continue;
+          const sim = computeDenseCosine(queryVec, docVec);
+          if (sim >= MIN_DENSE_SEMANTIC_SIMILARITY) {
+            denseScores.set(entry.id, sim);
+          }
+        }
+        if (denseScores.size > 0) {
+          return fuseWithRrf(candidates, denseScores, limit, maxChars);
+        }
+      }
+    } catch {
+      // Fallback to local sparse semantic vectors
+    }
+  }
+
+  const sparseScores = scoreSparseSemanticCandidates(candidates, queryTf);
+  return fuseWithRrf(candidates, sparseScores, limit, maxChars);
 }
 
 /**

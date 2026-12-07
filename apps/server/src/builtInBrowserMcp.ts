@@ -8,6 +8,7 @@ import { VISUAL_RENDER_TOOL_NAME } from "@agy-desktop/shared";
 import type { ComputerUseService } from "./computerUseService.ts";
 import type { DesktopPreviewBrowserControllerPort as PreviewBrowserController } from "./desktopHostPorts.ts";
 import type { DiagnosticsLogger } from "./diagnosticsLogger.ts";
+import type { SwarmBoardService } from "./fleet/swarmBoardService.ts";
 import { executeBrowserToolCall, executeRemoteSshToolCall } from "./mcp/browserToolHandlers.ts";
 import {
   ASK_BOT_TOOL_NAME,
@@ -39,6 +40,8 @@ import {
   safeTokenEquals,
   validateMcpHttpSecurityHeaders,
 } from "./mcp/mcpProtocolUtils.ts";
+import { executeSwarmOrA2aToolCall, isSwarmOrA2aToolName } from "./mcp/swarmAndA2aTools.ts";
+import type { A2aRemoteClient } from "./memory/a2aRemoteClient.ts";
 import type { BotDelegationService } from "./memory/botDelegationService.ts";
 import type { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
 import type { RemoteSshService } from "./remoteSshService.ts";
@@ -101,6 +104,8 @@ export class BuiltInBrowserMcpServer {
       })
     | null = null;
   private botDelegation: BotDelegationService | null = null;
+  private swarmBoard: SwarmBoardService | null = null;
+  private a2aRemoteClient: A2aRemoteClient | null = null;
   private botKnowledgeHandler:
     | ((input: {
         sessionId: string | null;
@@ -160,6 +165,14 @@ export class BuiltInBrowserMcpServer {
     this.botDelegation = service;
   }
 
+  setSwarmBoardService(service: SwarmBoardService | null): void {
+    this.swarmBoard = service;
+  }
+
+  setA2aRemoteClient(client: A2aRemoteClient | null): void {
+    this.a2aRemoteClient = client;
+  }
+
   setBotKnowledgeHandler(
     handler:
       | ((input: {
@@ -182,6 +195,8 @@ export class BuiltInBrowserMcpServer {
       hasLongTermMemory: Boolean(this.longTermMemory),
       hasBotKnowledge: Boolean(this.botKnowledgeHandler),
       hasBotDelegation: Boolean(this.botDelegation),
+      hasSwarmBoard: Boolean(this.swarmBoard),
+      hasA2aRemote: Boolean(this.a2aRemoteClient),
       policy,
       deferSecondaryTools: deferOverride ?? this.deferSecondaryTools,
     });
@@ -788,6 +803,13 @@ export class BuiltInBrowserMcpServer {
         ...(askRes.ok ? {} : { isError: true }),
         content: [{ type: "text", text: askRes.text }],
       };
+    } else if (isSwarmOrA2aToolName(name)) {
+      result = await executeSwarmOrA2aToolCall(
+        { swarmBoard: this.swarmBoard, a2aClient: this.a2aRemoteClient },
+        name,
+        args,
+        callerSessionId,
+      );
     } else if (this.remoteSsh && name.startsWith("ssh_")) {
       result = await this.handleRemoteSshToolCall(name, args, callerSessionId);
     } else {

@@ -13,6 +13,8 @@ import type { RustHostClient } from "./hostClient.ts";
 import type { SecretStore } from "./secrets.ts";
 
 const SSH_PASSWORD_SECRET_PREFIX = "remote-ssh-pw:";
+const MAX_REMOTE_WRITE_BYTES = 1024 * 1024; // 1 MiB
+const DEFAULT_AGY_SERVER_PORT = 3210;
 
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
@@ -20,6 +22,34 @@ function hasControlChars(value: string): boolean {
     if (code < 0x20 || code === 0x7f) return true;
   }
   return false;
+}
+
+export function validateRemoteWriteParams(
+  remotePath: string,
+  content: string,
+): { ok: true; cleanPath: string; bytes: number } | { ok: false; error: string } {
+  if (typeof remotePath !== "string" || hasControlChars(remotePath)) {
+    return { ok: false, error: "Invalid remote path: must not contain control characters" };
+  }
+  const cleanPath = remotePath.trim();
+  if (!cleanPath) {
+    return { ok: false, error: "Invalid remote path: path must not be empty" };
+  }
+  const segments = cleanPath.split(/[\\/]+/);
+  if (segments.some((seg) => seg === "..")) {
+    return { ok: false, error: "Invalid remote path: '..' path traversal is not allowed" };
+  }
+  if (typeof content !== "string") {
+    return { ok: false, error: "Invalid file content" };
+  }
+  const bytes = Buffer.byteLength(content, "utf8");
+  if (bytes > MAX_REMOTE_WRITE_BYTES) {
+    return {
+      ok: false,
+      error: `Content too large (${bytes} bytes); maximum allowed is ${MAX_REMOTE_WRITE_BYTES} bytes (1 MiB)`,
+    };
+  }
+  return { ok: true, cleanPath, bytes };
 }
 
 export function validateSshHostParams(input: {
@@ -177,6 +207,7 @@ function runSshCommand(
   args: string[],
   timeoutMs = 12_000,
   password?: string | null,
+  stdinData?: string,
 ): Promise<{ stdout: string; stderr: string }> {
   let askpassPath: string | null = null;
   const env: NodeJS.ProcessEnv = { ...process.env };
@@ -190,7 +221,7 @@ function runSshCommand(
 
   return new Promise((resolve, reject) => {
     try {
-      execFile(
+      const child = execFile(
         "ssh",
         args,
         {
@@ -209,6 +240,12 @@ function runSshCommand(
           resolve({ stdout, stderr });
         },
       );
+      if (stdinData !== undefined && child.stdin) {
+        child.stdin.on("error", () => {
+          // Ignore EPIPE when ssh exits early; execFile callback reports the error
+        });
+        child.stdin.end(stdinData, "utf8");
+      }
     } catch (err) {
       cleanupAskpassScript(askpassPath);
       reject(err instanceof Error ? err : new Error(String(err)));
@@ -465,6 +502,135 @@ export class RemoteSshService {
           .replace(/\uFFFD$/, "")
       : stdout;
     return { content, truncated };
+  }
+
+  async writeRemoteFile(
+    hostId: string,
+    remotePath: string,
+    content: string,
+  ): Promise<{ ok: boolean; bytesWritten?: number; error?: string }> {
+    const validation = validateRemoteWriteParams(remotePath, content);
+    if (!validation.ok) {
+      return { ok: false, error: validation.error };
+    }
+
+    const record = await this.host.call("remoteHost.get", { id: hostId });
+    if (!record) {
+      return { ok: false, error: `Remote host not found: ${hostId}` };
+    }
+
+    try {
+      const password = this.resolvePasswordForHost(record);
+      const escapedTarget = escapeRemoteShellPath(validation.cleanPath);
+      const base64Payload = Buffer.from(content, "utf8").toString("base64");
+      // Decode base64 strictly from stdin so file content can never be interpreted by the remote shell.
+      const remoteCmd = [
+        `target=${escapedTarget};`,
+        'mkdir -p -- "$(dirname -- "$target")" &&',
+        'if base64 -d </dev/null >/dev/null 2>&1; then base64 -d > "$target"; else base64 -D > "$target"; fi',
+      ].join(" ");
+      const args = buildSshArgs(record, remoteCmd, { usePasswordAskpass: Boolean(password) });
+      await runSshCommand(args, 20_000, password, base64Payload);
+      return { ok: true, bytesWritten: validation.bytes };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
+
+  async bootstrapRemoteAgyServer(
+    hostId: string,
+    options?: { port?: number },
+  ): Promise<{ ok: boolean; output: string; endpoint?: string | null; error?: string }> {
+    const port = options?.port ?? DEFAULT_AGY_SERVER_PORT;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      return {
+        ok: false,
+        output: "",
+        endpoint: null,
+        error: "Invalid port: must be an integer between 1 and 65535",
+      };
+    }
+
+    const record = await this.host.call("remoteHost.get", { id: hostId });
+    if (!record) {
+      return {
+        ok: false,
+        output: "",
+        endpoint: null,
+        error: `Remote host not found: ${hostId}`,
+      };
+    }
+
+    const hostAddr =
+      record.host.includes(":") && !record.host.startsWith("[") ? `[${record.host}]` : record.host;
+    const estimatedEndpoint = `http://${hostAddr}:${port}`;
+
+    const probeHealthExpr = `(curl -fsS --max-time 2 http://127.0.0.1:${port}/health >/dev/null 2>&1 || curl -fsS --max-time 2 http://127.0.0.1:${port}/api/health >/dev/null 2>&1)`;
+    const remoteCmd = [
+      "NODE_VER=$(node -v 2>/dev/null || echo not-found);",
+      "AGY_BIN=$(command -v agy-server 2>/dev/null || echo not-found);",
+      'printf "AGY_NODE=%s\\nAGY_SERVER=%s\\n" "$NODE_VER" "$AGY_BIN";',
+      'if [ "$AGY_BIN" != "not-found" ]; then',
+      `if ${probeHealthExpr}; then echo "AGY_HEALTH=running"; else`,
+      `nohup agy-server --port ${port} >/tmp/agy-server-${port}.log 2>&1 </dev/null &`,
+      "sleep 1;",
+      `if ${probeHealthExpr}; then echo "AGY_HEALTH=started"; else echo "AGY_HEALTH=spawned"; fi;`,
+      "fi;",
+      'else echo "AGY_HEALTH=missing"; fi',
+    ].join(" ");
+
+    try {
+      const password = this.resolvePasswordForHost(record);
+      const args = buildSshArgs(record, remoteCmd, { usePasswordAskpass: Boolean(password) });
+      const { stdout, stderr } = await runSshCommand(args, 20_000, password);
+      const output = [stdout.trim(), stderr.trim()].filter(Boolean).join("\n");
+
+      let nodeVersion: string | null = null;
+      let agyServerBin: string | null = null;
+      let healthState = "unknown";
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const line = rawLine.trim();
+        if (line.startsWith("AGY_NODE=")) {
+          const v = line.slice("AGY_NODE=".length).trim();
+          if (v && v !== "not-found") nodeVersion = v;
+        } else if (line.startsWith("AGY_SERVER=")) {
+          const v = line.slice("AGY_SERVER=".length).trim();
+          if (v && v !== "not-found") agyServerBin = v;
+        } else if (line.startsWith("AGY_HEALTH=")) {
+          healthState = line.slice("AGY_HEALTH=".length).trim() || "unknown";
+        }
+      }
+
+      if (!nodeVersion) {
+        return {
+          ok: false,
+          output,
+          endpoint: null,
+          error: "Remote host does not have Node.js installed in PATH",
+        };
+      }
+      if (!agyServerBin || healthState === "missing") {
+        return {
+          ok: false,
+          output,
+          endpoint: null,
+          error: "Remote host does not have agy-server installed in PATH",
+        };
+      }
+
+      return {
+        ok: true,
+        output,
+        endpoint: estimatedEndpoint,
+      };
+    } catch (err) {
+      return {
+        ok: false,
+        output: "",
+        endpoint: null,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
   }
 
   async bindRemoteProject(input: {
