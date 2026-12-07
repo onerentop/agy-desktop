@@ -67,6 +67,24 @@ export const AgentBackendKindSchema = z.enum([
 ]);
 export type AgentBackendKind = z.infer<typeof AgentBackendKindSchema>;
 
+const NATIVE_AGENTS_MD_KINDS = new Set<AgentBackendKind>([
+  "antigravity",
+  "codex",
+  "opencode",
+  "copilot",
+  "cursor",
+]);
+
+/**
+ * Whether the backend natively discovers and injects workspace-root `AGENTS.md` on its own.
+ * Backends defaulting to other instruction files (e.g. `claude-code` -> `CLAUDE.md`,
+ * `gemini-cli` -> `GEMINI.md`, `kiro` -> `.kiro/steering/`, or `custom-acp`) return `false`
+ * so AGY Desktop explicitly injects `AGENTS.md` into `[PROJECT INSTRUCTIONS]`.
+ */
+export function backendNativelyReadsAgentsMd(kind: AgentBackendKind | null | undefined): boolean {
+  return Boolean(kind && NATIVE_AGENTS_MD_KINDS.has(kind));
+}
+
 export const AgentBackendCapabilitiesSchema = z.object({
   supportsProfileIsolation: z.boolean(),
   supportsQuota: z.boolean(),
