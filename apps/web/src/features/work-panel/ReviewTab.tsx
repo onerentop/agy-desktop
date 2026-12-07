@@ -1,4 +1,5 @@
 import type { ReviewSnapshot, Session, Turn, WorkingTreeDiffEntry } from "@agy-desktop/shared";
+import { MessageSquarePlus, Send, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -7,8 +8,6 @@ import {
   countDiffStats,
   type DiffViewMode,
   formatHunkRevertPrompt,
-  formatInlineReviewPrompt,
-  type InlineDiffComment,
   loadDiffViewMode,
   loadIgnoreWhitespace,
   type ParsedDiffHunk,
@@ -22,6 +21,12 @@ import {
   IssueTrackerView,
 } from "./GitDeliveryPanel.tsx";
 import { DiffDetailPane } from "./review/DiffDetailPane.tsx";
+import {
+  type DiffInlineComment,
+  formatDiffCommentsPrompt,
+  groupDiffCommentsByLine,
+  type NewDiffInlineComment,
+} from "./review/diffInlineComments.ts";
 import { ReviewFileList } from "./review/ReviewFileList.tsx";
 import { ReviewPrimaryTabs, ReviewSubToolbar } from "./review/ReviewToolbar.tsx";
 import type {
@@ -31,6 +36,8 @@ import type {
   ReviewPanelTab,
   ReviewSubMode,
 } from "./review/reviewUtils.tsx";
+
+const EMPTY_DIFF_COMMENTS: DiffInlineComment[] = [];
 
 /**
  * T3-Code-inspired Minimal Industrial Review Tab:
@@ -76,7 +83,10 @@ export function ReviewTab({
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [checkedPaths, setCheckedPaths] = useState<Record<string, boolean>>({});
   const [commitMsg, setCommitMsg] = useState("");
-  const [inlineComments, setInlineComments] = useState<InlineDiffComment[]>([]);
+  const [inlineCommentsBySession, setInlineCommentsBySession] = useState<
+    Record<string, DiffInlineComment[]>
+  >({});
+  const [confirmClearComments, setConfirmClearComments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [confirmCleanup, setConfirmCleanup] = useState(false);
@@ -135,40 +145,83 @@ export function ReviewTab({
     return () => observer.disconnect();
   }, []);
 
+  const commentBucketKey = sessionId ?? "__draft__";
+  const inlineComments = inlineCommentsBySession[commentBucketKey] ?? EMPTY_DIFF_COMMENTS;
+
+  const commentsByLine = useMemo(() => groupDiffCommentsByLine(inlineComments), [inlineComments]);
+
   useEffect(() => {
     if (sessionId !== undefined) {
       setConfirmCleanup(false);
+      setConfirmClearComments(false);
       setSelectedId(null);
       setCommitMsg("");
-      setInlineComments([]);
     }
   }, [sessionId]);
 
+  const handleClearInlineComments = useCallback(() => {
+    setInlineCommentsBySession((prev) => {
+      if (!(commentBucketKey in prev)) return prev;
+      const next = { ...prev };
+      delete next[commentBucketKey];
+      return next;
+    });
+    setConfirmClearComments(false);
+  }, [commentBucketKey]);
+
   const handleAddInlineComment = useCallback(
-    (item: Omit<InlineDiffComment, "id">) =>
-      setInlineComments((prev) => [...prev, { ...item, id: `dc-${Date.now()}-${prev.length}` }]),
-    [],
+    (item: NewDiffInlineComment) => {
+      const now = Date.now();
+      setInlineCommentsBySession((prev) => {
+        const current = prev[commentBucketKey] ?? EMPTY_DIFF_COMMENTS;
+        const nextItem: DiffInlineComment = {
+          ...item,
+          id: `dc-${now}-${current.length}-${Math.random().toString(36).slice(2, 6)}`,
+          createdAt: now,
+        };
+        return {
+          ...prev,
+          [commentBucketKey]: [...current, nextItem],
+        };
+      });
+    },
+    [commentBucketKey],
   );
 
   const handleRemoveInlineComment = useCallback(
-    (id: string) => setInlineComments((prev) => prev.filter((c) => c.id !== id)),
-    [],
+    (id: string) => {
+      setInlineCommentsBySession((prev) => {
+        const current = prev[commentBucketKey];
+        if (!current) return prev;
+        const filtered = current.filter((c) => c.id !== id);
+        if (filtered.length === 0) {
+          const next = { ...prev };
+          delete next[commentBucketKey];
+          return next;
+        }
+        return {
+          ...prev,
+          [commentBucketKey]: filtered,
+        };
+      });
+    },
+    [commentBucketKey],
   );
 
   const handleDispatchInlineReview = async (sendImmediately: boolean) => {
-    const prompt = formatInlineReviewPrompt(inlineComments);
+    const prompt = formatDiffCommentsPrompt(inlineComments);
     if (!prompt) return;
     if (sendImmediately && sessionId) {
       try {
         await window.agyDesktop.agent.sendPrompt({ sessionId, text: prompt });
-        setInlineComments([]);
+        handleClearInlineComments();
         showToast(t("diffReviewSentToast"), "success");
       } catch (err) {
         showToast(err instanceof Error ? err.message : String(err), "error");
       }
     } else {
       insertComposerText(prompt);
-      setInlineComments([]);
+      handleClearInlineComments();
       showToast(t("diffReviewInsertedToast"), "info");
     }
   };
@@ -301,7 +354,7 @@ export function ReviewTab({
   const commentCountByPath = useMemo(() => {
     const map: Record<string, number> = {};
     for (const c of inlineComments) {
-      map[c.relPath] = (map[c.relPath] ?? 0) + 1;
+      map[c.filePath] = (map[c.filePath] ?? 0) + 1;
     }
     return map;
   }, [inlineComments]);
@@ -539,9 +592,10 @@ export function ReviewTab({
     onToggleFoldAllHunks: handleToggleFoldAllHunks,
     onSummaryChange: handleDiffSummaryChange,
     inlineComments,
-    onAddInlineComment: handleAddInlineComment,
-    onRemoveInlineComment: handleRemoveInlineComment,
-    onClearInlineComments: () => setInlineComments([]),
+    commentsByLine,
+    onAddLineComment: handleAddInlineComment,
+    onRemoveLineComment: handleRemoveInlineComment,
+    onClearInlineComments: handleClearInlineComments,
     onDispatchInlineReview: (sendImmediately: boolean) =>
       void handleDispatchInlineReview(sendImmediately),
     onRevertActiveHunk: handleRevertActiveHunk,
@@ -593,7 +647,7 @@ export function ReviewTab({
       commentCountByPath={commentCountByPath}
       inlineCommentsCount={inlineComments.length}
       onDispatchInlineReview={(sendImmediately) => void handleDispatchInlineReview(sendImmediately)}
-      onClearInlineComments={() => setInlineComments([])}
+      onClearInlineComments={handleClearInlineComments}
       onForkTurn={(turnId, createWorktree) => void handleForkTurn(turnId, createWorktree)}
       onRollbackTurn={(turnId) => void handleRollbackTurn(turnId)}
       onRollbackSnapshot={(snap) => void handleRollbackSnapshot(snap)}
@@ -674,6 +728,58 @@ export function ReviewTab({
             onChangeDiffViewMode={handleDiffViewModeChange}
             onRefresh={() => void load()}
           />
+
+          {/* Top Bar Pending Diff Inline Comments Banner */}
+          {inlineComments.length > 0 && (
+            <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent-neutral)]/35 bg-[var(--ds-tile)] px-2.5 py-1.5 text-[11px]">
+              <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-primary)]">
+                <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                <span className="truncate font-medium tabular-nums">
+                  {isZh
+                    ? `待发批注 (${inlineComments.length})`
+                    : `Pending comments (${inlineComments.length})`}
+                </span>
+              </div>
+              <div className="flex shrink-0 items-center gap-1">
+                {confirmClearComments ? (
+                  <>
+                    <button
+                      type="button"
+                      onClick={handleClearInlineComments}
+                      className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
+                    >
+                      <Trash2 className="h-2.5 w-2.5" />
+                      <span>{isZh ? "确认清空" : "Confirm"}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmClearComments(false)}
+                      className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    >
+                      {t("cancel")}
+                    </button>
+                  </>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmClearComments(true)}
+                    className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                  >
+                    {isZh ? "清空" : t("clear")}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={!sessionId}
+                  onClick={() => void handleDispatchInlineReview(true)}
+                  className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[10.5px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                >
+                  <Send className="h-2.5 w-2.5" />
+                  <span>{isZh ? "发送给 Agent" : t("diffSendReviewToAgent")}</span>
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Main Content: Wide Master-Detail Split vs Narrow Inbox List */}
           {isWidePane ? (

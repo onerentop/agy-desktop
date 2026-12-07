@@ -60,7 +60,14 @@ export type WorkPanelTab =
   | "workers"
   | "side-chat"
   | `plugin:${string}`;
-export type MainView = "chat" | "projects" | "extensions" | "scheduled" | "board" | "review-queue";
+export type MainView =
+  | "chat"
+  | "projects"
+  | "extensions"
+  | "scheduled"
+  | "board"
+  | "review-queue"
+  | "multipane";
 export type ReviewQueueTab = "queue" | "triggers";
 export type ExtensionsTab = "mcp" | "skills" | "subagents" | "plugins";
 export type SessionSortMode = "recent" | "created" | "oldest" | "name";

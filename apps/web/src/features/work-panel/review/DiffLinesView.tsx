@@ -1,4 +1,12 @@
-import { Check, ChevronDown, ChevronRight, Plus, RotateCcw, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronRight,
+  MessageSquareText,
+  Plus,
+  RotateCcw,
+  X,
+} from "lucide-react";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { highlightCodeLazy } from "../../../lib/lazyHighlight.ts";
@@ -12,6 +20,11 @@ import {
   parseUnifiedDiff,
 } from "../diffReviewUtils.ts";
 import { buildSplitDiffRows } from "../splitDiffUtils.ts";
+import {
+  buildDiffCommentLineKey,
+  type DiffInlineComment,
+  type NewDiffInlineComment,
+} from "./diffInlineComments.ts";
 import type { DiffLinesSummary, HunkFoldCommand } from "./reviewUtils.tsx";
 
 export interface DiffLinesViewProps {
@@ -21,10 +34,23 @@ export interface DiffLinesViewProps {
   ignoreWhitespace: boolean;
   foldCommand: HunkFoldCommand | null;
   onSummaryChange?: (summary: DiffLinesSummary) => void;
-  comments: InlineDiffComment[];
-  onAddComment: (item: Omit<InlineDiffComment, "id">) => void;
-  onRemoveComment: (id: string) => void;
+  commentsByLine?: Map<string, DiffInlineComment[]>;
+  onAddLineComment?: (item: NewDiffInlineComment) => void;
+  onRemoveLineComment?: (id: string) => void;
+  /** @deprecated Prefer `commentsByLine` */
+  comments?: InlineDiffComment[];
+  /** @deprecated Prefer `onAddLineComment` */
+  onAddComment?: (item: Omit<InlineDiffComment, "id">) => void;
+  /** @deprecated Prefer `onRemoveLineComment` */
+  onRemoveComment?: (id: string) => void;
   onRevertHunk?: (hunk: ParsedDiffHunk) => void;
+}
+
+interface DisplayLineComment {
+  id: string;
+  side: "new" | "old";
+  lineNumber: number;
+  comment: string;
 }
 
 export const DiffLinesView = memo(function DiffLinesView({
@@ -34,6 +60,9 @@ export const DiffLinesView = memo(function DiffLinesView({
   ignoreWhitespace,
   foldCommand,
   onSummaryChange,
+  commentsByLine,
+  onAddLineComment,
+  onRemoveLineComment,
   comments,
   onAddComment,
   onRemoveComment,
@@ -56,6 +85,13 @@ export const DiffLinesView = memo(function DiffLinesView({
   const [reviewedHunks, setReviewedHunks] = useState<Record<number, boolean>>({});
   const [highlightedByLineId, setHighlightedByLineId] = useState<Record<string, string>>({});
   const lastFoldNonceRef = useRef(0);
+  const draftInputRef = useRef<HTMLTextAreaElement | null>(null);
+
+  useEffect(() => {
+    if (draftTarget) {
+      draftInputRef.current?.focus();
+    }
+  }, [draftTarget]);
 
   useEffect(() => {
     if (relPath) {
@@ -134,9 +170,41 @@ export const DiffLinesView = memo(function DiffLinesView({
   }, [parsed, relPath, resolvedIsDark]);
 
   const fileComments = useMemo(
-    () => comments.filter((c) => c.relPath === relPath),
+    () => (comments ? comments.filter((c) => c.relPath === relPath) : []),
     [comments, relPath],
   );
+
+  const canAcceptComments = Boolean(onAddLineComment || onAddComment);
+
+  const getLineComments = (side: "new" | "old", lineNumber: number): DisplayLineComment[] => {
+    const result: DisplayLineComment[] = [];
+    const seenIds = new Set<string>();
+    if (commentsByLine) {
+      const fromMap = commentsByLine.get(buildDiffCommentLineKey(relPath, side, lineNumber));
+      if (fromMap) {
+        for (const item of fromMap) {
+          seenIds.add(item.id);
+          result.push({
+            id: item.id,
+            side: item.side,
+            lineNumber: item.lineNumber,
+            comment: item.comment,
+          });
+        }
+      }
+    }
+    for (const legacy of fileComments) {
+      if (legacy.side === side && legacy.lineNo === lineNumber && !seenIds.has(legacy.id)) {
+        result.push({
+          id: legacy.id,
+          side: legacy.side,
+          lineNumber: legacy.lineNo,
+          comment: legacy.comment,
+        });
+      }
+    }
+    return result;
+  };
 
   if (parsed.hunks.length === 0) {
     return (
@@ -146,17 +214,47 @@ export const DiffLinesView = memo(function DiffLinesView({
     );
   }
 
+  const openDraftForLine = (
+    lineId: string,
+    lineNo: number,
+    side: "new" | "old",
+    codeLine: string,
+  ) => {
+    if (!canAcceptComments) return;
+    setDraftTarget({ lineId, lineNo, side, codeLine });
+    setDraftText("");
+  };
+
   const submitDraft = () => {
-    if (!draftTarget || !draftText.trim()) return;
-    onAddComment({
-      relPath,
-      lineNo: draftTarget.lineNo,
-      side: draftTarget.side,
-      codeLine: draftTarget.codeLine,
-      comment: draftText.trim(),
-    });
+    const trimmed = draftText.trim();
+    if (!draftTarget || !trimmed) return;
+    if (onAddLineComment) {
+      onAddLineComment({
+        filePath: relPath,
+        side: draftTarget.side,
+        lineNumber: draftTarget.lineNo,
+        codeExcerpt: draftTarget.codeLine,
+        comment: trimmed,
+      });
+    } else if (onAddComment) {
+      onAddComment({
+        relPath,
+        lineNo: draftTarget.lineNo,
+        side: draftTarget.side,
+        codeLine: draftTarget.codeLine,
+        comment: trimmed,
+      });
+    }
     setDraftTarget(null);
     setDraftText("");
+  };
+
+  const handleRemoveComment = (id: string) => {
+    if (onRemoveLineComment) {
+      onRemoveLineComment(id);
+    } else {
+      onRemoveComment?.(id);
+    }
   };
 
   const renderCodeCellContent = (lineId: string, prefix: string, rawContent: string) => {
@@ -176,7 +274,7 @@ export const DiffLinesView = memo(function DiffLinesView({
   };
 
   const renderCommentsAndDraft = (
-    items: InlineDiffComment[],
+    items: DisplayLineComment[],
     isDraftHere: boolean,
     submitLabelKey: "diffAddCommentBtn" | "diffSaveComment",
   ) => (
@@ -184,27 +282,44 @@ export const DiffLinesView = memo(function DiffLinesView({
       {items.map((item) => (
         <div
           key={item.id}
-          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)]"
+          className="mx-3 my-1 flex items-start justify-between gap-2 rounded-lg border border-[var(--accent-neutral)]/40 bg-[var(--bg-surface)] px-2.5 py-1.5 font-sans text-[11.5px] text-[var(--text-primary)] shadow-xs"
         >
-          <div className="min-w-0 flex-1">
-            <span className="mr-1.5 font-mono text-[10px] text-[var(--text-muted)]">
-              {item.side === "old" ? `old L${item.lineNo}` : `L${item.lineNo}`}
-            </span>
-            <span className="whitespace-pre-wrap">{item.comment}</span>
+          <div className="flex min-w-0 flex-1 items-start gap-1.5">
+            <MessageSquareText className="mt-0.5 h-3 w-3 shrink-0 text-[var(--accent)]" />
+            <div className="min-w-0 flex-1">
+              <span className="mr-1.5 rounded bg-[var(--ds-tile)] px-1 py-px font-mono text-[10px] text-[var(--text-muted)]">
+                {item.side === "old" ? `old L${item.lineNumber}` : `L${item.lineNumber}`}
+              </span>
+              <span className="whitespace-pre-wrap break-words">{item.comment}</span>
+            </div>
           </div>
-          <button
-            type="button"
-            onClick={() => onRemoveComment(item.id)}
-            title={t("delete")}
-            className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
-          >
-            <X className="h-3 w-3" />
-          </button>
+          {(onRemoveLineComment || onRemoveComment) && (
+            <button
+              type="button"
+              onClick={() => handleRemoveComment(item.id)}
+              title={t("delete")}
+              aria-label={t("delete")}
+              className="shrink-0 rounded p-0.5 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-error)]"
+            >
+              <X className="h-3 w-3" />
+            </button>
+          )}
         </div>
       ))}
-      {isDraftHere && (
-        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans">
+      {isDraftHere && draftTarget && (
+        <div className="mx-3 my-1.5 rounded-lg border border-[var(--accent-neutral)] bg-[var(--bg-surface)] p-2 font-sans shadow-xs">
+          <div className="mb-1 flex items-center justify-between gap-2 text-[10.5px] text-[var(--text-muted)]">
+            <span className="font-mono">
+              {draftTarget.side === "old" ? `old L${draftTarget.lineNo}` : `L${draftTarget.lineNo}`}
+            </span>
+            <span>
+              {isZh
+                ? "Enter 保存 · Shift+Enter 换行 · Esc 取消"
+                : "Enter save · Shift+Enter newline · Esc cancel"}
+            </span>
+          </div>
           <textarea
+            ref={draftInputRef}
             rows={2}
             value={draftText}
             onChange={(e) => setDraftText(e.target.value)}
@@ -213,19 +328,19 @@ export const DiffLinesView = memo(function DiffLinesView({
               if (e.key === "Escape") {
                 e.preventDefault();
                 setDraftTarget(null);
-              } else if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+              } else if (e.key === "Enter" && !e.shiftKey) {
                 e.preventDefault();
                 submitDraft();
               }
             }}
             placeholder={t("diffCommentPlaceholder")}
-            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+            className="w-full resize-none rounded border border-[var(--border-subtle)] bg-[var(--bg-canvas)] px-2 py-1 text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none focus:border-[var(--border-strong)]"
           />
           <div className="mt-1.5 flex items-center justify-end gap-1.5">
             <button
               type="button"
               onClick={() => setDraftTarget(null)}
-              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+              className="rounded px-2 py-0.5 text-[11px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               {t("cancel")}
             </button>
@@ -233,7 +348,7 @@ export const DiffLinesView = memo(function DiffLinesView({
               type="button"
               disabled={!draftText.trim()}
               onClick={submitDraft}
-              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
+              className="rounded bg-[var(--accent-neutral)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               {t(submitLabelKey)}
             </button>
@@ -336,15 +451,11 @@ export const DiffLinesView = memo(function DiffLinesView({
 
                   const leftComments =
                     leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del"
-                      ? fileComments.filter(
-                          (c) => c.lineNo === leftLine.oldLineNo && c.side === "old",
-                        )
+                      ? getLineComments("old", leftLine.oldLineNo)
                       : [];
                   const rightComments =
                     rightLine && rightLine.newLineNo !== null && rightLine.kind !== "meta"
-                      ? fileComments.filter(
-                          (c) => c.lineNo === rightLine.newLineNo && c.side === "new",
-                        )
+                      ? getLineComments("new", rightLine.newLineNo)
                       : [];
                   const rowComments = [...leftComments, ...rightComments];
                   const isDraftHere =
@@ -366,8 +477,12 @@ export const DiffLinesView = memo(function DiffLinesView({
                               cls: leftCls,
                               lineNo: leftLine?.oldLineNo ?? null,
                               canComment: Boolean(
-                                leftLine && leftLine.oldLineNo !== null && leftLine.kind === "del",
+                                canAcceptComments &&
+                                  leftLine &&
+                                  leftLine.oldLineNo !== null &&
+                                  leftLine.kind === "del",
                               ),
+                              hasComments: leftComments.length > 0,
                               prefix: leftLine?.kind === "del" ? "-" : " ",
                             },
                             {
@@ -376,37 +491,51 @@ export const DiffLinesView = memo(function DiffLinesView({
                               cls: rightCls,
                               lineNo: rightLine?.newLineNo ?? null,
                               canComment: Boolean(
-                                rightLine &&
+                                canAcceptComments &&
+                                  rightLine &&
                                   rightLine.newLineNo !== null &&
                                   rightLine.kind !== "meta",
                               ),
+                              hasComments: rightComments.length > 0,
                               prefix: rightLine?.kind === "add" ? "+" : " ",
                             },
                           ] as const
-                        ).map(({ side, line, cls, lineNo, canComment, prefix }) => (
+                        ).map(({ side, line, cls, lineNo, canComment, hasComments, prefix }) => (
                           <div key={side} className={`group flex min-w-0 items-start ${cls}`}>
                             <div className="flex w-12 shrink-0 select-none items-center justify-end gap-0.5 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
                               {canComment && line && lineNo !== null ? (
                                 <button
                                   type="button"
                                   title={t("diffAddInlineComment")}
-                                  onClick={() => {
-                                    setDraftTarget({
-                                      lineId: line.id,
-                                      lineNo,
-                                      side,
-                                      codeLine: line.content,
-                                    });
-                                    setDraftText("");
-                                  }}
-                                  className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                                  aria-label={t("diffAddInlineComment")}
+                                  onClick={() =>
+                                    openDraftForLine(line.id, lineNo, side, line.content)
+                                  }
+                                  className={`flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity ${
+                                    hasComments || draftTarget?.lineId === line.id
+                                      ? "opacity-100"
+                                      : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                                  }`}
                                 >
                                   <Plus className="h-2.5 w-2.5" />
                                 </button>
                               ) : (
                                 <span className="w-3.5 shrink-0" />
                               )}
-                              <span className="w-7 text-right">{lineNo ?? ""}</span>
+                              {canComment && line && lineNo !== null ? (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    openDraftForLine(line.id, lineNo, side, line.content)
+                                  }
+                                  title={t("diffAddInlineComment")}
+                                  className="w-7 text-right transition-colors hover:text-[var(--text-primary)]"
+                                >
+                                  {lineNo}
+                                </button>
+                              ) : (
+                                <span className="w-7 text-right">{lineNo ?? ""}</span>
+                              )}
                             </div>
                             <span className="selectable-content min-w-0 flex-1 overflow-x-hidden pr-2 whitespace-pre text-[var(--text-primary)]">
                               {line ? renderCodeCellContent(line.id, prefix, line.content) : " "}
@@ -432,10 +561,12 @@ export const DiffLinesView = memo(function DiffLinesView({
                 {hunk.lines.map((line) => {
                   const side: "new" | "old" = line.kind === "del" ? "old" : "new";
                   const effectiveLineNo = side === "old" ? line.oldLineNo : line.newLineNo;
-                  const canComment = effectiveLineNo !== null && line.kind !== "meta";
-                  const lineComments = canComment
-                    ? fileComments.filter((c) => c.lineNo === effectiveLineNo && c.side === side)
-                    : [];
+                  const canComment =
+                    canAcceptComments && effectiveLineNo !== null && line.kind !== "meta";
+                  const lineComments =
+                    effectiveLineNo !== null && line.kind !== "meta"
+                      ? getLineComments(side, effectiveLineNo)
+                      : [];
                   const isDraftHere = draftTarget?.lineId === line.id;
                   const rowCls =
                     line.kind === "add"
@@ -453,27 +584,39 @@ export const DiffLinesView = memo(function DiffLinesView({
                         }`}
                       >
                         <div className="flex w-14 shrink-0 select-none items-center justify-end gap-1 pr-1.5 text-[10px] text-[var(--text-muted)]/80 tabular-nums">
-                          {canComment ? (
+                          {canComment && effectiveLineNo !== null ? (
                             <button
                               type="button"
                               title={t("diffAddInlineComment")}
-                              onClick={() => {
-                                setDraftTarget({
-                                  lineId: line.id,
-                                  lineNo: effectiveLineNo,
-                                  side,
-                                  codeLine: line.content,
-                                });
-                                setDraftText("");
-                              }}
-                              className="flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                              aria-label={t("diffAddInlineComment")}
+                              onClick={() =>
+                                openDraftForLine(line.id, effectiveLineNo, side, line.content)
+                              }
+                              className={`flex h-4 w-4 shrink-0 items-center justify-center rounded bg-[var(--accent-neutral)] text-[var(--accent-contrast)] transition-opacity ${
+                                lineComments.length > 0 || isDraftHere
+                                  ? "opacity-100"
+                                  : "opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+                              }`}
                             >
                               <Plus className="h-2.5 w-2.5" />
                             </button>
                           ) : (
                             <span className="w-4 shrink-0" />
                           )}
-                          <span className="w-8 text-right">{effectiveLineNo ?? ""}</span>
+                          {canComment && effectiveLineNo !== null ? (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openDraftForLine(line.id, effectiveLineNo, side, line.content)
+                              }
+                              title={t("diffAddInlineComment")}
+                              className="w-8 text-right transition-colors hover:text-[var(--text-primary)]"
+                            >
+                              {effectiveLineNo}
+                            </button>
+                          ) : (
+                            <span className="w-8 text-right">{effectiveLineNo ?? ""}</span>
+                          )}
                         </div>
                         <span
                           className={`selectable-content flex-1 pr-3 whitespace-pre ${

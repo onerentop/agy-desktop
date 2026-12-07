@@ -52,6 +52,11 @@ const ActivityBoardPage = lazy(() =>
     default: m.ActivityBoardPage,
   })),
 );
+const MultiPaneBoard = lazy(() =>
+  import("./features/multipane/index.ts").then((m) => ({
+    default: m.MultiPaneBoard,
+  })),
+);
 const SplitChatPane = lazy(() =>
   import("./features/chat/SplitChatPane.tsx").then((m) => ({
     default: m.SplitChatPane,
@@ -480,6 +485,10 @@ export function App() {
               ) : mainView === "board" ? (
                 <AppErrorBoundary variant="panel" label="Activity Board" resetKey={mainView}>
                   <ActivityBoardPage />
+                </AppErrorBoundary>
+              ) : mainView === "multipane" ? (
+                <AppErrorBoundary variant="panel" label="Multi-Pane Board" resetKey={mainView}>
+                  <MultiPaneBoard />
                 </AppErrorBoundary>
               ) : (
                 <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">

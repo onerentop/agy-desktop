@@ -28,6 +28,7 @@ import { ProjectSectionItem } from "./ProjectSectionItem.tsx";
 import { SessionHoverCard } from "./SessionHoverCard.tsx";
 import { SessionRow } from "./SessionRow.tsx";
 import { SidebarBotsSection } from "./SidebarBotsSection.tsx";
+import { type SidebarOverviewFilterMode, SidebarOverviewPanel } from "./SidebarOverviewPanel.tsx";
 import {
   buildFooterNavItems,
   EMPTY_SESSIONS,
@@ -109,6 +110,9 @@ export function ExpandedSidebar() {
 
   const [expandedLimits, setExpandedLimits] = useState<Record<string, boolean>>({});
   const [archivedSectionExpanded, setArchivedSectionExpanded] = useState(true);
+  const [sidebarViewMode, setSidebarViewMode] = useState<"list" | SidebarOverviewFilterMode>(
+    "list",
+  );
   const [hoveredSession, setHoveredSession] = useState<{
     session: Session;
     rect: DOMRect;
@@ -195,6 +199,47 @@ export function ExpandedSidebar() {
     for (const p of allProjects) map.set(p.id, p);
     return map;
   }, [allProjects]);
+
+  const overviewMeta = useMemo(() => {
+    const runningSessionIds = new Set<string>();
+    for (const [sid, active] of Object.entries(runningSessions)) {
+      if (active) runningSessionIds.add(sid);
+    }
+    const pendingSessionIds = new Set<string>();
+    const pendingCountBySessionId = new Map<string, number>();
+    for (const [sid, list] of Object.entries(pendingPermissionsBySession)) {
+      if (list && list.length > 0) {
+        pendingSessionIds.add(sid);
+        pendingCountBySessionId.set(sid, (pendingCountBySessionId.get(sid) ?? 0) + list.length);
+      }
+    }
+    for (const [sid, list] of Object.entries(pendingAsksBySession)) {
+      if (list && list.length > 0) {
+        pendingSessionIds.add(sid);
+        pendingCountBySessionId.set(sid, (pendingCountBySessionId.get(sid) ?? 0) + list.length);
+      }
+    }
+    const projectNameById = new Map<string, string>();
+    for (const p of allProjects) projectNameById.set(p.id, p.name);
+    let attentionCount = 0;
+    for (const s of sessions) {
+      if (s.archived || s.isScheduled) continue;
+      if (
+        pendingSessionIds.has(s.id) ||
+        runningSessionIds.has(s.id) ||
+        s.workerStatus === "running"
+      ) {
+        attentionCount += 1;
+      }
+    }
+    return {
+      runningSessionIds,
+      pendingSessionIds,
+      pendingCountBySessionId,
+      projectNameById,
+      attentionCount,
+    };
+  }, [allProjects, sessions, runningSessions, pendingPermissionsBySession, pendingAsksBySession]);
 
   const remoteHostById = useMemo(() => {
     const map = new Map<string, RemoteHost>();
@@ -696,220 +741,277 @@ export function ExpandedSidebar() {
         </button>
       </div>
 
-      {/* Scrollable Pinned, Projects, Temporary & Archived Sessions */}
+      {/* Compact 3-way View Mode Switcher: List / Overview / Pending */}
+      <div className="shrink-0 border-b border-[var(--border-subtle)]/60 px-2.5 py-1.5">
+        <div
+          role="tablist"
+          aria-label={i18n.language.startsWith("zh") ? "侧栏视图切换" : "Sidebar view mode"}
+          className="grid grid-cols-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5 text-[11px]"
+        >
+          {(
+            [
+              { id: "list", label: i18n.language.startsWith("zh") ? "列表" : "List" },
+              { id: "overview", label: i18n.language.startsWith("zh") ? "全览" : "Overview" },
+              { id: "pending", label: i18n.language.startsWith("zh") ? "待处理" : "Pending" },
+            ] as const
+          ).map(({ id, label }) => {
+            const active = sidebarViewMode === id;
+            return (
+              <button
+                key={id}
+                type="button"
+                role="tab"
+                aria-selected={active}
+                onClick={() => setSidebarViewMode(id)}
+                className={`inline-flex items-center justify-center gap-1 rounded-md px-1.5 py-1 transition-colors ${
+                  active
+                    ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                    : "text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                }`}
+              >
+                <span className="truncate">{label}</span>
+                {id === "pending" && overviewMeta.attentionCount > 0 && (
+                  <span className="rounded-full bg-[var(--status-warning)]/20 px-1 py-px font-mono text-[9.5px] font-semibold leading-none tabular-nums text-[var(--status-warning)]">
+                    {overviewMeta.attentionCount}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Scrollable Pinned, Projects, Temporary & Archived Sessions (or Overview Panel) */}
       <div className="flex-1 overflow-y-auto px-2 py-2" onScroll={clearHoverCard}>
-        {/* Global PINNED Section */}
-        {pinnedSessions.length > 0 && (
-          <div className="mb-3">
-            <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-              <span>{t("pinned")}</span>
-              <span className="tabular-nums">{pinnedSessions.length}</span>
+        {sidebarViewMode !== "list" ? (
+          <SidebarOverviewPanel
+            sessions={sessions}
+            runningSessionIds={overviewMeta.runningSessionIds}
+            pendingSessionIds={overviewMeta.pendingSessionIds}
+            pendingCountBySessionId={overviewMeta.pendingCountBySessionId}
+            projectNameById={overviewMeta.projectNameById}
+            activeSessionId={activeSessionId}
+            filterMode={sidebarViewMode}
+            onSelectSession={(id) => void selectSession(id)}
+          />
+        ) : (
+          <>
+            {/* Global PINNED Section */}
+            {pinnedSessions.length > 0 && (
+              <div className="mb-3">
+                <div className="mb-1 flex items-center justify-between px-2 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+                  <span>{t("pinned")}</span>
+                  <span className="tabular-nums">{pinnedSessions.length}</span>
+                </div>
+                <div className="flex flex-col gap-0.5">
+                  {pinnedSessions.map((sess) =>
+                    renderSessionRow(sess, { showProjectSub: true, keyPrefix: "pinned" }),
+                  )}
+                </div>
+              </div>
+            )}
+
+            {/* Bots Section (Personal Long-Term Memory Assistants & Multi-Bot Groups) */}
+            <SidebarBotsSection
+              memoryBots={memoryBots}
+              sessionsByBotId={sessionsByBotId}
+              botGroupSessions={botGroupSessions}
+              activeSessionId={activeSessionId}
+              runningSessions={runningSessions}
+              ltmConfig={ltmConfig}
+              openBotMenuId={openBotMenuId}
+              confirmResetBotId={confirmResetBotId}
+              resettingBotId={resettingBotId}
+              onSetOpenBotMenuId={setOpenBotMenuId}
+              onSetConfirmResetBotId={setConfirmResetBotId}
+              onOpenBot={(bot) => void handleOpenBot(bot)}
+              onResetBotConversation={(bot) => void handleResetBotConversation(bot)}
+              onSelectSession={(id) => void selectSession(id)}
+              onOpenCreateBotModal={() => openCreateBotModal(true)}
+              onOpenBotMemoryModal={(botId) => openBotMemoryModal(botId)}
+              onOpenBotSettings={() => openSettings("long-term-memory")}
+            />
+
+            {/* Projects Section */}
+            <div className="group/sec mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <button
+                type="button"
+                onClick={() => toggleSidebarView(mainView, "projects")}
+                className="uppercase tracking-wider transition-colors hover:text-[var(--text-primary)]"
+              >
+                {t("projects")}
+              </button>
+              <div className="flex items-center gap-0.5">
+                <button
+                  type="button"
+                  onClick={() => setCloneModalOpen(true)}
+                  title={t("cloneRepoBtn")}
+                  aria-label={t("cloneRepoBtn")}
+                  className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Download className="h-3.5 w-3.5" />
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void openProjectDialog()}
+                  title={t("addProject")}
+                  aria-label={t("addProject")}
+                  className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+
+            {projects.length === 0 ? (
+              <button
+                type="button"
+                onClick={() => void openProjectDialog()}
+                className="mx-1 mt-1 flex w-[calc(100%-8px)] items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <FolderPlus className="h-3.5 w-3.5" />
+                <span>{t("addProject")}</span>
+              </button>
+            ) : (
+              <div className="flex flex-col gap-1">
+                {projects.map((proj) => {
+                  const allProjSessions = allSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
+                  const projSessions = sortedSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
+                  const runningCount = allProjSessions.reduce(
+                    (acc, s) =>
+                      acc +
+                      (runningSessions[s.id] ? 1 : 0) +
+                      (subagentSummaryByParentId.get(s.id)?.running ?? 0),
+                    0,
+                  );
+                  const waitingCount = allProjSessions.reduce(
+                    (acc, s) =>
+                      acc +
+                      (pendingPermissionsBySession[s.id]?.length ?? 0) +
+                      (pendingAsksBySession[s.id]?.length ?? 0) +
+                      (subagentSummaryByParentId.get(s.id)?.pending ?? 0),
+                    0,
+                  );
+
+                  return (
+                    <ProjectSectionItem
+                      key={proj.id}
+                      project={proj}
+                      isCollapsed={Boolean(collapsedProjects[proj.id])}
+                      projSessions={projSessions}
+                      showAll={Boolean(expandedLimits[proj.id])}
+                      runningCount={runningCount}
+                      waitingCount={waitingCount}
+                      sidebarRunningIndicators={sidebarRunningIndicators}
+                      remoteHostName={
+                        proj.remoteHostId ? remoteHostById.get(proj.remoteHostId)?.name : undefined
+                      }
+                      isProjMenuOpen={openProjectMenuId === proj.id}
+                      isRenamingProj={renamingProjectId === proj.id}
+                      projectNameDraft={projectNameDraft}
+                      projectRenameInputRef={projectRenameInputRef}
+                      worktreeProbe={worktreeProbes[proj.id]}
+                      onToggleCollapsed={toggleProjectCollapsed}
+                      onOpenContextMenu={(projectId) => {
+                        setOpenSessionMenuId(null);
+                        setSortMenuOpen(false);
+                        setOpenProjectMenuId(projectId);
+                      }}
+                      onToggleMenu={(projectId, isCurrentlyOpen) => {
+                        setOpenSessionMenuId(null);
+                        setSortMenuOpen(false);
+                        setOpenProjectMenuId(isCurrentlyOpen ? null : projectId);
+                      }}
+                      onCloseMenu={() => setOpenProjectMenuId(null)}
+                      onStartRename={(projectId, name) => {
+                        setProjectNameDraft(name);
+                        setRenamingProjectId(projectId);
+                      }}
+                      onProjectNameDraftChange={setProjectNameDraft}
+                      onCommitRename={commitProjectRename}
+                      onCancelRename={() => setRenamingProjectId(null)}
+                      onExpandLimit={(projectId) =>
+                        setExpandedLimits((prev) => ({ ...prev, [projectId]: true }))
+                      }
+                      renderSessionRow={(sess) => renderSessionRow(sess)}
+                    />
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Temporary Sessions */}
+            <div className="mt-4 mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
+              <span>{t("temporary")}</span>
+              <button
+                type="button"
+                onClick={() => void createSession(null, { reuseEmpty: true })}
+                title={t("newTemporarySession")}
+                className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
             </div>
             <div className="flex flex-col gap-0.5">
-              {pinnedSessions.map((sess) =>
-                renderSessionRow(sess, { showProjectSub: true, keyPrefix: "pinned" }),
+              {(expandedLimits.__temp__ ? tempSessions : tempSessions.slice(0, PAGE_LIMIT)).map(
+                (sess) => renderSessionRow(sess),
+              )}
+              {!expandedLimits.__temp__ && tempSessions.length > PAGE_LIMIT && (
+                <button
+                  type="button"
+                  onClick={() => setExpandedLimits((prev) => ({ ...prev, __temp__: true }))}
+                  className="rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {t("loadMore", { count: tempSessions.length - PAGE_LIMIT })}
+                </button>
               )}
             </div>
-          </div>
-        )}
 
-        {/* Bots Section (Personal Long-Term Memory Assistants & Multi-Bot Groups) */}
-        <SidebarBotsSection
-          memoryBots={memoryBots}
-          sessionsByBotId={sessionsByBotId}
-          botGroupSessions={botGroupSessions}
-          activeSessionId={activeSessionId}
-          runningSessions={runningSessions}
-          ltmConfig={ltmConfig}
-          openBotMenuId={openBotMenuId}
-          confirmResetBotId={confirmResetBotId}
-          resettingBotId={resettingBotId}
-          onSetOpenBotMenuId={setOpenBotMenuId}
-          onSetConfirmResetBotId={setConfirmResetBotId}
-          onOpenBot={(bot) => void handleOpenBot(bot)}
-          onResetBotConversation={(bot) => void handleResetBotConversation(bot)}
-          onSelectSession={(id) => void selectSession(id)}
-          onOpenCreateBotModal={() => openCreateBotModal(true)}
-          onOpenBotMemoryModal={(botId) => openBotMemoryModal(botId)}
-          onOpenBotSettings={() => openSettings("long-term-memory")}
-        />
-
-        {/* Projects Section */}
-        <div className="group/sec mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          <button
-            type="button"
-            onClick={() => toggleSidebarView(mainView, "projects")}
-            className="uppercase tracking-wider transition-colors hover:text-[var(--text-primary)]"
-          >
-            {t("projects")}
-          </button>
-          <div className="flex items-center gap-0.5">
-            <button
-              type="button"
-              onClick={() => setCloneModalOpen(true)}
-              title={t("cloneRepoBtn")}
-              aria-label={t("cloneRepoBtn")}
-              className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <Download className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              onClick={() => void openProjectDialog()}
-              title={t("addProject")}
-              aria-label={t("addProject")}
-              className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <FolderPlus className="h-3.5 w-3.5" />
-            </button>
-          </div>
-        </div>
-
-        {projects.length === 0 ? (
-          <button
-            type="button"
-            onClick={() => void openProjectDialog()}
-            className="mx-1 mt-1 flex w-[calc(100%-8px)] items-center justify-center gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-2.5 text-xs text-[var(--text-secondary)] transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <FolderPlus className="h-3.5 w-3.5" />
-            <span>{t("addProject")}</span>
-          </button>
-        ) : (
-          <div className="flex flex-col gap-1">
-            {projects.map((proj) => {
-              const allProjSessions = allSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
-              const projSessions = sortedSessionsByProjectId.get(proj.id) ?? EMPTY_SESSIONS;
-              const runningCount = allProjSessions.reduce(
-                (acc, s) =>
-                  acc +
-                  (runningSessions[s.id] ? 1 : 0) +
-                  (subagentSummaryByParentId.get(s.id)?.running ?? 0),
-                0,
-              );
-              const waitingCount = allProjSessions.reduce(
-                (acc, s) =>
-                  acc +
-                  (pendingPermissionsBySession[s.id]?.length ?? 0) +
-                  (pendingAsksBySession[s.id]?.length ?? 0) +
-                  (subagentSummaryByParentId.get(s.id)?.pending ?? 0),
-                0,
-              );
-
-              return (
-                <ProjectSectionItem
-                  key={proj.id}
-                  project={proj}
-                  isCollapsed={Boolean(collapsedProjects[proj.id])}
-                  projSessions={projSessions}
-                  showAll={Boolean(expandedLimits[proj.id])}
-                  runningCount={runningCount}
-                  waitingCount={waitingCount}
-                  sidebarRunningIndicators={sidebarRunningIndicators}
-                  remoteHostName={
-                    proj.remoteHostId ? remoteHostById.get(proj.remoteHostId)?.name : undefined
-                  }
-                  isProjMenuOpen={openProjectMenuId === proj.id}
-                  isRenamingProj={renamingProjectId === proj.id}
-                  projectNameDraft={projectNameDraft}
-                  projectRenameInputRef={projectRenameInputRef}
-                  worktreeProbe={worktreeProbes[proj.id]}
-                  onToggleCollapsed={toggleProjectCollapsed}
-                  onOpenContextMenu={(projectId) => {
-                    setOpenSessionMenuId(null);
-                    setSortMenuOpen(false);
-                    setOpenProjectMenuId(projectId);
-                  }}
-                  onToggleMenu={(projectId, isCurrentlyOpen) => {
-                    setOpenSessionMenuId(null);
-                    setSortMenuOpen(false);
-                    setOpenProjectMenuId(isCurrentlyOpen ? null : projectId);
-                  }}
-                  onCloseMenu={() => setOpenProjectMenuId(null)}
-                  onStartRename={(projectId, name) => {
-                    setProjectNameDraft(name);
-                    setRenamingProjectId(projectId);
-                  }}
-                  onProjectNameDraftChange={setProjectNameDraft}
-                  onCommitRename={commitProjectRename}
-                  onCancelRename={() => setRenamingProjectId(null)}
-                  onExpandLimit={(projectId) =>
-                    setExpandedLimits((prev) => ({ ...prev, [projectId]: true }))
-                  }
-                  renderSessionRow={(sess) => renderSessionRow(sess)}
-                />
-              );
-            })}
-          </div>
-        )}
-
-        {/* Temporary Sessions */}
-        <div className="mt-4 mb-1 flex items-center justify-between px-2 py-0.5 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)]">
-          <span>{t("temporary")}</span>
-          <button
-            type="button"
-            onClick={() => void createSession(null, { reuseEmpty: true })}
-            title={t("newTemporarySession")}
-            className="rounded-md p-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-          >
-            <Plus className="h-3.5 w-3.5" />
-          </button>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          {(expandedLimits.__temp__ ? tempSessions : tempSessions.slice(0, PAGE_LIMIT)).map(
-            (sess) => renderSessionRow(sess),
-          )}
-          {!expandedLimits.__temp__ && tempSessions.length > PAGE_LIMIT && (
-            <button
-              type="button"
-              onClick={() => setExpandedLimits((prev) => ({ ...prev, __temp__: true }))}
-              className="rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              {t("loadMore", { count: tempSessions.length - PAGE_LIMIT })}
-            </button>
-          )}
-        </div>
-
-        {/* Settled / Archived Collapsible Section */}
-        {showArchivedSessions && archivedSessions.length > 0 && (
-          <div className="mt-4 border-t border-[var(--border-subtle)]/60 pt-2.5">
-            <button
-              type="button"
-              onClick={() => setArchivedSectionExpanded((v) => !v)}
-              className="mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                {archivedSectionExpanded ? (
-                  <ChevronDown className="h-3 w-3 shrink-0" />
-                ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0" />
-                )}
-                <Archive className="h-3 w-3 shrink-0 opacity-75" />
-                <span>{t("archivedTag")}</span>
-              </span>
-              <span className="rounded-full bg-[var(--ds-tile)] px-1.5 py-px font-mono text-[9.5px] tabular-nums text-[var(--text-muted)]">
-                {archivedSessions.length}
-              </span>
-            </button>
-            {archivedSectionExpanded && (
-              <div className="flex flex-col gap-0.5">
-                {(expandedLimits.__archived__
-                  ? archivedSessions
-                  : archivedSessions.slice(0, PAGE_LIMIT)
-                ).map((sess) =>
-                  renderSessionRow(sess, { showProjectSub: true, keyPrefix: "archived" }),
-                )}
-                {!expandedLimits.__archived__ && archivedSessions.length > PAGE_LIMIT && (
-                  <button
-                    type="button"
-                    onClick={() => setExpandedLimits((prev) => ({ ...prev, __archived__: true }))}
-                    className="rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                  >
-                    {t("loadMore", { count: archivedSessions.length - PAGE_LIMIT })}
-                  </button>
+            {/* Settled / Archived Collapsible Section */}
+            {showArchivedSessions && archivedSessions.length > 0 && (
+              <div className="mt-4 border-t border-[var(--border-subtle)]/60 pt-2.5">
+                <button
+                  type="button"
+                  onClick={() => setArchivedSectionExpanded((v) => !v)}
+                  className="mb-1 flex w-full items-center justify-between rounded-lg px-2 py-1 text-[10.5px] font-semibold uppercase tracking-wider text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    {archivedSectionExpanded ? (
+                      <ChevronDown className="h-3 w-3 shrink-0" />
+                    ) : (
+                      <ChevronRight className="h-3 w-3 shrink-0" />
+                    )}
+                    <Archive className="h-3 w-3 shrink-0 opacity-75" />
+                    <span>{t("archivedTag")}</span>
+                  </span>
+                  <span className="rounded-full bg-[var(--ds-tile)] px-1.5 py-px font-mono text-[9.5px] tabular-nums text-[var(--text-muted)]">
+                    {archivedSessions.length}
+                  </span>
+                </button>
+                {archivedSectionExpanded && (
+                  <div className="flex flex-col gap-0.5">
+                    {(expandedLimits.__archived__
+                      ? archivedSessions
+                      : archivedSessions.slice(0, PAGE_LIMIT)
+                    ).map((sess) =>
+                      renderSessionRow(sess, { showProjectSub: true, keyPrefix: "archived" }),
+                    )}
+                    {!expandedLimits.__archived__ && archivedSessions.length > PAGE_LIMIT && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setExpandedLimits((prev) => ({ ...prev, __archived__: true }))
+                        }
+                        className="rounded-lg px-2 py-1 text-left text-[11px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      >
+                        {t("loadMore", { count: archivedSessions.length - PAGE_LIMIT })}
+                      </button>
+                    )}
+                  </div>
                 )}
               </div>
             )}
-          </div>
+          </>
         )}
       </div>
 

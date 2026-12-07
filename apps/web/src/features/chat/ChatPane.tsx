@@ -1,7 +1,10 @@
 import {
+  DEFAULT_GROUP_DISCUSSION_POLICY,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  type GroupDiscussionMode,
+  type GroupDiscussionPolicy,
   type MemoryBotProfile,
   type ModelOption,
 } from "@agy-desktop/shared";
@@ -51,6 +54,14 @@ import { SelectionQuoteBar } from "./SelectionQuoteBar.tsx";
 import { SessionOutlineRail } from "./SessionOutlineRail.tsx";
 import { filterSupersededLiveBlocks, projectTranscriptSegments } from "./turnProcessModel.ts";
 
+const GROUP_DISCUSSION_MODES: ReadonlyArray<{ value: GroupDiscussionMode; label: string }> = [
+  { value: "relay", label: "顺序接力" },
+  { value: "parallel", label: "并行盲答" },
+  { value: "independent_review", label: "独立盲审" },
+  { value: "roundtable", label: "圆桌讨论" },
+];
+const ROUNDTABLE_ROUNDS = [1, 2, 3, 4, 5] as const;
+
 export function ChatPane() {
   const { t } = useTranslation();
   const chatMaxWidth = useAppStore((s) => s.config.chatMaxWidth);
@@ -61,6 +72,7 @@ export function ChatPane() {
   const enableRadialMenu = useAppStore((s) => s.config.enableRadialMenu);
   const defaultModelId = useAppStore((s) => s.config.defaultModelId);
   const ltmConfig = useAppStore((s) => s.config.longTermMemory);
+  const groupChatPolicies = useAppStore((s) => s.config.groupChatPolicies);
   const locale = useAppStore((s) => s.config.locale);
   const authStatus = useAppStore((s) => s.authStatus);
   const binaryStatus = useAppStore((s) => s.binaryStatus);
@@ -441,6 +453,29 @@ export function ChatPane() {
     });
   }, [activeSession?.participantBotIds, ltmConfig]);
 
+  const currentGroupPolicy: GroupDiscussionPolicy = activeSessionId
+    ? (groupChatPolicies?.[activeSessionId] ?? DEFAULT_GROUP_DISCUSSION_POLICY)
+    : DEFAULT_GROUP_DISCUSSION_POLICY;
+
+  const handleUpdateGroupPolicy = useCallback(
+    async (patch: Partial<GroupDiscussionPolicy>) => {
+      if (!activeSessionId) return;
+      const base = groupChatPolicies?.[activeSessionId] ?? DEFAULT_GROUP_DISCUSSION_POLICY;
+      const nextPolicy: GroupDiscussionPolicy = { ...base, ...patch };
+      try {
+        await updateConfig({
+          groupChatPolicies: {
+            ...(groupChatPolicies ?? {}),
+            [activeSessionId]: nextPolicy,
+          },
+        });
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+      }
+    },
+    [activeSessionId, groupChatPolicies, updateConfig, showToast],
+  );
+
   if (!activeSession) {
     return (
       <div className="flex flex-1 flex-col items-center justify-center bg-[var(--bg-canvas)] p-8 text-center">
@@ -613,6 +648,71 @@ export function ChatPane() {
           >
             {showBookmarksOnly ? t("bookmarksShowAll") : t("bookmarksShowOnly")}
           </button>
+        </div>
+      )}
+
+      {/* Multi-Bot Group Chat Discussion Mode Toolbar */}
+      {groupParticipantBots.length >= 2 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)]/75 px-4 py-1.5 text-xs">
+          <div className="flex items-center gap-1.5 text-[var(--text-secondary)]">
+            <Bot className="h-3.5 w-3.5 shrink-0 text-[var(--status-accent)]" />
+            <span className="font-medium text-[var(--text-primary)]">
+              群聊 · {groupParticipantBots.length} 位 Bot
+            </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <fieldset
+              aria-label="群聊讨论模式"
+              className="m-0 inline-flex items-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-0.5"
+            >
+              {GROUP_DISCUSSION_MODES.map((item) => {
+                const active = currentGroupPolicy.mode === item.value;
+                return (
+                  <button
+                    key={item.value}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => void handleUpdateGroupPolicy({ mode: item.value })}
+                    className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--status-accent-soft)] text-[var(--status-accent)]"
+                        : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </fieldset>
+
+            {currentGroupPolicy.mode === "roundtable" && (
+              <fieldset
+                aria-label="圆桌讨论轮次"
+                className="m-0 inline-flex items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-0.5"
+              >
+                <span className="px-1 text-[10.5px] text-[var(--text-muted)]">轮次</span>
+                {ROUNDTABLE_ROUNDS.map((round) => {
+                  const active = currentGroupPolicy.maxRounds === round;
+                  return (
+                    <button
+                      key={round}
+                      type="button"
+                      aria-pressed={active}
+                      onClick={() => void handleUpdateGroupPolicy({ maxRounds: round })}
+                      className={`min-w-[22px] rounded-full px-1.5 py-0.5 font-mono text-[10.5px] font-medium tabular-nums transition-colors ${
+                        active
+                          ? "bg-[var(--accent-neutral)] text-[var(--accent-contrast)]"
+                          : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      }`}
+                    >
+                      {round}
+                    </button>
+                  );
+                })}
+              </fieldset>
+            )}
+          </div>
         </div>
       )}
 

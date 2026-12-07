@@ -9,6 +9,7 @@ import {
   FileText,
   GitBranch,
   Image as ImageIcon,
+  LayoutGrid,
   Link2,
   Loader2,
   OctagonAlert,
@@ -63,6 +64,7 @@ export function Titlebar() {
   const navHistory = useAppStore((s) => s.navHistory);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
   const workPanelOpen = useAppStore((s) => s.workPanelOpen);
+  const mainView = useAppStore((s) => s.mainView);
   const terminalOpen = useAppStore((s) => s.terminalOpen);
   const remoteHosts = useAppStore((s) => s.remoteHosts);
   const computerPolicy = useAppStore((s) => s.computerPolicy);
@@ -508,6 +510,26 @@ export function Titlebar() {
         )}
 
         <FleetStatusPill />
+
+        <button
+          type="button"
+          onClick={() =>
+            useAppStore.setState({
+              mainView: mainView === "multipane" ? "chat" : "multipane",
+            })
+          }
+          title={mainView === "multipane" ? "返回单对话" : "多屏并行"}
+          aria-label="多屏并行"
+          aria-pressed={mainView === "multipane"}
+          className={`flex h-7 items-center gap-1.5 rounded-lg px-2 text-[11.5px] font-medium transition-colors ${
+            mainView === "multipane"
+              ? "bg-[var(--bg-active)] text-[var(--text-primary)] shadow-xs"
+              : "text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+          }`}
+        >
+          <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
+          <span className="hidden lg:inline">多屏并行</span>
+        </button>
 
         <button
           type="button"

@@ -5,18 +5,21 @@ import {
   ChevronsDownUp,
   ChevronsUpDown,
   ChevronUp,
+  MessageSquarePlus,
   RotateCcw,
   Send,
+  Trash2,
 } from "lucide-react";
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   countDiffStats,
   type DiffViewMode,
-  type InlineDiffComment,
   type ParsedDiffHunk,
   splitFilePath,
 } from "../diffReviewUtils.ts";
 import { DiffLinesView } from "./DiffLinesView.tsx";
+import type { DiffInlineComment, NewDiffInlineComment } from "./diffInlineComments.ts";
 import { DiffModeSwitch, IgnoreWhitespaceButton, InlineCommentsBar } from "./ReviewToolbar.tsx";
 import {
   type DiffLinesSummary,
@@ -46,9 +49,10 @@ export interface DiffDetailPaneProps {
   allHunksCollapsed: boolean;
   onToggleFoldAllHunks: () => void;
   onSummaryChange: (summary: DiffLinesSummary) => void;
-  inlineComments: InlineDiffComment[];
-  onAddInlineComment: (item: Omit<InlineDiffComment, "id">) => void;
-  onRemoveInlineComment: (id: string) => void;
+  inlineComments: DiffInlineComment[];
+  commentsByLine: Map<string, DiffInlineComment[]>;
+  onAddLineComment: (item: NewDiffInlineComment) => void;
+  onRemoveLineComment: (id: string) => void;
   onClearInlineComments: () => void;
   onDispatchInlineReview: (sendImmediately: boolean) => void;
   onRevertActiveHunk: (hunk: ParsedDiffHunk) => void;
@@ -76,14 +80,16 @@ export function DiffDetailPane({
   onToggleFoldAllHunks,
   onSummaryChange,
   inlineComments,
-  onAddInlineComment,
-  onRemoveInlineComment,
+  commentsByLine,
+  onAddLineComment,
+  onRemoveLineComment,
   onClearInlineComments,
   onDispatchInlineReview,
   onRevertActiveHunk,
   onRollbackSnapshot,
 }: DiffDetailPaneProps) {
   const { t } = useTranslation();
+  const [confirmClear, setConfirmClear] = useState(false);
 
   const activeItemId = activeSnap?.id ?? activeWorking?.relPath ?? null;
   const activeRelPath = activeSnap?.relPath ?? activeWorking?.relPath ?? null;
@@ -240,21 +246,83 @@ export function DiffDetailPane({
             </button>
           )}
 
-          {inlineComments.length > 0 && (
+          {inlineComments.length > 0 && !showBackButton && (
             <button
               type="button"
               disabled={!sessionId}
               onClick={() => onDispatchInlineReview(true)}
-              title={t("diffInlineQueueCount", { count: inlineComments.length })}
+              title={
+                isZh
+                  ? `待发批注 (${inlineComments.length})`
+                  : t("diffInlineQueueCount", { count: inlineComments.length })
+              }
               className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-1 text-[10.5px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
             >
               <Send className="h-2.5 w-2.5" />
               <span className="tabular-nums">{inlineComments.length}</span>
-              {isWidePane && <span>{t("diffSendReviewToAgent")}</span>}
+              {isWidePane && <span>{isZh ? "发送给 Agent" : t("diffSendReviewToAgent")}</span>}
             </button>
           )}
         </div>
       </div>
+
+      {/* Narrow Drawer Top Pending Comments Banner */}
+      {showBackButton && inlineComments.length > 0 && (
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--accent-neutral)]/35 bg-[var(--ds-tile)] px-2.5 py-1.5 text-[11px]">
+          <div className="flex min-w-0 items-center gap-1.5 text-[var(--text-primary)]">
+            <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+            <span className="truncate font-medium tabular-nums">
+              {isZh
+                ? `待发批注 (${inlineComments.length})`
+                : `Pending comments (${inlineComments.length})`}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {confirmClear ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClearInlineComments();
+                    setConfirmClear(false);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/40 bg-[var(--status-error)]/10 px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-error)] transition-colors hover:bg-[var(--status-error)]/20"
+                >
+                  <Trash2 className="h-2.5 w-2.5" />
+                  <span>{isZh ? "确认清空" : "Confirm clear"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmClear(false)}
+                  className="rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  {t("cancel")}
+                </button>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => setConfirmClear(true)}
+                className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+              >
+                {isZh ? "清空" : t("clear")}
+              </button>
+            )}
+            <button
+              type="button"
+              disabled={!sessionId}
+              onClick={() => {
+                setConfirmClear(false);
+                onDispatchInlineReview(true);
+              }}
+              className="inline-flex items-center gap-1 rounded-md bg-[var(--accent-neutral)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--accent-contrast)] transition-opacity hover:opacity-90 disabled:opacity-40"
+            >
+              <Send className="h-2.5 w-2.5" />
+              <span>{isZh ? "发送给 Agent" : t("diffSendReviewToAgent")}</span>
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Full-Height Diff Content */}
       <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-sidebar)]/50">
@@ -265,9 +333,9 @@ export function DiffDetailPane({
           ignoreWhitespace={ignoreWhitespace}
           foldCommand={foldCommand}
           onSummaryChange={onSummaryChange}
-          comments={inlineComments}
-          onAddComment={onAddInlineComment}
-          onRemoveComment={onRemoveInlineComment}
+          commentsByLine={commentsByLine}
+          onAddLineComment={onAddLineComment}
+          onRemoveLineComment={onRemoveLineComment}
           onRevertHunk={onRevertActiveHunk}
         />
       </div>

@@ -130,6 +130,7 @@ export const DEFAULT_CONFIG: AppConfig = {
   longTermMemory: DEFAULT_LONG_TERM_MEMORY_CONFIG,
   fleet: DEFAULT_FLEET_CONFIG,
   securityPrivacy: DEFAULT_SECURITY_PRIVACY_CONFIG,
+  groupChatPolicies: {},
 };
 
 export function pruneRecordBySession<T>(
