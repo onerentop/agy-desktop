@@ -843,4 +843,149 @@ describe("LongTermMemoryService four-tier switches & MCP gating", () => {
       fetchSpy.mockRestore();
     }
   });
+
+  it("creates and deletes mental models with trigger mutual-exclusivity, legacy 422 fallback, redaction, and cache invalidation", async () => {
+    const cfg = AppConfigSchema.parse({
+      longTermMemory: {
+        enabled: true,
+        baseUrl: "https://mem.example.com",
+        bankPrefix: "agy",
+      },
+    });
+    const fakeSecrets = {
+      get: () => "hsk_secret",
+      set: async () => {},
+      delete: async () => {},
+    };
+    const fakeHost = {
+      call: async () => [],
+    };
+
+    const postPayloads: Array<Record<string, unknown>> = [];
+    let listCalls = 0;
+    let simulateLegacy422 = false;
+    let deletedPath = "";
+
+    const fetchSpy = vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      const method = (init?.method ?? "GET").toUpperCase();
+      if (url.endsWith("/mental-models") && method === "GET") {
+        listCalls += 1;
+        return new Response(
+          JSON.stringify({
+            items: [
+              {
+                id: "mm-created",
+                name: "架构规范",
+                content: `Content v${listCalls}`,
+                source_query: "汇总架构规范",
+                trigger: {
+                  mode: "delta",
+                  refresh_after_consolidation: false,
+                  refresh_cron: "0 3 * * *",
+                  exclude_mental_models: true,
+                },
+              },
+            ],
+          }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.endsWith("/mental-models") && method === "POST") {
+        const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        postPayloads.push(body);
+        if (simulateLegacy422 && "mode" in ((body.trigger as Record<string, unknown>) ?? {})) {
+          return new Response(JSON.stringify({ detail: "Extra inputs are not permitted" }), {
+            status: 422,
+            headers: { "content-type": "application/json" },
+          });
+        }
+        return new Response(
+          JSON.stringify({ mental_model_id: "mm-created", operation_id: "op-mm-1" }),
+          { status: 200, headers: { "content-type": "application/json" } },
+        );
+      }
+      if (url.includes("/mental-models/mm-created") && method === "DELETE") {
+        deletedPath = url;
+        return new Response(JSON.stringify({ status: "deleted" }), {
+          status: 200,
+          headers: { "content-type": "application/json" },
+        });
+      }
+      return new Response(JSON.stringify({ ok: true }), { status: 200 });
+    });
+
+    try {
+      const service = new LongTermMemoryService({
+        host: fakeHost as never,
+        secrets: fakeSecrets as never,
+        getAppConfig: async () => cfg,
+        client: new HindsightClient(),
+      });
+
+      // Populate cache first and verify trigger parsing
+      const initialList = await service.listMentalModels({ bankId: "agy-project-demo" });
+      expect(initialList.items[0]?.trigger).toEqual({
+        mode: "delta",
+        refreshAfterConsolidation: false,
+        refreshCron: "0 3 * * *",
+        excludeMentalModels: true,
+      });
+      expect(listCalls).toBe(1);
+
+      // 1. Create with cron overrides refreshAfterConsolidation to false (Hindsight mutual exclusivity)
+      //    and redacts sensitive credentials from sourceQuery
+      const created = await service.createMentalModel({
+        bankId: "agy-project-demo",
+        name: "架构规范",
+        sourceQuery: "汇总规范，不要记录 sk-123456789012345678901234",
+        trigger: {
+          mode: "delta",
+          refreshAfterConsolidation: true,
+          refreshCron: "0 3 * * *",
+          excludeMentalModels: true,
+        },
+      });
+      expect(created.ok).toBe(true);
+      expect(created.mentalModelId).toBe("mm-created");
+      expect(created.operationId).toBe("op-mm-1");
+      expect(postPayloads[0]?.source_query).not.toContain("sk-123456789012345678901234");
+      expect(postPayloads[0]?.trigger).toEqual({
+        mode: "delta",
+        refresh_after_consolidation: false,
+        refresh_cron: "0 3 * * *",
+        exclude_mental_models: true,
+      });
+
+      // Cache should be invalidated after create
+      const reloaded = await service.loadStaticMentalModelsBlock("agy-project-demo");
+      expect(reloaded).toContain("Content v2");
+      expect(listCalls).toBe(2);
+
+      // 2. Legacy 422 fallback retries with minimal trigger payload
+      simulateLegacy422 = true;
+      const legacyCreated = await service.createMentalModel({
+        bankId: "agy-project-demo",
+        name: "旧版兼容模型",
+        sourceQuery: "汇总决策",
+        trigger: { mode: "delta", refreshAfterConsolidation: true },
+      });
+      expect(legacyCreated.ok).toBe(true);
+      expect(postPayloads).toHaveLength(3);
+      expect(postPayloads[2]?.trigger).toEqual({ refresh_after_consolidation: true });
+
+      // 3. Delete mental model invalidates cache cleanly
+      const delRes = await service.deleteMentalModel({
+        bankId: "agy-project-demo",
+        mentalModelId: "mm-created",
+      });
+      expect(delRes.ok).toBe(true);
+      expect(deletedPath).toContain("/v1/default/banks/agy-project-demo/mental-models/mm-created");
+      const afterDelete = await service.loadStaticMentalModelsBlock("agy-project-demo");
+      expect(afterDelete).toContain("Content v3");
+      expect(listCalls).toBe(3);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });

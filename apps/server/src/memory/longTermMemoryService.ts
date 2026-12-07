@@ -1,5 +1,7 @@
 import type {
   AppConfig,
+  CreateMentalModelInput,
+  DeleteMentalModelInput,
   LongTermMemoryBankHealth,
   LongTermMemoryBudget,
   LongTermMemoryConfig,
@@ -813,6 +815,52 @@ export class LongTermMemoryService {
       items: res.items,
     });
     return { bankId: input.bankId, items: res.items };
+  }
+
+  async createMentalModel(input: CreateMentalModelInput): Promise<{
+    ok: boolean;
+    mentalModelId?: string | null;
+    operationId?: string | null;
+    error?: string;
+  }> {
+    const conn = await this.getConnection();
+    const cleanName = redactSensitiveMemoryText(stripInvisibleControlChars(input.name))
+      .trim()
+      .slice(0, 120);
+    const cleanQuery = redactSensitiveMemoryText(stripInvisibleControlChars(input.sourceQuery))
+      .trim()
+      .slice(0, 2000);
+    if (!cleanName) {
+      return { ok: false, error: "Mental model name is empty" };
+    }
+    if (!cleanQuery) {
+      return { ok: false, error: "Mental model source query is empty" };
+    }
+    const cleanTags = input.tags
+      ?.map((t) => redactSensitiveMemoryText(stripInvisibleControlChars(t)).trim().slice(0, 64))
+      .filter((t) => t.length > 0)
+      .slice(0, 16);
+
+    const res = await this.client.createMentalModel(conn, input.bankId, {
+      name: cleanName,
+      sourceQuery: cleanQuery,
+      tags: cleanTags && cleanTags.length > 0 ? cleanTags : undefined,
+      maxTokens: input.maxTokens,
+      trigger: input.trigger,
+    });
+    if (res.ok) {
+      this.mentalModelCache.delete(this.makeMentalModelCacheKey(conn, input.bankId));
+    }
+    return res;
+  }
+
+  async deleteMentalModel(input: DeleteMentalModelInput): Promise<{ ok: boolean; error?: string }> {
+    const conn = await this.getConnection();
+    const res = await this.client.deleteMentalModel(conn, input.bankId, input.mentalModelId);
+    if (res.ok) {
+      this.mentalModelCache.delete(this.makeMentalModelCacheKey(conn, input.bankId));
+    }
+    return res;
   }
 
   async refreshMentalModel(input: {

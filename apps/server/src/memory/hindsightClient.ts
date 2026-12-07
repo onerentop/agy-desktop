@@ -6,6 +6,7 @@ import type {
   LongTermMemoryReflectResult,
   LongTermMemoryTestResult,
   MemoryBotDisposition,
+  MentalModelTrigger,
 } from "@agy-desktop/shared";
 import { proxyFetch } from "../networkProxy.ts";
 
@@ -48,6 +49,39 @@ function asStringArray(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined;
   const out = value.filter((item): item is string => typeof item === "string");
   return out.length > 0 ? out : undefined;
+}
+
+function parseMentalModelTrigger(value: unknown): MentalModelTrigger | null {
+  const rec = asRecord(value);
+  if (!rec) return null;
+  const mode = rec.mode === "delta" || rec.mode === "full" ? rec.mode : undefined;
+  const refreshAfterConsolidation =
+    typeof rec.refresh_after_consolidation === "boolean"
+      ? rec.refresh_after_consolidation
+      : typeof rec.refreshAfterConsolidation === "boolean"
+        ? rec.refreshAfterConsolidation
+        : undefined;
+  const refreshCron = asString(rec.refresh_cron) ?? asString(rec.refreshCron) ?? null;
+  const excludeMentalModels =
+    typeof rec.exclude_mental_models === "boolean"
+      ? rec.exclude_mental_models
+      : typeof rec.excludeMentalModels === "boolean"
+        ? rec.excludeMentalModels
+        : undefined;
+  if (
+    mode === undefined &&
+    refreshAfterConsolidation === undefined &&
+    refreshCron === null &&
+    excludeMentalModels === undefined
+  ) {
+    return null;
+  }
+  return {
+    ...(mode ? { mode } : {}),
+    ...(refreshAfterConsolidation !== undefined ? { refreshAfterConsolidation } : {}),
+    ...(refreshCron ? { refreshCron } : {}),
+    ...(excludeMentalModels !== undefined ? { excludeMentalModels } : {}),
+  };
 }
 
 /**
@@ -550,6 +584,7 @@ export class HindsightClient {
         sourceQuery: asString(entry.source_query) ?? asString(entry.sourceQuery),
         tags: asStringArray(entry.tags),
         updatedAt: asString(entry.last_refreshed_at) ?? asString(entry.updated_at),
+        trigger: parseMentalModelTrigger(entry.trigger),
       });
     }
 
@@ -578,11 +613,13 @@ export class HindsightClient {
           const dReflect = asRecord(dRec?.reflect_response);
           const hydrated =
             asString(dRec?.content) ?? asString(dRec?.text) ?? asString(dReflect?.text) ?? "";
-          if (hydrated) {
+          const hydratedTrigger = target.trigger ?? parseMentalModelTrigger(dRec?.trigger);
+          if (hydrated || hydratedTrigger !== target.trigger) {
             items[idx] = {
               ...target,
-              content: hydrated,
+              content: hydrated || target.content,
               sourceQuery: target.sourceQuery ?? asString(dRec?.source_query),
+              trigger: hydratedTrigger,
             };
           }
         }),
@@ -590,6 +627,99 @@ export class HindsightClient {
     }
 
     return { ok: true, items };
+  }
+
+  async createMentalModel(
+    conn: HindsightConnectionConfig,
+    bankId: string,
+    input: {
+      name: string;
+      sourceQuery: string;
+      tags?: string[];
+      maxTokens?: number;
+      trigger?: MentalModelTrigger;
+    },
+    timeoutMs = 10_000,
+  ): Promise<{
+    ok: boolean;
+    mentalModelId?: string | null;
+    operationId?: string | null;
+    error?: string;
+  }> {
+    const encodedBank = encodeURIComponent(bankId);
+    const refreshCron = input.trigger?.refreshCron?.trim() || null;
+    // Hindsight enforces mutual exclusivity between `refresh_cron` and `refresh_after_consolidation`.
+    const refreshAfterConsolidation = refreshCron
+      ? false
+      : Boolean(input.trigger?.refreshAfterConsolidation);
+    const triggerPayload: Record<string, unknown> = {
+      mode: input.trigger?.mode ?? "delta",
+      refresh_after_consolidation: refreshAfterConsolidation,
+      ...(refreshCron ? { refresh_cron: refreshCron } : {}),
+      exclude_mental_models: input.trigger?.excludeMentalModels ?? true,
+    };
+
+    const payload: Record<string, unknown> = {
+      name: input.name,
+      source_query: input.sourceQuery,
+      ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
+      ...(input.maxTokens ? { max_tokens: input.maxTokens } : {}),
+      trigger: triggerPayload,
+    };
+
+    let res = await this.requestJson(
+      conn,
+      "POST",
+      `/v1/default/banks/${encodedBank}/mental-models`,
+      {
+        body: payload,
+        timeoutMs,
+      },
+    );
+
+    // Graceful fallback for older self-hosted Hindsight versions that do not accept
+    // `mode`, `refresh_cron`, or `exclude_mental_models` inside `trigger`.
+    if (!res.ok && res.status === 422) {
+      const legacyPayload: Record<string, unknown> = {
+        name: input.name,
+        source_query: input.sourceQuery,
+        ...(input.tags && input.tags.length > 0 ? { tags: input.tags } : {}),
+        ...(input.maxTokens ? { max_tokens: input.maxTokens } : {}),
+        trigger: { refresh_after_consolidation: refreshAfterConsolidation },
+      };
+      res = await this.requestJson(conn, "POST", `/v1/default/banks/${encodedBank}/mental-models`, {
+        body: legacyPayload,
+        timeoutMs,
+      });
+    }
+
+    if (!res.ok) {
+      return { ok: false, error: res.error };
+    }
+    const rec = asRecord(res.data);
+    return {
+      ok: true,
+      mentalModelId:
+        asString(rec?.mental_model_id) ?? asString(rec?.mentalModelId) ?? asString(rec?.id) ?? null,
+      operationId: asString(rec?.operation_id) ?? asString(rec?.operationId) ?? null,
+    };
+  }
+
+  async deleteMentalModel(
+    conn: HindsightConnectionConfig,
+    bankId: string,
+    mentalModelId: string,
+    timeoutMs = 8000,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const encodedBank = encodeURIComponent(bankId);
+    const encodedId = encodeURIComponent(mentalModelId);
+    const res = await this.requestJson(
+      conn,
+      "DELETE",
+      `/v1/default/banks/${encodedBank}/mental-models/${encodedId}`,
+      { timeoutMs },
+    );
+    return res.ok ? { ok: true } : { ok: false, error: res.error };
   }
 
   async refreshMentalModel(

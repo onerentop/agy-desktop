@@ -1,4 +1,6 @@
 import {
+  CreateMentalModelInputSchema,
+  DeleteMentalModelInputSchema,
   GenerateBotDraftInputSchema,
   type LongTermMemoryBudget,
   type MemoryBotDisposition,
@@ -176,6 +178,36 @@ export function registerLongTermMemoryHandlers(ctx: IpcHandlerContext): void {
   handleTrusted("longTermMemory:listMentalModels", (_ev, input: { bankId: string }) =>
     longTermMemory.listMentalModels({ bankId: assertBankId(input?.bankId) }),
   );
+
+  handleTrusted("longTermMemory:createMentalModel", async (_ev, rawInput: unknown) => {
+    const parsed = CreateMentalModelInputSchema.parse(rawInput);
+    const res = await longTermMemory.createMentalModel(parsed);
+    if (res.ok) {
+      recordAudit(
+        "memory",
+        "long_term_memory.create_mental_model",
+        `Created mental model "${parsed.name}" in bank ${parsed.bankId}`,
+        { bankId: parsed.bankId, mentalModelId: res.mentalModelId ?? null },
+        "info",
+      );
+    }
+    return res;
+  });
+
+  handleTrusted("longTermMemory:deleteMentalModel", async (_ev, rawInput: unknown) => {
+    const parsed = DeleteMentalModelInputSchema.parse(rawInput);
+    const res = await longTermMemory.deleteMentalModel(parsed);
+    if (res.ok) {
+      recordAudit(
+        "memory",
+        "long_term_memory.delete_mental_model",
+        `Deleted mental model "${parsed.mentalModelId}" from bank ${parsed.bankId}`,
+        { bankId: parsed.bankId, mentalModelId: parsed.mentalModelId },
+        "info",
+      );
+    }
+    return res;
+  });
 
   handleTrusted(
     "longTermMemory:refreshMentalModel",
