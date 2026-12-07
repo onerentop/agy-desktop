@@ -1,6 +1,7 @@
 import type { AcpMcpServerInput } from "@agy-desktop/antigravity-acp";
 import type {
   AppConfig,
+  GroupDiscussionMode,
   MemoryBotProfile,
   PermissionMode,
   SendPromptInput,
@@ -10,6 +11,7 @@ import type {
 } from "@agy-desktop/shared";
 import {
   clampPermissionMode,
+  DEFAULT_GROUP_DISCUSSION_POLICY,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
   resolveBotPermissionCeiling,
@@ -253,25 +255,58 @@ export function buildGroupRelayPrefix(input: {
   participants: readonly MemoryBotProfile[];
   priorReplies: ReadonlyArray<{ botName: string; text: string }>;
   isZh: boolean;
+  mode?: GroupDiscussionMode;
+  round?: number;
+  maxRounds?: number;
+  blindRound?: boolean;
 }): string {
   const memberNames = input.participants.map((b) => b.name).join("、");
+  const mode = input.mode ?? "relay";
   const priorSection =
-    input.priorReplies.length > 0
+    !input.blindRound && input.priorReplies.length > 0
       ? input.priorReplies
           .map((r) => `【${r.botName} 刚才的观点】\n${r.text.slice(0, 1200)}`)
           .join("\n\n")
       : "";
 
+  const modeBadgeZh =
+    mode === "parallel"
+      ? " · 并行独立回复"
+      : mode === "independent_review"
+        ? input.blindRound
+          ? " · 独立盲审（第 1 轮背靠背）"
+          : " · 独立盲审（第 2 轮交叉收敛）"
+        : mode === "roundtable"
+          ? ` · 圆桌讨论（第 ${input.round ?? 1}/${input.maxRounds ?? 2} 轮）`
+          : "";
+
+  const modeBadgeEn =
+    mode === "parallel"
+      ? " · Parallel Independent Reply"
+      : mode === "independent_review"
+        ? input.blindRound
+          ? " · Independent Review (Round 1 Blind)"
+          : " · Independent Review (Round 2 Cross-Critique)"
+        : mode === "roundtable"
+          ? ` · Roundtable (Round ${input.round ?? 1}/${input.maxRounds ?? 2})`
+          : "";
+
   if (input.isZh) {
+    const instruction = input.blindRound
+      ? `【背靠背独立评审】请仅依据下方用户问题，以「${input.speaker.name}」的视角独立给出真实判断与理由，不要假设或迎合其他成员的观点。`
+      : priorSection
+        ? mode === "independent_review"
+          ? `以下是所有成员第 1 轮背靠背独立评审结果，请从「${input.speaker.name}」视角对比分歧、指出盲点并推动收敛：\n\n${priorSection}`
+          : `同轮已有其他 Bot 发言，请从「${input.speaker.name}」的独特视角补充、交叉质疑或推进结论，不要简单重复前人观点：\n\n${priorSection}`
+        : `请直接以「${input.speaker.name}」的视角简洁专业地回应下方用户消息。`;
+
     return [
-      `[多 Bot 群聊协作 · 当前发言人：${input.speaker.name}]`,
+      `[多 Bot 群聊协作${modeBadgeZh} · 当前发言人：${input.speaker.name}]`,
       `本群成员：${memberNames}。`,
       input.speaker.systemPrompt
         ? `你的人设要求：${input.speaker.systemPrompt.slice(0, 1600)}`
         : "",
-      priorSection
-        ? `同轮已有其他 Bot 发言，请从「${input.speaker.name}」的独特视角补充、交叉质疑或推进结论，不要简单重复前人观点：\n\n${priorSection}`
-        : `请直接以「${input.speaker.name}」的视角简洁专业地回应下方用户消息。`,
+      instruction,
       "---",
       "",
     ]
@@ -279,18 +314,32 @@ export function buildGroupRelayPrefix(input: {
       .join("\n");
   }
 
+  const instructionEn = input.blindRound
+    ? `[Blind Independent Pass] Answer the user's request independently as "${input.speaker.name}" without assuming or deferring to other members' answers.`
+    : priorSection
+      ? mode === "independent_review"
+        ? `All members' blind Round 1 answers are now revealed — compare disagreements, spot blind spots, and converge as "${input.speaker.name}":\n\n${priorSection}`
+        : `Earlier replies in this round — respond from "${input.speaker.name}"'s distinct angle, challenge or build on them without repeating:\n\n${priorSection}`
+      : `Reply directly and concisely as "${input.speaker.name}".`;
+
   return [
-    `[Multi-Bot Group Chat · Current Speaker: ${input.speaker.name}]`,
+    `[Multi-Bot Group Chat${modeBadgeEn} · Current Speaker: ${input.speaker.name}]`,
     `Room participants: ${input.participants.map((b) => b.name).join(", ")}.`,
     input.speaker.systemPrompt ? `Your persona: ${input.speaker.systemPrompt.slice(0, 1600)}` : "",
-    priorSection
-      ? `Earlier replies in this round — respond from "${input.speaker.name}"'s distinct angle, challenge or build on them without repeating:\n\n${priorSection}`
-      : `Reply directly and concisely as "${input.speaker.name}".`,
+    instructionEn,
     "---",
     "",
   ]
     .filter(Boolean)
     .join("\n");
+}
+
+function extractTurnAssistantText(blocks: TranscriptBlock[], turnId: string): string {
+  return blocks
+    .filter((b) => b.turnId === turnId && b.role === "assistant" && b.kind === "text")
+    .map((b) => (typeof b.payload.text === "string" ? b.payload.text : ""))
+    .join("\n")
+    .trim();
 }
 
 export async function dispatchMultiBotGroupPrompt(args: {
@@ -319,30 +368,49 @@ export async function dispatchMultiBotGroupPrompt(args: {
   ) => Promise<{ turnId: string; status: "completed" | "cancelled" | "error"; error?: string }>;
 }): Promise<{ turnId: string } | null> {
   const participants = resolveParticipantBots(args.session, args.cfg);
-  const targets = resolveGroupChatTargetBots(
-    args.input.text,
-    participants,
-    args.input.targetBotIds,
-  );
+  const policy = args.cfg.groupChatPolicies?.[args.session.id] ?? DEFAULT_GROUP_DISCUSSION_POLICY;
+  const mode: GroupDiscussionMode = policy.mode ?? "relay";
+  const maxRounds = Math.max(1, Math.min(5, Math.trunc(policy.maxRounds ?? 2)));
+
+  const hasExplicitMention =
+    (Array.isArray(args.input.targetBotIds) && args.input.targetBotIds.length > 0) ||
+    /@[^\s@]+/.test(args.input.text);
+  const targets =
+    !hasExplicitMention && mode !== "relay" && participants.length >= 2
+      ? participants
+      : resolveGroupChatTargetBots(args.input.text, participants, args.input.targetBotIds);
   const firstTarget = targets[0];
   if (!firstTarget) return null;
 
   const isZh = (args.cfg.locale ?? "zh-CN") === "zh-CN";
+
+  if (targets.length === 1) {
+    const singlePrefix = buildGroupRelayPrefix({
+      speaker: firstTarget,
+      participants,
+      priorReplies: [],
+      isZh,
+      mode: "relay",
+    });
+    return await args.executeTurn(
+      args.input,
+      undefined,
+      { overrideBotId: firstTarget.id, extraPromptPrefix: singlePrefix },
+      args.session,
+    );
+  }
+
+  const firstBlind = mode === "parallel" || mode === "independent_review";
   const firstPrefix = buildGroupRelayPrefix({
     speaker: firstTarget,
     participants,
     priorReplies: [],
     isZh,
+    mode,
+    round: 1,
+    maxRounds: mode === "roundtable" ? maxRounds : mode === "independent_review" ? 2 : 1,
+    blindRound: firstBlind,
   });
-
-  if (targets.length === 1) {
-    return await args.executeTurn(
-      args.input,
-      undefined,
-      { overrideBotId: firstTarget.id, extraPromptPrefix: firstPrefix },
-      args.session,
-    );
-  }
 
   let resolveFirst!: (res: { status: "completed" | "cancelled" | "error" }) => void;
   const firstDone = new Promise<{ status: "completed" | "cancelled" | "error" }>((r) => {
@@ -356,44 +424,148 @@ export async function dispatchMultiBotGroupPrompt(args: {
   );
 
   void (async () => {
-    const priorReplies: Array<{ botName: string; text: string }> = [];
-    let lastTurnId = firstResult.turnId;
-    let lastBot = firstTarget;
     const status0 = await firstDone;
     if (status0.status === "cancelled") return;
 
-    for (const nextBot of targets.slice(1)) {
+    const readReply = async (turnId: string): Promise<string> => {
       const blocks = await args.listTranscript(args.session.id).catch(() => []);
-      const replyText = blocks
-        .filter((b) => b.turnId === lastTurnId && b.role === "assistant" && b.kind === "text")
-        .map((b) => (typeof b.payload.text === "string" ? b.payload.text : ""))
-        .join("\n")
-        .trim();
-      if (replyText) {
-        priorReplies.push({ botName: lastBot.name, text: replyText });
-      }
+      return extractTurnAssistantText(blocks, turnId);
+    };
+
+    const firstReplyText = await readReply(firstResult.turnId);
+    const round1Replies: Array<{ botName: string; text: string }> = firstReplyText
+      ? [{ botName: firstTarget.name, text: firstReplyText }]
+      : [];
+    const cumulativeReplies: Array<{ botName: string; text: string }> = [...round1Replies];
+
+    const runStep = async (
+      bot: MemoryBotProfile,
+      opts: {
+        priorReplies: ReadonlyArray<{ botName: string; text: string }>;
+        round: number;
+        totalRounds: number;
+        blindRound: boolean;
+      },
+    ): Promise<{ ok: boolean; replyText: string }> => {
       const latestSession = await args.getSession(args.session.id).catch(() => null);
-      if (!latestSession || latestSession.archived) return;
-      const nextPrefix = buildGroupRelayPrefix({
-        speaker: nextBot,
+      if (!latestSession || latestSession.archived) {
+        return { ok: false, replyText: "" };
+      }
+      const prefix = buildGroupRelayPrefix({
+        speaker: bot,
         participants,
-        priorReplies,
+        priorReplies: opts.priorReplies,
         isZh,
+        mode,
+        round: opts.round,
+        maxRounds: opts.totalRounds,
+        blindRound: opts.blindRound,
       });
       try {
         const step = await args.runTurnAndWait(
           { sessionId: args.session.id, text: args.input.text },
           {
-            overrideBotId: nextBot.id,
+            overrideBotId: bot.id,
             skipUserMessageBlock: true,
-            extraPromptPrefix: nextPrefix,
+            extraPromptPrefix: prefix,
           },
         );
-        lastTurnId = step.turnId;
-        lastBot = nextBot;
-        if (step.status === "cancelled") return;
+        if (step.status === "cancelled") {
+          return { ok: false, replyText: "" };
+        }
+        const replyText = await readReply(step.turnId);
+        return { ok: true, replyText };
       } catch {
-        return;
+        return { ok: false, replyText: "" };
+      }
+    };
+
+    if (mode === "parallel") {
+      for (const nextBot of targets.slice(1)) {
+        const step = await runStep(nextBot, {
+          priorReplies: [],
+          round: 1,
+          totalRounds: 1,
+          blindRound: true,
+        });
+        if (!step.ok) return;
+      }
+      return;
+    }
+
+    if (mode === "independent_review") {
+      // Round 1: all remaining members answer blind without seeing each other's Round 1 output
+      for (const nextBot of targets.slice(1)) {
+        const step = await runStep(nextBot, {
+          priorReplies: [],
+          round: 1,
+          totalRounds: 2,
+          blindRound: true,
+        });
+        if (!step.ok) return;
+        if (step.replyText) {
+          round1Replies.push({ botName: nextBot.name, text: step.replyText });
+        }
+      }
+      // Round 2: reveal all blind Round 1 answers and run structured cross-critique
+      const revealed = [...round1Replies];
+      for (const bot of targets) {
+        const step = await runStep(bot, {
+          priorReplies: revealed,
+          round: 2,
+          totalRounds: 2,
+          blindRound: false,
+        });
+        if (!step.ok) return;
+        if (step.replyText) {
+          revealed.push({ botName: `${bot.name} (复评)`, text: step.replyText });
+        }
+      }
+      return;
+    }
+
+    if (mode === "roundtable") {
+      // Complete Round 1 for remaining participants, then run rounds 2..maxRounds
+      for (const nextBot of targets.slice(1)) {
+        const step = await runStep(nextBot, {
+          priorReplies: cumulativeReplies,
+          round: 1,
+          totalRounds: maxRounds,
+          blindRound: false,
+        });
+        if (!step.ok) return;
+        if (step.replyText) {
+          cumulativeReplies.push({ botName: nextBot.name, text: step.replyText });
+        }
+      }
+      for (let round = 2; round <= maxRounds; round += 1) {
+        for (const bot of targets) {
+          const step = await runStep(bot, {
+            priorReplies: cumulativeReplies.slice(-8),
+            round,
+            totalRounds: maxRounds,
+            blindRound: false,
+          });
+          if (!step.ok) return;
+          if (step.replyText) {
+            cumulativeReplies.push({ botName: `${bot.name} (R${round})`, text: step.replyText });
+          }
+        }
+      }
+      return;
+    }
+
+    // Default `relay` mode: sequential pass where each Bot sees earlier speakers
+    for (const nextBot of targets.slice(1)) {
+      const step = await runStep(nextBot, {
+        priorReplies: cumulativeReplies,
+        round: 1,
+        totalRounds: 1,
+        blindRound: false,
+      });
+      if (!step.ok) return;
+      if (step.replyText) {
+        cumulativeReplies.push({ botName: nextBot.name, text: step.replyText });
       }
     }
   })();

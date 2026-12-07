@@ -11,6 +11,7 @@ import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
 import { EventTriggerService } from "./eventTriggerService.ts";
 import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
 import { SwarmBoardService } from "./fleet/swarmBoardService.ts";
+import { VisualWorkflowService } from "./fleet/visualWorkflowService.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -47,6 +48,7 @@ import { registerProjectHandlers } from "./ipc/projectHandlers.ts";
 import { registerRemoteHandlers } from "./ipc/remoteHandlers.ts";
 import { registerSecurityAndPricingHandlers } from "./ipc/securityAndPricingHandlers.ts";
 import { registerSessionHandlers } from "./ipc/sessionHandlers.ts";
+import { registerWorkflowHandlers } from "./ipc/workflowHandlers.ts";
 import {
   buildIssueBootstrapPrompt,
   buildIssueBranchSlug,
@@ -511,6 +513,91 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
   });
   const pricingSync = new ModelPricingSyncService({ userDataDir: activeDataDir });
   registerSecurityAndPricingHandlers(ctx, { swarmBoard, pricingSync });
+
+  const visualWorkflows = new VisualWorkflowService({
+    persistPath: path.join(activeDataDir, "visual-workflows.json"),
+    resolveOrCreateSessionForNode: async (wf, node) => {
+      if (node.sessionId) {
+        const existing = await host.call("session.get", { id: node.sessionId }).catch(() => null);
+        if (existing && !existing.archived) return existing.id;
+      }
+      const created = await host.call("session.create", {
+        projectId: wf.projectId ?? null,
+        title: `${wf.name} · ${node.label}`.slice(0, 80),
+        botId: node.botId ?? null,
+        mode: "agent",
+        permissionMode: "accept-edits",
+      });
+      return created.id;
+    },
+    runSessionPrompt: async ({ sessionId, prompt }) => {
+      let resolveTurn!: (res: {
+        status: "completed" | "cancelled" | "error";
+        error?: string;
+      }) => void;
+      const donePromise = new Promise<{
+        status: "completed" | "cancelled" | "error";
+        error?: string;
+      }>((resolve) => {
+        resolveTurn = resolve;
+      });
+      let targetTurnId = "";
+      const unsub =
+        typeof agent.onTurnFinished === "function"
+          ? agent.onTurnFinished((ev) => {
+              if (ev.sessionId !== sessionId) return;
+              if (targetTurnId && ev.turnId && ev.turnId !== targetTurnId) return;
+              unsub();
+              resolveTurn({
+                status: ev.status === "failed" ? "error" : ev.status,
+              });
+            })
+          : () => {};
+      const started = await agent.sendPrompt({ sessionId, text: prompt });
+      targetTurnId = started.turnId;
+      if (typeof agent.onTurnFinished !== "function") {
+        resolveTurn({ status: "completed" });
+      }
+      const settled = await donePromise;
+      const blocks = await host.call("transcript.list", { sessionId }).catch(() => []);
+      const outputText = blocks
+        .filter((b) => b.turnId === started.turnId && b.role === "assistant" && b.kind === "text")
+        .map((b) => (typeof b.payload.text === "string" ? b.payload.text : ""))
+        .join("\n")
+        .trim();
+      return {
+        status: settled.status,
+        outputText,
+        error: settled.error,
+      };
+    },
+    cancelSession: async (sessionId) => {
+      await agent.cancelTurn(sessionId).catch(() => {});
+    },
+  });
+  registerWorkflowHandlers(ctx, visualWorkflows);
+  const unsubWorkflowWatch =
+    typeof agent.onTurnFinished === "function"
+      ? agent.onTurnFinished((ev) => {
+          if (ev.status !== "completed") return;
+          void (async () => {
+            const blocks = await host
+              .call("transcript.list", { sessionId: ev.sessionId })
+              .catch(() => []);
+            const outputText = blocks
+              .filter((b) => b.turnId === ev.turnId && b.role === "assistant" && b.kind === "text")
+              .map((b) => (typeof b.payload.text === "string" ? b.payload.text : ""))
+              .join("\n")
+              .trim();
+            if (outputText) {
+              await visualWorkflows.handleWatchedSessionTurnCompleted({
+                sessionId: ev.sessionId,
+                outputText,
+              });
+            }
+          })().catch(() => {});
+        })
+      : () => {};
   registerRemoteHandlers(ctx);
   registerLongTermMemoryHandlers(ctx);
 
@@ -520,6 +607,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     if (disposed) return;
     disposed = true;
     unsubIssueTriggerTurnFinished();
+    unsubWorkflowWatch();
     issueTriggerService.stop();
     terminalService.disposeAll();
     cancelAllWorkspaceChecks();
