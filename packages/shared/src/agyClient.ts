@@ -616,6 +616,14 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       syncNow: () => transport.invoke("pricing:syncNow", []),
       getRates: (query) => transport.invoke("pricing:getRates", [query ?? ""]),
     },
+    workflows: {
+      list: (projectId) => transport.invoke("workflows:list", [projectId ?? null]),
+      upsert: (input) => transport.invoke("workflows:upsert", [input]),
+      delete: (id) => transport.invoke("workflows:delete", [id]),
+      run: (input) => transport.invoke("workflows:run", [input]),
+      stop: (runId) => transport.invoke("workflows:stop", [runId]),
+      listRuns: (workflowId) => transport.invoke("workflows:listRuns", [workflowId ?? null]),
+    },
     fleet: {
       getSnapshot: (options) => transport.invoke("fleet:getSnapshot", [options]),
       setPolicy: (policyMode) => transport.invoke("fleet:setPolicy", [policyMode]),

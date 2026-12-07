@@ -69,6 +69,9 @@ import type {
   TurnTaintState,
   UnifiedUsageReport,
   VaultPreviewSummary,
+  VisualWorkflow,
+  VisualWorkflowUpsertInput,
+  WorkflowRunRecord,
 } from "../domain.ts";
 import type { HostPingResult } from "../rpc.ts";
 import type { PostSwarmMessageInput, SwarmBoardMessage, SwarmBoardSnapshot } from "../teamBoard.ts";
@@ -505,5 +508,13 @@ export interface AgyDesktopSystemApi {
     getStatus: () => Promise<ModelPricingSyncState>;
     syncNow: () => Promise<ModelPricingSyncState>;
     getRates: (query?: string) => Promise<ModelPricingEntry[]>;
+  };
+  workflows: {
+    list: (projectId?: string | null) => Promise<VisualWorkflow[]>;
+    upsert: (input: VisualWorkflowUpsertInput) => Promise<VisualWorkflow>;
+    delete: (id: string) => Promise<{ ok: boolean }>;
+    run: (input: { workflowId: string; goal: string }) => Promise<WorkflowRunRecord>;
+    stop: (runId: string) => Promise<{ ok: boolean }>;
+    listRuns: (workflowId?: string | null) => Promise<WorkflowRunRecord[]>;
   };
 }

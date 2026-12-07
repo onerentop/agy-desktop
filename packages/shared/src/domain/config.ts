@@ -25,6 +25,7 @@ import {
 import { OfficialQuotaSnapshotSchema } from "./quota.ts";
 import { LanWebUiConfigSchema, S3SyncConfigSchema, VoiceConfigSchema } from "./remote.ts";
 import { DEFAULT_SECURITY_PRIVACY_CONFIG, SecurityPrivacyConfigSchema } from "./security.ts";
+import { GroupDiscussionPolicySchema } from "./workflow.ts";
 
 export const AppConfigSchema = z.object({
   theme: ThemeModeSchema.default("dark"),
@@ -129,5 +130,6 @@ export const AppConfigSchema = z.object({
   longTermMemory: LongTermMemoryConfigSchema.default(DEFAULT_LONG_TERM_MEMORY_CONFIG),
   fleet: FleetConfigSchema.default(DEFAULT_FLEET_CONFIG),
   securityPrivacy: SecurityPrivacyConfigSchema.default(DEFAULT_SECURITY_PRIVACY_CONFIG),
+  groupChatPolicies: z.record(z.string(), GroupDiscussionPolicySchema).default({}),
 });
 export type AppConfig = z.infer<typeof AppConfigSchema>;

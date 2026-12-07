@@ -279,6 +279,8 @@ export const REMOTE_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   "visuals:read",
   "voice:getSecretState",
   "voice:listModels",
+  "workflows:list",
+  "workflows:listRuns",
   "workspaceTrust:list",
   "worktree:list",
   "worktree:probe",
