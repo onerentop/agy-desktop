@@ -25,6 +25,7 @@ mod fleet_os;
 mod handlers;
 mod network_proxy;
 mod permissions;
+mod pty;
 mod review;
 mod rpc;
 mod workspace;
@@ -48,6 +49,7 @@ pub(crate) struct HostContext {
     /// Dedicated WAL read-only connection so fast read RPCs never contend with writes.
     pub(crate) db_read: Option<Mutex<Database>>,
     pub(crate) bg_tasks: Arc<BackgroundTaskManager>,
+    pub(crate) pty: Arc<pty::PtyManager>,
     pub(crate) computer: Arc<computer::ComputerUseEngine>,
     pub(crate) uia_refs: Arc<computer_uia::UiaRefStore>,
     pub(crate) shutdown: AtomicBool,
@@ -108,6 +110,8 @@ fn is_blocking_rpc_method(method: &str) -> bool {
             | "host.suspendProcessTree"
             | "host.resumeProcessTree"
             | "host.terminateExternalProcess"
+            | "pty.create"
+            | "pty.kill"
     )
 }
 
@@ -158,6 +162,7 @@ async fn main() -> Result<()> {
         db: Mutex::new(db),
         db_read,
         bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
+        pty: Arc::new(pty::PtyManager::new()),
         computer: Arc::new(computer::ComputerUseEngine::new()),
         uia_refs: Arc::new(computer_uia::UiaRefStore::new()),
         shutdown: AtomicBool::new(false),
@@ -202,6 +207,7 @@ async fn main() -> Result<()> {
     }
 
     ctx.bg_tasks.stop_all();
+    ctx.pty.kill_all();
     drop(out_tx);
     let _ = writer_handle.join();
     Ok(())
@@ -219,6 +225,7 @@ mod tests {
             db: Mutex::new(Database::open_in_memory().expect("db")),
             db_read: None,
             bg_tasks: Arc::new(background_tasks::BackgroundTaskManager::new()),
+            pty: Arc::new(pty::PtyManager::new()),
             computer: Arc::new(computer::ComputerUseEngine::new()),
             uia_refs: Arc::new(computer_uia::UiaRefStore::new()),
             shutdown: AtomicBool::new(false),

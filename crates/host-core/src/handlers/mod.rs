@@ -4,6 +4,7 @@ mod files;
 mod git;
 mod permissions;
 mod projects;
+mod pty;
 mod sessions;
 mod system;
 mod tasks;
@@ -59,6 +60,7 @@ fn dispatch_inner(ctx: &HostContext, method: &str, params: &Value) -> Result<Val
             tasks::handle(ctx, method, params)
         }
         "computer" => computer::handle(ctx, method, params),
+        "pty" => pty::handle(ctx, method, params),
         "host" | "config" | "mcp" | "skills" | "subagent" | "plugin" | "profile" | "stats"
         | "notification" | "network" | "vault" | "db" | "remoteHost" => {
             system::handle(ctx, method, params)
