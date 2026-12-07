@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
-import { extractLocalDevServerUrls } from "../src/terminalService.ts";
+import { extractLocalDevServerUrls, formatTerminalCommandLine } from "../src/terminalService.ts";
 import {
   collectWorktreeIncludeFiles,
   matchWorktreeIncludePath,
@@ -120,5 +120,13 @@ describe("Phase 1 — Terminal local dev server port extraction", () => {
       { port: 5173, url: "http://127.0.0.1:5173/" },
       { port: 3000, url: "http://127.0.0.1:3000/app?x=1" },
     ]);
+  });
+
+  it("uses CR (\\r) for native PTY command submit and LF (\\n) for pipe fallback", () => {
+    expect(formatTerminalCommandLine("echo HELLO", true)).toBe("echo HELLO\r");
+    expect(formatTerminalCommandLine("echo HELLO\n", true)).toBe("echo HELLO\r");
+    expect(formatTerminalCommandLine("echo HELLO\r\n", true)).toBe("echo HELLO\r");
+    expect(formatTerminalCommandLine("echo HELLO", false)).toBe("echo HELLO\n");
+    expect(formatTerminalCommandLine("echo HELLO\r\n", false)).toBe("echo HELLO\n");
   });
 });

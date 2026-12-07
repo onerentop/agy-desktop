@@ -340,6 +340,8 @@ export const zhCNCore = {
   terminalNoOutputToFix: "当前终端暂无输出内容",
   terminalClearBtn: "清空输出",
   terminalRestartBtn: "重启终端",
+  terminalKillBtn: "终止终端",
+  terminalHideBtn: "隐藏面板（后台保持运行）",
   terminalInputPlaceholder: "输入命令按 Enter 执行（支持 ↑/↓ 历史、Ctrl+C 中断）…",
   exportPdf: "导出为 PDF",
   exportPng: "导出为长图 (PNG)",

@@ -1,4 +1,13 @@
-import { CornerDownLeft, RotateCcw, Sparkles, Square, Terminal, Trash2, X } from "lucide-react";
+import {
+  CornerDownLeft,
+  Power,
+  RotateCcw,
+  Sparkles,
+  Square,
+  Terminal,
+  Trash2,
+  X,
+} from "lucide-react";
 import {
   type MouseEvent as ReactMouseEvent,
   useCallback,
@@ -49,10 +58,26 @@ const ANSI_OSC_RE = new RegExp(
   `${ANSI_ESC}\\][^${ANSI_BEL}${ANSI_ESC}]*(?:${ANSI_BEL}|${ANSI_ESC}\\\\)`,
   "g",
 );
+// Strip all non-SGR CSI control sequences (cursor positioning, erase line/screen, private modes
+// such as ESC[?9001h, ESC[?25l, ESC[2J, ESC[H, ESC[K, ESC[3;88H) while preserving SGR 'm'.
+const ANSI_NON_SGR_CSI_RE = new RegExp(`${ANSI_ESC}\\[[0-9:;<=>?]*[ -/]*[@-ln-~]`, "g");
+const ANSI_OTHER_ESC_RE = new RegExp(`${ANSI_ESC}(?:[()#][0-9A-Za-z]|[=>])`, "g");
+
+function normalizeWorkspacePath(p: string | null | undefined): string {
+  return (p ?? "")
+    .trim()
+    .replace(/[\\/]+$/, "")
+    .toLowerCase();
+}
 
 export function parseAnsiSegments(raw: string): AnsiSegment[] {
-  // Strip non-SGR OSC / CSI control sequences cleanly
-  const cleaned = raw.replace(ANSI_OSC_RE, "").replace(/\r/g, "");
+  // Strip non-SGR OSC / CSI / VT100 control sequences cleanly
+  const cleaned = raw
+    .replace(ANSI_OSC_RE, "")
+    .replace(ANSI_NON_SGR_CSI_RE, "")
+    .replace(ANSI_OTHER_ESC_RE, "")
+    .replace(/\r/g, "")
+    .replace(/\n{3,}/g, "\n\n");
   const out: AnsiSegment[] = [];
   const sgrRe = new RegExp(`${ANSI_ESC}\\[([0-9;]*)m`, "g");
   let lastIndex = 0;
@@ -137,38 +162,114 @@ export function TerminalDrawer({
   const outputRef = useRef<HTMLPreElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const termIdRef = useRef<string | null>(null);
+  const creatingTerminalRef = useRef(false);
+  const createSeqRef = useRef(0);
+  const mountedRef = useRef(true);
   const dragCleanupRef = useRef<(() => void) | null>(null);
   const lastResizeRef = useRef<{ cols: number; rows: number } | null>(null);
   termIdRef.current = termId;
 
-  const startFreshTerminal = useCallback(async () => {
-    if (termIdRef.current) {
-      await window.agyDesktop.terminal.close(termIdRef.current).catch(() => {});
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const attachExistingTerminal = useCallback(
+    async (target: { id: string; shell: string; isPty?: boolean; running: boolean }) => {
+      setTermId(target.id);
+      termIdRef.current = target.id;
+      setShellLabel(target.shell);
+      setIsPty(Boolean(target.isPty));
+      setRunning(target.running);
+      lastResizeRef.current = null;
+      const snap = await window.agyDesktop.terminal.getBuffer(target.id).catch(() => null);
+      if (!mountedRef.current || termIdRef.current !== target.id) return;
+      if (snap) {
+        setBuffer(snap.buffer);
+        setRunning(snap.running);
+      }
+      window.requestAnimationFrame(() => inputRef.current?.focus());
+    },
+    [],
+  );
+
+  const startFreshTerminal = useCallback(
+    async (options?: { forceRestart?: boolean }) => {
+      const forceRestart = Boolean(options?.forceRestart);
+      if (!forceRestart && (creatingTerminalRef.current || termIdRef.current)) {
+        return;
+      }
+      creatingTerminalRef.current = true;
+      const seq = ++createSeqRef.current;
+      try {
+        if (forceRestart && termIdRef.current) {
+          const prevId = termIdRef.current;
+          termIdRef.current = null;
+          setTermId(null);
+          await window.agyDesktop.terminal.close(prevId).catch(() => {});
+        } else if (!forceRestart) {
+          // Reuse an already-running terminal for the same workspace after hiding/reopening drawer
+          const existingList = await window.agyDesktop.terminal.list().catch(() => []);
+          if (!mountedRef.current || seq !== createSeqRef.current) return;
+          const targetKey = normalizeWorkspacePath(workspacePath);
+          const reusable = existingList.find(
+            (item) =>
+              item.running && (!targetKey || normalizeWorkspacePath(item.cwd) === targetKey),
+          );
+          if (reusable) {
+            await attachExistingTerminal(reusable);
+            return;
+          }
+        }
+
+        const created = await window.agyDesktop.terminal.create(workspacePath);
+        if (!mountedRef.current || seq !== createSeqRef.current) {
+          void window.agyDesktop.terminal.close(created.id).catch(() => {});
+          return;
+        }
+        await attachExistingTerminal(created);
+      } finally {
+        if (seq === createSeqRef.current) {
+          creatingTerminalRef.current = false;
+        }
+      }
+    },
+    [workspacePath, attachExistingTerminal],
+  );
+
+  const handleTerminateTerminal = useCallback(async () => {
+    createSeqRef.current += 1;
+    creatingTerminalRef.current = false;
+    const activeId = termIdRef.current;
+    termIdRef.current = null;
+    setTermId(null);
+    setRunning(false);
+    setBuffer("");
+    if (activeId) {
+      await window.agyDesktop.terminal.close(activeId).catch(() => {});
     }
-    const created = await window.agyDesktop.terminal.create(workspacePath);
-    setTermId(created.id);
-    setShellLabel(created.shell);
-    setIsPty(Boolean(created.isPty));
-    setRunning(created.running);
-    lastResizeRef.current = null;
-    const snap = await window.agyDesktop.terminal.getBuffer(created.id);
-    setBuffer(snap.buffer);
-    window.requestAnimationFrame(() => inputRef.current?.focus());
-  }, [workspacePath]);
+    onClose();
+  }, [onClose]);
 
   useEffect(() => {
     if (!open) return;
     if (pendingTerminalAttach) {
       const target = pendingTerminalAttach;
       clearPendingTerminalAttach();
+      createSeqRef.current += 1;
+      creatingTerminalRef.current = false;
       void (async () => {
         setTermId(target.terminalId);
+        termIdRef.current = target.terminalId;
         setRunning(true);
         lastResizeRef.current = null;
         const [snap, list] = await Promise.all([
           window.agyDesktop.terminal.getBuffer(target.terminalId).catch(() => null),
           window.agyDesktop.terminal.list().catch(() => []),
         ]);
+        if (!mountedRef.current || termIdRef.current !== target.terminalId) return;
         const matched = list.find((item) => item.id === target.terminalId);
         if (matched) {
           setShellLabel(matched.shell);
@@ -185,8 +286,8 @@ export function TerminalDrawer({
       })();
       return;
     }
-    if (!termIdRef.current) {
-      void startFreshTerminal();
+    if (!termIdRef.current && !creatingTerminalRef.current) {
+      void startFreshTerminal({ forceRestart: false });
     } else {
       window.requestAnimationFrame(() => inputRef.current?.focus());
     }
@@ -304,7 +405,7 @@ export function TerminalDrawer({
     const trimmed = cmdInput.trim();
     if (!trimmed) return;
     if (!termId || !running) {
-      await startFreshTerminal();
+      await startFreshTerminal({ forceRestart: Boolean(termId && !running) });
     }
     const targetId = termIdRef.current;
     if (!targetId) return;
@@ -425,7 +526,7 @@ export function TerminalDrawer({
           </button>
           <button
             type="button"
-            onClick={() => void startFreshTerminal()}
+            onClick={() => void startFreshTerminal({ forceRestart: true })}
             title={t("terminalRestartBtn")}
             className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
@@ -433,8 +534,19 @@ export function TerminalDrawer({
           </button>
           <button
             type="button"
+            disabled={!termId}
+            onClick={() => void handleTerminateTerminal()}
+            title={t("terminalKillBtn")}
+            aria-label={t("terminalKillBtn")}
+            className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--status-error)]/10 hover:text-[var(--status-error)] disabled:opacity-30"
+          >
+            <Power className="h-3 w-3" />
+          </button>
+          <button
+            type="button"
             onClick={onClose}
-            aria-label={t("close")}
+            title={t("terminalHideBtn")}
+            aria-label={t("terminalHideBtn")}
             className="rounded-md p-1 text-[var(--text-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             <X className="h-3.5 w-3.5" />

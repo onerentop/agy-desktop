@@ -20,6 +20,13 @@ const ANSI_ESCAPE_RE = /\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b
 const LOCAL_DEV_URL_RE =
   /https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):(\d{4,5})(\/[^\s"'<>)\]]*)?/gi;
 
+export function formatTerminalCommandLine(input: string, isPty: boolean): string {
+  const stripped = input.replace(/(?:\r\n|\r|\n)+$/, "");
+  // Native PTYs (especially Windows ConPTY + pwsh PSReadLine) interpret CR (\r) as Enter submit,
+  // whereas LF (\n) triggers multiline continuation (>>). Standard stdin pipes expect LF (\n).
+  return isPty ? `${stripped}\r` : `${stripped}\n`;
+}
+
 export function extractLocalDevServerUrls(chunk: string): Array<{ port: number; url: string }> {
   if (!chunk) return [];
   const clean = chunk.replace(ANSI_ESCAPE_RE, "");
@@ -214,7 +221,7 @@ export class InteractiveTerminalService {
               "-NoProfile",
               "-NoExit",
               "-Command",
-              "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8",
+              "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; [Console]::InputEncoding = [System.Text.Encoding]::UTF8; try { Set-PSReadLineOption -PredictionSource None -ErrorAction SilentlyContinue } catch {}",
             ],
             label: "pwsh",
           };
@@ -406,9 +413,7 @@ export class InteractiveTerminalService {
         entry.ptyPollTimer.unref?.();
 
         if (typeof opts.initialCommand === "string" && opts.initialCommand.trim()) {
-          const initLine = opts.initialCommand.endsWith("\n")
-            ? opts.initialCommand
-            : `${opts.initialCommand}\n`;
+          const initLine = formatTerminalCommandLine(opts.initialCommand, true);
           void ptyHost.call("pty.write", { id, data: initLine }).catch(() => {});
         }
 
@@ -486,14 +491,15 @@ export class InteractiveTerminalService {
     if (!entry?.running) {
       return { ok: false, error: "Terminal is not running." };
     }
-    const line = input.endsWith("\n") ? input : `${input}\n`;
     if (entry.isPty && this.ptyHost) {
-      void this.ptyHost.call("pty.write", { id, data: line }).catch(() => {});
+      const ptyLine = formatTerminalCommandLine(input, true);
+      void this.ptyHost.call("pty.write", { id, data: ptyLine }).catch(() => {});
       return { ok: true };
     }
     if (!entry.child || entry.child.stdin.destroyed) {
       return { ok: false, error: "Terminal is not running." };
     }
+    const line = formatTerminalCommandLine(input, false);
     const echo = `$ ${input.replace(/\r?\n$/, "")}\n`;
     this.appendChunkAndEmit(entry, echo);
     entry.child.stdin.write(line, "utf8");

@@ -3,7 +3,6 @@ import os from "node:os";
 import path from "node:path";
 import type { Session, TranscriptBlock } from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
-import { buildSessionExportHtml } from "../electron/main/sessionExportRender.ts";
 import { searchWorkspaceContent } from "../../server/src/workspaceContentSearch.ts";
 import {
   buildQuoteMarkdown,
@@ -11,7 +10,11 @@ import {
 } from "../../web/src/features/chat/SelectionQuoteBar.tsx";
 import { parseUnifiedDiff } from "../../web/src/features/work-panel/diffReviewUtils.ts";
 import { buildSplitDiffRows } from "../../web/src/features/work-panel/splitDiffUtils.ts";
-import { parseAnsiSegments, stripAnsiCodes } from "../../web/src/features/work-panel/TerminalDrawer.tsx";
+import {
+  parseAnsiSegments,
+  stripAnsiCodes,
+} from "../../web/src/features/work-panel/TerminalDrawer.tsx";
+import { buildSessionExportHtml } from "../electron/main/sessionExportRender.ts";
 
 describe("P0-1: Selection quote / ask / translate helpers", () => {
   it("quotes multi-line selections cleanly as Markdown blockquotes", () => {
@@ -75,6 +78,21 @@ describe("P0-4: Terminal ANSI parser & cleaner", () => {
       segments.some((s) => s.text === "ok" && s.colorClass === "text-[var(--status-success)]"),
     ).toBe(true);
     expect(stripAnsiCodes(raw)).toBe("ERROR: build ok");
+  });
+
+  it("strips non-SGR ConPTY CSI cursor/clear/private-mode escape sequences while keeping SGR colors", () => {
+    const raw =
+      "\x1b[?9001h\x1b[?1004h\x1b[?25l\x1b[2J\x1b[HPS C:\\repo> \x1b[93mecho \x1b[37mOK\x1b[3;88H\x1b[K\r\n\x1b[?25hOK\x1b[m";
+    const segments = parseAnsiSegments(raw);
+    const plain = stripAnsiCodes(raw);
+    expect(plain).not.toContain("\x1b");
+    expect(plain).not.toContain("[?9001h");
+    expect(plain).not.toContain("[2J");
+    expect(plain).not.toContain("[3;88H");
+    expect(plain).toContain("PS C:\\repo> echo OK");
+    expect(
+      segments.some((s) => s.text === "echo " && s.colorClass === "text-[var(--status-warning)]"),
+    ).toBe(true);
   });
 });
 

@@ -349,6 +349,8 @@ export const enCore = {
   terminalNoOutputToFix: "No terminal output to send yet",
   terminalClearBtn: "Clear output",
   terminalRestartBtn: "Restart shell",
+  terminalKillBtn: "Terminate terminal",
+  terminalHideBtn: "Hide panel (keep running)",
   terminalInputPlaceholder: "Type a command and press Enter (↑/↓ history, Ctrl+C interrupt)…",
   exportPdf: "Export as PDF",
   exportPng: "Export as Long PNG",
