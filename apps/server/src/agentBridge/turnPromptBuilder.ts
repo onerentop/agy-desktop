@@ -1,10 +1,12 @@
-import type {
-  AcpMcpServerInput,
-  AcpSessionPool,
-  AcpSessionRuntime,
+import {
+  type AcpMcpServerInput,
+  type AcpSessionPool,
+  type AcpSessionRuntime,
+  backendNativelyReadsAgentsMd,
 } from "@agy-desktop/antigravity-acp";
 import {
   type AgentBackendConfig,
+  type AgentBackendKind,
   type AppConfig,
   type AuthProfile,
   type ContextCheckpoint,
@@ -267,6 +269,7 @@ export interface BuildTurnInitialPromptParams {
   runtime: AcpSessionRuntime;
   started: Awaited<ReturnType<AcpSessionPool["ensureStarted"]>>["started"] | null | undefined;
   isCrossBackendInitialStage: boolean;
+  activeBackendKind?: AgentBackendKind | null;
   effectiveWorkspacePath: string | null;
   projectInstructionsEnabled: boolean;
   remoteWorkspace: { hostId: string; remotePath: string; label?: string } | null;
@@ -309,6 +312,7 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     runtime,
     started,
     isCrossBackendInitialStage,
+    activeBackendKind,
     effectiveWorkspacePath,
     projectInstructionsEnabled,
     remoteWorkspace,
@@ -383,7 +387,9 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
   );
   const isSubsequentTurn = resumedExistingSession;
   const skipStaticContext = isSubsequentTurn;
-  const skipProjectInstructions = instSnap?.projectFile === "AGENTS.md";
+  const skipProjectInstructions =
+    instSnap?.projectFile === "AGENTS.md" &&
+    backendNativelyReadsAgentsMd(activeBackendKind ?? "antigravity");
 
   const desiredSysPrompt = systemPromptAppend?.trim() ?? "";
   const carriedNativelyByAcp =

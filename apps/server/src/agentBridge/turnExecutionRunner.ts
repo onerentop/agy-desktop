@@ -1018,6 +1018,9 @@ export class TurnExecutionRunner {
             runtime,
             started,
             isCrossBackendInitialStage,
+            activeBackendKind: acc.orchestratorState
+              ? acc.orchestratorState.plannerBackend.kind
+              : sessionBackend.kind,
             effectiveWorkspacePath,
             projectInstructionsEnabled,
             remoteWorkspace,

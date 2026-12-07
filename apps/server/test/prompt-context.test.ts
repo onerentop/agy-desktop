@@ -1,5 +1,14 @@
-import type { CustomSubagent, ProjectMemory, SkillEntry } from "@agy-desktop/shared";
+import {
+  type AppConfig,
+  AppConfigSchema,
+  type CustomSubagent,
+  type InstructionsSnapshot,
+  type ProjectMemory,
+  type Session,
+  type SkillEntry,
+} from "@agy-desktop/shared";
 import { describe, expect, it } from "vitest";
+import { buildTurnInitialPrompt } from "../src/agentBridge/turnPromptBuilder.ts";
 import {
   evaluateSubagentToolPolicy,
   materializeBuiltInSubagents,
@@ -425,5 +434,110 @@ Measure before optimizing and cite exact file/line numbers.`,
       compactSubsequentTurn: true,
     });
     expect(forcedRosterTurn).toContain("[可用子智能体 — 自动主动委派已开启]");
+  });
+
+  it("injects project AGENTS.md for backends that do not natively read it and skips for native backends", async () => {
+    const cfg: AppConfig = AppConfigSchema.parse({
+      locale: "en-US",
+      showFollowUpSuggestions: false,
+    });
+    const baseSession: Session = {
+      id: "sess-agents-md",
+      projectId: "proj-1",
+      parentSessionId: null,
+      title: "Test",
+      acpSessionId: null,
+      mode: "agent",
+      permissionMode: "ask",
+      backendId: "claude-code",
+      modelId: null,
+      thoughtLevel: null,
+      worktreePath: null,
+      worktreeBranch: null,
+      worktreeBaseBranch: null,
+      archived: false,
+      pinned: false,
+      sortOrder: 0,
+      forkedFromSessionId: null,
+      forkedFromTurnId: null,
+      botId: null,
+      participantBotIds: [],
+      memoryPaused: false,
+      createdAt: 1,
+      updatedAt: 1,
+    };
+    const instSnap: InstructionsSnapshot = {
+      globalPath: "/tmp/instructions.md",
+      globalContent: "",
+      projectId: "proj-1",
+      projectEnabled: true,
+      projectFile: "AGENTS.md",
+      projectPath: "/repo",
+      projectContent: "Always run pnpm test before finishing.",
+    };
+    const makeParams = (
+      activeBackendKind:
+        | "antigravity"
+        | "claude-code"
+        | "codex"
+        | "gemini-cli"
+        | "kiro"
+        | "custom-acp",
+      projectInstructionsEnabled = true,
+    ) => ({
+      acc: {
+        sessionId: baseSession.id,
+        turnId: "turn-1",
+        startedAt: 1,
+        modelId: null,
+        cancelled: false,
+        finalized: false,
+        blocks: [],
+        changedPaths: new Set<string>(),
+      } as never,
+      session: { ...baseSession, backendId: activeBackendKind },
+      turnId: "turn-1",
+      workingText: "Fix unit tests",
+      runtime: { nativeSystemPromptApplied: null } as never,
+      started: { acpSessionId: "acp-new" } as never,
+      isCrossBackendInitialStage: false,
+      activeBackendKind,
+      effectiveWorkspacePath: "/repo",
+      projectInstructionsEnabled,
+      remoteWorkspace: null,
+      systemPromptAppend: null,
+      instSnap,
+      memories: [],
+      checkpoints: [],
+      priorBlocks: [],
+      pendingBackendHandoff: null,
+      activeSkill: null,
+      activeSubagent: null,
+      allSubs: [],
+      activeCustomMode: null,
+      cfg,
+      host: {} as never,
+      vault: {} as never,
+      appliedSystemPromptBySession: new Map<string, string>(),
+      appliedSubagentRosterBySession: new Map<string, string>(),
+      appliedTurnDirectivesBySession: new Map<string, string>(),
+      isSessionRunning: () => false,
+      summarizeContextWithLlm: async () => "",
+    });
+
+    for (const nonNative of ["claude-code", "gemini-cli", "kiro", "custom-acp"] as const) {
+      const res = await buildTurnInitialPrompt(makeParams(nonNative, true));
+      expect(res.initialPromptToSend).toContain("[PROJECT INSTRUCTIONS]");
+      expect(res.initialPromptToSend).toContain("Always run pnpm test before finishing.");
+    }
+
+    for (const nativeKind of ["antigravity", "codex"] as const) {
+      const res = await buildTurnInitialPrompt(makeParams(nativeKind, true));
+      expect(res.initialPromptToSend).not.toContain("[PROJECT INSTRUCTIONS]");
+      expect(res.initialPromptToSend).not.toContain("Always run pnpm test before finishing.");
+    }
+
+    const disabledClaude = await buildTurnInitialPrompt(makeParams("claude-code", false));
+    expect(disabledClaude.initialPromptToSend).not.toContain("[PROJECT INSTRUCTIONS]");
   });
 });
