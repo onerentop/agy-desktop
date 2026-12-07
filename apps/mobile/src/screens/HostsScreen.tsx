@@ -4,8 +4,20 @@ import {
   DEFAULT_MEMORY_BOT_PROFILE,
   isE2eeCryptoAvailable,
 } from "@agy-desktop/shared";
-import { Brain, Gauge, Loader2, LogOut, RefreshCw, Wifi } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import {
+  Bot,
+  Brain,
+  Clock,
+  Gauge,
+  ListChecks,
+  Loader2,
+  LogOut,
+  Plug,
+  RefreshCw,
+  Wifi,
+  Wrench,
+} from "lucide-react";
+import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { QuotaSummaryPanel } from "../components/QuotaSheet.tsx";
 import { showToast } from "../components/ToastHost.tsx";
 import { getMobileBridge } from "../services/nativeBridge.ts";
@@ -19,6 +31,13 @@ import { MobileFleetCard } from "./hosts/MobileFleetCard.tsx";
 import { NotificationAndPushCard } from "./hosts/NotificationAndPushCard.tsx";
 import { PairedHostsSection } from "./hosts/PairedHostsSection.tsx";
 import { SecurityAndCapabilitiesCard } from "./hosts/SecurityAndCapabilitiesCard.tsx";
+
+const LazyMobileReviewQueueSheet = lazy(() => import("./ops/MobileReviewQueueSheet.tsx"));
+const LazyMobileRoutinesSheet = lazy(() => import("./ops/MobileRoutinesSheet.tsx"));
+const LazyMobileSubagentsSheet = lazy(() => import("./ops/MobileSubagentsSheet.tsx"));
+const LazyMobileMcpSheet = lazy(() => import("./ops/MobileMcpSheet.tsx"));
+
+type OpsSheetKind = "review" | "routines" | "subagents" | "mcp";
 
 interface HostsScreenProps {
   onOpenPairNew: (preset?: { baseUrl?: string; name?: string }) => void;
@@ -46,6 +65,7 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
   const [probingId, setProbingId] = useState<string | null>(null);
   const [switchingId, setSwitchingId] = useState<string | null>(null);
   const [loggingOut, setLoggingOut] = useState(false);
+  const [activeOpsSheet, setActiveOpsSheet] = useState<OpsSheetKind | null>(null);
   const [e2eeFingerprints, setE2eeFingerprints] = useState<Record<string, string>>({});
   const attemptedE2eeKeysRef = useRef<Set<string>>(new Set());
 
@@ -329,6 +349,95 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
 
         <MobileFleetCard activeHostAuthed={activeHostAuthed} />
 
+        {/* Remote Workbench & Automation Quick Entry Card */}
+        <section className="porcelain-card flex flex-col gap-3 rounded-[16px] px-3.5 py-3.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-[9px] bg-[var(--accent-brand-soft)] text-[var(--accent-brand)]">
+                <Wrench className="h-3.5 w-3.5" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-[13px] font-semibold text-[var(--text-primary)]">
+                  远程工作台与自动化
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  审阅队列、定时与事件触发、子代理与 MCP 运维
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              disabled={!activeHostAuthed}
+              onClick={() => setActiveOpsSheet("review")}
+              className="flex min-h-[64px] flex-col items-start justify-between gap-1.5 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 text-left transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+            >
+              <ListChecks className="h-4 w-4 text-[var(--accent-brand)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  Review Queue
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                  检查、建 PR 与合并
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={!activeHostAuthed}
+              onClick={() => setActiveOpsSheet("routines")}
+              className="flex min-h-[64px] flex-col items-start justify-between gap-1.5 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 text-left transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+            >
+              <Clock className="h-4 w-4 text-[var(--accent-brand)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  定时与事件触发
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                  定时任务与触发器
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={!activeHostAuthed}
+              onClick={() => setActiveOpsSheet("subagents")}
+              className="flex min-h-[64px] flex-col items-start justify-between gap-1.5 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 text-left transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+            >
+              <Bot className="h-4 w-4 text-[var(--accent-brand)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  子代理与 Worktree
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                  Worker 与分支状态
+                </div>
+              </div>
+            </button>
+
+            <button
+              type="button"
+              disabled={!activeHostAuthed}
+              onClick={() => setActiveOpsSheet("mcp")}
+              className="flex min-h-[64px] flex-col items-start justify-between gap-1.5 rounded-[13px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3 text-left transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
+            >
+              <Plug className="h-4 w-4 text-[var(--accent-brand)]" />
+              <div className="min-w-0">
+                <div className="truncate text-[12.5px] font-semibold text-[var(--text-primary)]">
+                  MCP 服务器
+                </div>
+                <div className="truncate text-[10.5px] text-[var(--text-muted)]">
+                  启停开关与连通测试
+                </div>
+              </div>
+            </button>
+          </div>
+        </section>
+
         <SecurityAndCapabilitiesCard
           activeHost={activeHost}
           bridgeLabel={bridgeLabel}
@@ -383,6 +492,30 @@ export function HostsScreen({ onOpenPairNew }: HostsScreenProps) {
           ) : null}
         </section>
       </div>
+
+      {activeOpsSheet === "review" ? (
+        <Suspense fallback={null}>
+          <LazyMobileReviewQueueSheet open onClose={() => setActiveOpsSheet(null)} />
+        </Suspense>
+      ) : null}
+
+      {activeOpsSheet === "routines" ? (
+        <Suspense fallback={null}>
+          <LazyMobileRoutinesSheet open onClose={() => setActiveOpsSheet(null)} />
+        </Suspense>
+      ) : null}
+
+      {activeOpsSheet === "subagents" ? (
+        <Suspense fallback={null}>
+          <LazyMobileSubagentsSheet open onClose={() => setActiveOpsSheet(null)} />
+        </Suspense>
+      ) : null}
+
+      {activeOpsSheet === "mcp" ? (
+        <Suspense fallback={null}>
+          <LazyMobileMcpSheet open onClose={() => setActiveOpsSheet(null)} />
+        </Suspense>
+      ) : null}
     </div>
   );
 }
