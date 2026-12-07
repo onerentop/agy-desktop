@@ -9,6 +9,7 @@ import { Cpu, Download, RefreshCw, Save, Search, Shield, Trash2, Zap } from "luc
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
+import { EnterpriseGuardrailsCard } from "./EnterpriseGuardrailsCard.tsx";
 
 const AUDIT_CATEGORIES: Array<{ id: string; labelKey: string }> = [
   { id: "all", labelKey: "auditCategoryAll" },
@@ -272,6 +273,9 @@ export function AuditBudgetsSection() {
           </button>
         </div>
       </div>
+
+      {/* Enterprise Runtime Guardrails (OS Sandbox, Cost Circuit Breaker, OTel) */}
+      <EnterpriseGuardrailsCard />
 
       {/* Audit Log Filters & Actions */}
       <div className="flex flex-wrap items-center gap-1.5">

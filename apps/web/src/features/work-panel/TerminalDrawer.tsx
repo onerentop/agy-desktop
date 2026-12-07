@@ -125,6 +125,7 @@ export function TerminalDrawer({
 
   const [termId, setTermId] = useState<string | null>(null);
   const [shellLabel, setShellLabel] = useState("Shell");
+  const [isPty, setIsPty] = useState<boolean | null>(null);
   const [running, setRunning] = useState(false);
   const [buffer, setBuffer] = useState("");
   const [cmdInput, setCmdInput] = useState("");
@@ -137,6 +138,7 @@ export function TerminalDrawer({
   const inputRef = useRef<HTMLInputElement | null>(null);
   const termIdRef = useRef<string | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const lastResizeRef = useRef<{ cols: number; rows: number } | null>(null);
   termIdRef.current = termId;
 
   const startFreshTerminal = useCallback(async () => {
@@ -146,7 +148,9 @@ export function TerminalDrawer({
     const created = await window.agyDesktop.terminal.create(workspacePath);
     setTermId(created.id);
     setShellLabel(created.shell);
+    setIsPty(Boolean(created.isPty));
     setRunning(created.running);
+    lastResizeRef.current = null;
     const snap = await window.agyDesktop.terminal.getBuffer(created.id);
     setBuffer(snap.buffer);
     window.requestAnimationFrame(() => inputRef.current?.focus());
@@ -160,7 +164,16 @@ export function TerminalDrawer({
       void (async () => {
         setTermId(target.terminalId);
         setRunning(true);
-        const snap = await window.agyDesktop.terminal.getBuffer(target.terminalId).catch(() => null);
+        lastResizeRef.current = null;
+        const [snap, list] = await Promise.all([
+          window.agyDesktop.terminal.getBuffer(target.terminalId).catch(() => null),
+          window.agyDesktop.terminal.list().catch(() => []),
+        ]);
+        const matched = list.find((item) => item.id === target.terminalId);
+        if (matched) {
+          setShellLabel(matched.shell);
+          setIsPty(Boolean(matched.isPty));
+        }
         if (snap) {
           setBuffer(snap.buffer);
           setRunning(snap.running);
@@ -206,6 +219,43 @@ export function TerminalDrawer({
     const el = outputRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [buffer, open]);
+
+  // Observe terminal output container size and throttled-sync cols/rows to PTY backend
+  useEffect(() => {
+    if (!open || !termId || typeof ResizeObserver === "undefined") return;
+    const el = outputRef.current;
+    if (!el) return;
+    let timerId: number | null = null;
+
+    const reportResize = () => {
+      const activeId = termIdRef.current;
+      if (!activeId || !window.agyDesktop.terminal.resize) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const cols = Math.max(40, Math.min(300, Math.floor((rect.width - 24) / 7)));
+      const rows = Math.max(8, Math.min(120, Math.floor((rect.height - 16) / 18)));
+      const prev = lastResizeRef.current;
+      if (prev && prev.cols === cols && prev.rows === rows) return;
+      lastResizeRef.current = { cols, rows };
+      void window.agyDesktop.terminal.resize(activeId, cols, rows).catch(() => {});
+    };
+
+    const scheduleResize = () => {
+      if (timerId !== null) window.clearTimeout(timerId);
+      timerId = window.setTimeout(() => {
+        timerId = null;
+        reportResize();
+      }, 150);
+    };
+
+    reportResize();
+    const observer = new ResizeObserver(scheduleResize);
+    observer.observe(el);
+    return () => {
+      observer.disconnect();
+      if (timerId !== null) window.clearTimeout(timerId);
+    };
+  }, [open, termId]);
 
   const segments = useMemo(() => parseAnsiSegments(buffer), [buffer]);
 
@@ -318,6 +368,18 @@ export function TerminalDrawer({
           <span className="shrink-0 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-px font-mono text-[10px] text-[var(--text-secondary)]">
             {shellLabel}
           </span>
+          {isPty !== null && (
+            <span
+              className={`shrink-0 rounded-md border px-1.5 py-px font-mono text-[10px] font-medium ${
+                isPty
+                  ? "border-[var(--status-success)]/35 bg-[var(--status-success-soft)] text-[var(--status-success)]"
+                  : "border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-muted)]"
+              }`}
+              title={isPty ? "Native PTY" : "Standard Pipe"}
+            >
+              {isPty ? "PTY" : "Pipe"}
+            </span>
+          )}
           {workspacePath && (
             <span
               className="truncate font-mono text-[10px] text-[var(--text-muted)]"

@@ -8,6 +8,7 @@ import { RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../../stores/appStore.ts";
+import { DesktopUpdaterCard } from "../DesktopUpdaterCard.tsx";
 import { DiagnosticsSection } from "../DiagnosticsSection.tsx";
 import { ToggleRow } from "./ToggleRow.tsx";
 
@@ -130,6 +131,8 @@ export function SystemInfoSection({ hostPing, onRefreshDiagnostics }: SystemInfo
           {t("releaseNotesOpenBtn")}
         </button>
       </div>
+
+      <DesktopUpdaterCard />
 
       <div className="flex items-center justify-between pt-1">
         <div className="text-xs font-medium text-[var(--text-secondary)]">

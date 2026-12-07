@@ -45,6 +45,7 @@ import {
   DEFAULT_BOT_SECURITY_DRAFT,
   portableCardToMemoryBot,
 } from "../projects/index.ts";
+import { RemoteA2aAgentsCard } from "./RemoteA2aAgentsCard.tsx";
 
 export function LongTermMemorySection() {
   const { t, i18n } = useTranslation();
@@ -101,19 +102,10 @@ export function LongTermMemorySection() {
 
   useEffect(() => {
     setBaseUrlDraft(cfg.baseUrl);
-  }, [cfg.baseUrl]);
-
-  useEffect(() => {
     setBankPrefixDraft(cfg.bankPrefix);
-  }, [cfg.bankPrefix]);
-
-  useEffect(() => {
     setTimeoutDraft(String(cfg.recallTimeoutMs));
-  }, [cfg.recallTimeoutMs]);
-
-  useEffect(() => {
     setMaxTokensDraft(String(cfg.recallMaxTokens));
-  }, [cfg.recallMaxTokens]);
+  }, [cfg.baseUrl, cfg.bankPrefix, cfg.recallTimeoutMs, cfg.recallMaxTokens]);
 
   useEffect(() => {
     let active = true;
@@ -1188,6 +1180,7 @@ export function LongTermMemorySection() {
           </div>
         )}
       </div>
+      <RemoteA2aAgentsCard />
       <BotImportModal
         open={importModalOpen}
         onClose={() => setImportModalOpen(false)}

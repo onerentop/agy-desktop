@@ -21,10 +21,13 @@ import {
   Play,
   Plus,
   Radio,
+  RotateCcw,
   Save,
   Square,
   Trash2,
   Workflow,
+  ZoomIn,
+  ZoomOut,
 } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -85,6 +88,9 @@ export function WorkflowCanvasTab() {
   const [goalInput, setGoalInput] = useState("");
   const [runs, setRuns] = useState<WorkflowRunRecord[]>([]);
   const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [pan, setPan] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
+  const [panning, setPanning] = useState(false);
 
   const dragRef = useRef<{
     nodeId: string;
@@ -94,6 +100,13 @@ export function WorkflowCanvasTab() {
     ox: number;
     oy: number;
     moved: boolean;
+  } | null>(null);
+  const panDragRef = useRef<{
+    pointerId: number;
+    sx: number;
+    sy: number;
+    ox: number;
+    oy: number;
   } | null>(null);
 
   const hydrate = useCallback((wf: VisualWorkflow) => {
@@ -362,8 +375,10 @@ export function WorkflowCanvasTab() {
       sourceId,
       targetId,
       relation: "handoff",
+      condition: "on_success",
       instruction: "",
       maxRounds: 2,
+      maxRetries: 0,
     };
     setEdges((prev) => [...prev, edge]);
     setSelectedEdgeId(edge.id);
@@ -392,9 +407,9 @@ export function WorkflowCanvasTab() {
   const onNodePointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
     const d = dragRef.current;
     if (!d || d.pointerId !== e.pointerId) return;
-    const dx = e.clientX - d.sx;
-    const dy = e.clientY - d.sy;
-    if (!d.moved && Math.abs(dx) < 3 && Math.abs(dy) < 3) return;
+    const dx = (e.clientX - d.sx) / zoom;
+    const dy = (e.clientY - d.sy) / zoom;
+    if (!d.moved && Math.abs(e.clientX - d.sx) < 3 && Math.abs(e.clientY - d.sy) < 3) return;
     d.moved = true;
     setNodes((prev) =>
       prev.map((n) =>
@@ -403,6 +418,45 @@ export function WorkflowCanvasTab() {
           : n,
       ),
     );
+  };
+
+  const clampZoom = (next: number) => Math.max(0.5, Math.min(1.5, Math.round(next * 100) / 100));
+
+  const onCanvasPointerDown = (e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    const target = e.target as HTMLElement | null;
+    if (target?.closest("[data-wf-node], [role='button'], button, input, select, textarea")) {
+      return;
+    }
+    setSelectedEdgeId(null);
+    e.currentTarget.setPointerCapture(e.pointerId);
+    panDragRef.current = {
+      pointerId: e.pointerId,
+      sx: e.clientX,
+      sy: e.clientY,
+      ox: pan.x,
+      oy: pan.y,
+    };
+    setPanning(true);
+  };
+
+  const onCanvasPointerMove = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = panDragRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    setPan({
+      x: Math.round(p.ox + (e.clientX - p.sx)),
+      y: Math.round(p.oy + (e.clientY - p.sy)),
+    });
+  };
+
+  const onCanvasPointerUp = (e: ReactPointerEvent<HTMLDivElement>) => {
+    const p = panDragRef.current;
+    if (!p || p.pointerId !== e.pointerId) return;
+    if (e.currentTarget.hasPointerCapture(e.pointerId)) {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    }
+    panDragRef.current = null;
+    setPanning(false);
   };
 
   const onNodePointerUp = (e: ReactPointerEvent<HTMLDivElement>, node: WorkflowNode) => {
@@ -514,6 +568,41 @@ export function WorkflowCanvasTab() {
                 <span>{isZh ? zh : en}</span>
               </button>
             ))}
+          </div>
+
+          <div className="inline-flex items-center rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-canvas)] p-0.5">
+            <button
+              type="button"
+              disabled={zoom <= 0.5}
+              onClick={() => setZoom((z) => clampZoom(z - 0.1))}
+              title={isZh ? "缩小画布" : "Zoom Out"}
+              aria-label={isZh ? "缩小画布" : "Zoom Out"}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <ZoomOut className="h-3 w-3" />
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setZoom(1);
+                setPan({ x: 0, y: 0 });
+              }}
+              title={isZh ? "重置缩放与视图位置" : "Reset Zoom & Pan"}
+              className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 font-mono text-[10.5px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            >
+              <span>{Math.round(zoom * 100)}%</span>
+              {(zoom !== 1 || pan.x !== 0 || pan.y !== 0) && <RotateCcw className="h-2.5 w-2.5" />}
+            </button>
+            <button
+              type="button"
+              disabled={zoom >= 1.5}
+              onClick={() => setZoom((z) => clampZoom(z + 0.1))}
+              title={isZh ? "放大画布" : "Zoom In"}
+              aria-label={isZh ? "放大画布" : "Zoom In"}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:opacity-40"
+            >
+              <ZoomIn className="h-3 w-3" />
+            </button>
           </div>
         </div>
 
@@ -746,14 +835,18 @@ export function WorkflowCanvasTab() {
 
         {/* Center Canvas */}
         <div
-          className="relative min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--bg-canvas)]"
+          className={`relative min-h-0 min-w-0 flex-1 overflow-auto bg-[var(--bg-canvas)] ${
+            panning ? "cursor-grabbing select-none" : "cursor-grab"
+          }`}
           style={{
             backgroundImage: "radial-gradient(circle, var(--border-strong) 1px, transparent 1px)",
-            backgroundSize: "22px 22px",
+            backgroundSize: `${Math.round(22 * zoom)}px ${Math.round(22 * zoom)}px`,
+            backgroundPosition: `${pan.x}px ${pan.y}px`,
           }}
-          onPointerDown={(e) => {
-            if (e.target === e.currentTarget) setSelectedEdgeId(null);
-          }}
+          onPointerDown={onCanvasPointerDown}
+          onPointerMove={onCanvasPointerMove}
+          onPointerUp={onCanvasPointerUp}
+          onPointerCancel={onCanvasPointerUp}
         >
           {connectingSource && (
             <div className="sticky top-3 z-30 mx-auto flex w-fit items-center gap-2.5 rounded-full border border-[var(--status-info-border)] bg-[var(--bg-surface)] px-3.5 py-1.5 text-xs shadow-sm">
@@ -802,9 +895,11 @@ export function WorkflowCanvasTab() {
           ) : (
             <div
               className="relative"
-              style={{ width: canvasSize.width, height: canvasSize.height }}
-              onPointerDown={(e) => {
-                if (e.target === e.currentTarget) setSelectedEdgeId(null);
+              style={{
+                width: canvasSize.width,
+                height: canvasSize.height,
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${zoom})`,
+                transformOrigin: "0 0",
               }}
             >
               <WorkflowEdgeLayer

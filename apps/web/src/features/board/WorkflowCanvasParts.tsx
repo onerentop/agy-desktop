@@ -1,5 +1,6 @@
 import type {
   WorkflowEdge,
+  WorkflowEdgeCondition,
   WorkflowEdgeRelation,
   WorkflowNode,
   WorkflowNodeRunState,
@@ -20,6 +21,7 @@ import {
 } from "lucide-react";
 import type { PointerEvent as ReactPointerEvent } from "react";
 import { formatDurationCompact } from "../../lib/contextUsageMetrics.ts";
+import { WorkflowRunTimeline } from "./WorkflowRunTimeline.tsx";
 
 export const NODE_W = 224;
 export const NODE_H = 124;
@@ -33,11 +35,19 @@ const RELATIONS: ReadonlyArray<{ value: WorkflowEdgeRelation; zh: string; en: st
   { value: "review_loop", zh: "互审回路", en: "Review Loop" },
 ];
 
+const CONDITIONS: ReadonlyArray<{ value: WorkflowEdgeCondition; zh: string; en: string }> = [
+  { value: "on_success", zh: "成功时", en: "On Success" },
+  { value: "on_failure", zh: "失败时", en: "On Failure" },
+  { value: "always", zh: "总是", en: "Always" },
+];
+
 const MARKERS: ReadonlyArray<{ id: string; fill: string }> = [
   { id: "wf-arrow-default", fill: "var(--border-strong)" },
   { id: "wf-arrow-selected", fill: "var(--status-info)" },
   { id: "wf-arrow-running", fill: "var(--status-running)" },
   { id: "wf-arrow-review", fill: "var(--status-approval)" },
+  { id: "wf-arrow-failure", fill: "var(--status-error)" },
+  { id: "wf-arrow-always", fill: "var(--status-warning)" },
 ];
 
 function relationLabel(rel: WorkflowEdgeRelation, isZh: boolean): string {
@@ -310,22 +320,39 @@ export function WorkflowEdgeLayer(props: {
         const flowing =
           isRunning &&
           (sSt === "running" || tSt === "running" || (sSt === "completed" && tSt === "queued"));
+        const cond: WorkflowEdgeCondition = edge.condition ?? "on_success";
+        const retries = edge.maxRetries ?? 0;
         const stroke = sel
           ? "var(--status-info)"
           : flowing
             ? "var(--status-running)"
-            : edge.relation === "review_loop"
-              ? "var(--status-approval)"
-              : "var(--border-strong)";
+            : cond === "on_failure"
+              ? "var(--status-error)"
+              : cond === "always"
+                ? "var(--status-warning)"
+                : edge.relation === "review_loop"
+                  ? "var(--status-approval)"
+                  : "var(--border-strong)";
         const marker = sel
           ? "url(#wf-arrow-selected)"
           : flowing
             ? "url(#wf-arrow-running)"
-            : edge.relation === "review_loop"
-              ? "url(#wf-arrow-review)"
-              : "url(#wf-arrow-default)";
+            : cond === "on_failure"
+              ? "url(#wf-arrow-failure)"
+              : cond === "always"
+                ? "url(#wf-arrow-always)"
+                : edge.relation === "review_loop"
+                  ? "url(#wf-arrow-review)"
+                  : "url(#wf-arrow-default)";
         const relText = relationLabel(edge.relation, isZh);
-        const pill = edge.relation === "review_loop" ? `${relText} ×${edge.maxRounds}` : relText;
+        const parts: string[] = [
+          edge.relation === "review_loop" ? `${relText} ×${edge.maxRounds}` : relText,
+        ];
+        if (cond === "on_failure") parts.push(isZh ? "失败" : "fail");
+        else if (cond === "always") parts.push(isZh ? "总是" : "always");
+        if (retries > 0) parts.push(`R${retries}`);
+        const pill = parts.join(" · ");
+        const pillW = Math.max(88, Math.min(180, pill.length * 9 + 24));
         return (
           // biome-ignore lint/a11y/useSemanticElements: SVG group represents selectable directed edge
           <g
@@ -352,16 +379,20 @@ export function WorkflowEdgeLayer(props: {
               stroke={stroke}
               strokeWidth={sel || flowing ? 2.5 : 1.75}
               strokeDasharray={
-                flowing ? "6 6" : edge.relation === "review_loop" ? "5 4" : undefined
+                flowing
+                  ? "6 6"
+                  : edge.relation === "review_loop" || cond === "on_failure"
+                    ? "5 4"
+                    : undefined
               }
               markerEnd={marker}
               className={flowing ? "agy-wf-flowing" : undefined}
             />
             <g transform={`translate(${lx}, ${ly})`}>
               <rect
-                x={-44}
+                x={-pillW / 2}
                 y={-11}
-                width={88}
+                width={pillW}
                 height={22}
                 rx={11}
                 fill="var(--bg-surface)"
@@ -371,7 +402,13 @@ export function WorkflowEdgeLayer(props: {
               <text
                 textAnchor="middle"
                 dominantBaseline="central"
-                fill={sel ? "var(--status-info)" : "var(--text-secondary)"}
+                fill={
+                  sel
+                    ? "var(--status-info)"
+                    : cond === "on_failure"
+                      ? "var(--status-error)"
+                      : "var(--text-secondary)"
+                }
                 fontSize={10.5}
                 fontWeight={500}
               >
@@ -425,6 +462,7 @@ export function WorkflowNodeCard(props: {
 
   return (
     <div
+      data-wf-node="true"
       onPointerDown={(e) => onPointerDown(e, node)}
       onPointerMove={onPointerMove}
       onPointerUp={(e) => onPointerUp(e, node)}
@@ -573,6 +611,58 @@ export function WorkflowEdgeInspector(props: {
                 }`}
               >
                 {isZh ? rel.zh : rel.en}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+            {isZh ? "触发条件" : "Trigger Condition"}
+          </div>
+          <div className="grid grid-cols-3 gap-1.5">
+            {CONDITIONS.map((cond) => {
+              const active = (edge.condition ?? "on_success") === cond.value;
+              return (
+                <button
+                  key={cond.value}
+                  type="button"
+                  onClick={() => onUpdate({ condition: cond.value })}
+                  className={`rounded-lg border px-2 py-1.5 text-center text-[11px] font-medium transition-colors ${
+                    active
+                      ? cond.value === "on_failure"
+                        ? "border-[var(--status-error)] bg-[var(--status-error-soft)] text-[var(--status-error)]"
+                        : "border-[var(--status-info)] bg-[var(--status-info-soft)] text-[var(--status-info)]"
+                      : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                  }`}
+                >
+                  {isZh ? cond.zh : cond.en}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 flex items-center justify-between text-[11px]">
+            <span className="font-medium text-[var(--text-secondary)]">
+              {isZh ? "失败重试次数" : "Max Retries"}
+            </span>
+            <span className="font-mono">{edge.maxRetries ?? 0}</span>
+          </div>
+          <div className="grid grid-cols-4 gap-1">
+            {([0, 1, 2, 3] as const).map((r) => (
+              <button
+                key={r}
+                type="button"
+                onClick={() => onUpdate({ maxRetries: r })}
+                className={`h-7 rounded-md border text-xs font-medium ${
+                  (edge.maxRetries ?? 0) === r
+                    ? "border-[var(--status-info)] bg-[var(--status-info-soft)] text-[var(--status-info)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-canvas)] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)]"
+                }`}
+              >
+                {r}
               </button>
             ))}
           </div>
@@ -754,6 +844,9 @@ export function WorkflowRunHistoryBar(props: {
                           );
                         })}
                       </div>
+                    )}
+                    {displayedRun?.id === run.id && (
+                      <WorkflowRunTimeline timeline={run.timeline} isZh={isZh} />
                     )}
                   </button>
                 );

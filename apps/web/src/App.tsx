@@ -1,5 +1,6 @@
 import { lazy, memo, Suspense, useEffect, useRef, useState } from "react";
 import { AppErrorBoundary } from "./components/AppErrorBoundary.tsx";
+import { McpElicitationModal } from "./components/McpElicitationModal.tsx";
 import { ChatPane } from "./features/chat/ChatPane.tsx";
 import { PluginFloatingWidgets } from "./features/extensions/PluginFloatingWidgets.tsx";
 import { Sidebar } from "./features/sidebar/Sidebar.tsx";
@@ -536,6 +537,7 @@ export function App() {
         {releaseNotesOpen && <ReleaseNotesDialog />}
         {closeModalOpen && <CloseConfirmModal />}
       </Suspense>
+      <McpElicitationModal />
       <LiveVoicePill />
     </div>
   );

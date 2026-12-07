@@ -1,12 +1,15 @@
 import type {
+  McpOAuthStatus,
   McpScope,
   McpServer,
+  McpServerPolicyOverride,
   McpServerSecurityStatus,
   McpTestResult,
   McpTransport,
 } from "@agy-desktop/shared";
 import {
   CheckCircle2,
+  KeyRound,
   Loader2,
   Pencil,
   Plug,
@@ -14,6 +17,7 @@ import {
   Server,
   ShieldAlert,
   ShieldCheck,
+  Sparkles,
   Trash2,
   X,
   XCircle,
@@ -43,9 +47,12 @@ function formatKeyValueLines(map: Record<string, string>, separator: "=" | ":"):
 }
 
 export function McpTab({ activeProjectId }: { activeProjectId: string | null }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const isZh = i18n.language.startsWith("zh");
   const mcpServers = useAppStore((s) => s.mcpServers);
   const allProjects = useAppStore((s) => s.allProjects);
+  const mcpServerPolicies = useAppStore((s) => s.config.mcpServerPolicies);
+  const updateConfig = useAppStore((s) => s.updateConfig);
   const refreshExtensions = useAppStore((s) => s.refreshExtensions);
   const showToast = useAppStore((s) => s.showToast);
 
@@ -58,6 +65,7 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
   const [securityByServer, setSecurityByServer] = useState<Record<string, McpServerSecurityStatus>>(
     {},
   );
+  const [oauthByServer, setOauthByServer] = useState<Record<string, McpOAuthStatus>>({});
 
   useEffect(() => {
     if (!editing) return;
@@ -78,7 +86,29 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
       .getSecurityStatus()
       .then((res) => setSecurityByServer(res))
       .catch(() => {});
-  }, [mcpServers.length]);
+
+    const getOAuthStatus = window.agyDesktop.mcp.getOAuthStatus;
+    if (!getOAuthStatus) return;
+    let cancelled = false;
+    const remoteServers = mcpServers.filter((srv) => srv.transport !== "stdio");
+    if (remoteServers.length === 0) return;
+    void Promise.all(
+      remoteServers.map(async (srv) => {
+        const st = await getOAuthStatus(srv.id).catch(() => null);
+        return st ? ([srv.id, st] as const) : null;
+      }),
+    ).then((pairs) => {
+      if (cancelled) return;
+      const next: Record<string, McpOAuthStatus> = {};
+      for (const pair of pairs) {
+        if (pair) next[pair[0]] = pair[1];
+      }
+      setOauthByServer(next);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [mcpServers]);
 
   // Form fields
   const [name, setName] = useState("");
@@ -213,6 +243,71 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
     } finally {
       setBusyMcpId(null);
     }
+  };
+
+  const handleStartOAuth = async (srv: McpServer) => {
+    if (busyMcpId || !window.agyDesktop.mcp.startOAuth) return;
+    setBusyMcpId(`oauth:${srv.id}`);
+    try {
+      const st = await window.agyDesktop.mcp.startOAuth(srv.id);
+      setOauthByServer((prev) => ({ ...prev, [srv.id]: st }));
+      showToast(
+        st.authorized
+          ? isZh
+            ? `${srv.name} OAuth 2.1 授权成功`
+            : `${srv.name} OAuth 2.1 authorized`
+          : st.error || (isZh ? "OAuth 授权未完成" : "OAuth authorization incomplete"),
+        st.authorized ? "success" : "error",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusyMcpId(null);
+    }
+  };
+
+  const handleRevokeOAuth = async (srv: McpServer) => {
+    if (busyMcpId || !window.agyDesktop.mcp.revokeOAuth) return;
+    setBusyMcpId(`oauth-revoke:${srv.id}`);
+    try {
+      await window.agyDesktop.mcp.revokeOAuth(srv.id);
+      setOauthByServer((prev) => ({
+        ...prev,
+        [srv.id]: {
+          serverId: srv.id,
+          authorized: false,
+          expiresAt: null,
+          scope: null,
+          authorizationServer: prev[srv.id]?.authorizationServer ?? null,
+          tokenEndpoint: prev[srv.id]?.tokenEndpoint ?? null,
+        },
+      }));
+      showToast(
+        isZh ? `已撤销 ${srv.name} 的 OAuth 授权` : `Revoked OAuth for ${srv.name}`,
+        "info",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    } finally {
+      setBusyMcpId(null);
+    }
+  };
+
+  const handleToggleSampling = async (srv: McpServer, allowSampling: boolean) => {
+    const current = useAppStore.getState().config.mcpServerPolicies ?? {};
+    const prevPolicy = current[srv.id];
+    const nextPolicy: McpServerPolicyOverride = {
+      allowSampling,
+      samplingMaxTokens: prevPolicy?.samplingMaxTokens ?? 1024,
+      ...(prevPolicy?.oauthClientId ? { oauthClientId: prevPolicy.oauthClientId } : {}),
+      ...(prevPolicy?.oauthScopes ? { oauthScopes: prevPolicy.oauthScopes } : {}),
+    };
+    await updateConfig({
+      mcpServerPolicies: {
+        ...current,
+        [srv.id]: nextPolicy,
+      },
+    });
   };
 
   return (
@@ -410,13 +505,16 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
             const testRes = testResults[srv.id];
             const sec = securityByServer[srv.id];
             const drift = sec?.drift?.hasDrift ? sec.drift : null;
+            const isRemoteTransport = srv.transport === "http" || srv.transport === "sse";
+            const oauthState = oauthByServer[srv.id];
+            const allowSampling = Boolean(mcpServerPolicies?.[srv.id]?.allowSampling);
             return (
               <div
                 key={srv.id}
                 className="flex flex-col gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-4 py-3"
               >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex min-w-0 items-center gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
                     <Server className="h-4 w-4 shrink-0 text-[var(--text-secondary)]" />
                     <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                       {srv.name}
@@ -427,6 +525,26 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
                     <span className="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] text-[var(--text-muted)]">
                       {srv.scope === "global" ? t("scopeGlobal") : (projName ?? t("scopeProject"))}
                     </span>
+                    {isRemoteTransport && (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium ${
+                          oauthState?.authorized
+                            ? "bg-[var(--status-success-soft)] text-[var(--status-success)]"
+                            : "bg-[var(--bg-surface)] text-[var(--text-muted)]"
+                        }`}
+                      >
+                        <KeyRound className="h-2.5 w-2.5" />
+                        <span>
+                          {oauthState?.authorized
+                            ? isZh
+                              ? "OAuth 2.1 已授权"
+                              : "OAuth Authorized"
+                            : isZh
+                              ? "OAuth 未授权"
+                              : "OAuth Unauthorized"}
+                        </span>
+                      </span>
+                    )}
                     {drift ? (
                       <span className="inline-flex items-center gap-1 rounded bg-[var(--status-error)]/15 px-1.5 py-0.5 text-[10px] font-medium text-[var(--status-error)]">
                         <ShieldAlert className="h-3 w-3" />
@@ -529,10 +647,51 @@ export function McpTab({ activeProjectId }: { activeProjectId: string | null }) 
                   </div>
                 </div>
 
-                <div className="selectable-content truncate font-mono text-[11px] text-[var(--text-muted)]">
-                  {srv.transport === "stdio"
-                    ? `${srv.command ?? ""} ${srv.args.join(" ")}`.trim()
-                    : (srv.url ?? "")}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="selectable-content min-w-0 flex-1 truncate font-mono text-[11px] text-[var(--text-muted)]">
+                    {srv.transport === "stdio"
+                      ? `${srv.command ?? ""} ${srv.args.join(" ")}`.trim()
+                      : (srv.url ?? "")}
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-2">
+                    {isRemoteTransport &&
+                      window.agyDesktop.mcp.startOAuth &&
+                      (oauthState?.authorized ? (
+                        <button
+                          type="button"
+                          disabled={busyMcpId !== null}
+                          onClick={() => void handleRevokeOAuth(srv)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--status-error)]/35 px-2 py-0.5 text-[10.5px] text-[var(--status-error)] hover:bg-[var(--status-error-soft)] disabled:opacity-40"
+                        >
+                          <KeyRound className="h-3 w-3" />
+                          <span>{isZh ? "撤销 OAuth" : "Revoke OAuth"}</span>
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={busyMcpId !== null}
+                          onClick={() => void handleStartOAuth(srv)}
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--status-info)]/40 bg-[var(--status-info-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-info)] hover:opacity-90 disabled:opacity-40"
+                        >
+                          {busyMcpId === `oauth:${srv.id}` ? (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          ) : (
+                            <KeyRound className="h-3 w-3" />
+                          )}
+                          <span>{isZh ? "OAuth 2.1 授权" : "Authorize OAuth"}</span>
+                        </button>
+                      ))}
+                    <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] text-[var(--text-secondary)] hover:text-[var(--text-primary)]">
+                      <Sparkles className="h-3 w-3 text-[var(--status-info)]" />
+                      <input
+                        type="checkbox"
+                        checked={allowSampling}
+                        onChange={(e) => void handleToggleSampling(srv, e.target.checked)}
+                        className="h-3 w-3 rounded accent-[var(--accent-neutral)]"
+                      />
+                      <span>{isZh ? "允许 Sampling" : "Allow Sampling"}</span>
+                    </label>
+                  </div>
                 </div>
 
                 {testRes && (
