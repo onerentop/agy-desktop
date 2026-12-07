@@ -8,6 +8,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   AcpSessionPool,
   BUILTIN_AGENT_BACKENDS,
+  backendNativelyReadsAgentsMd,
   buildGenericAcpEnv,
   getBackendCapabilities,
   installManagedBackendBridge,
@@ -79,6 +80,18 @@ describe("ACP multi-backend registry & helpers", () => {
     expect(getBackendCapabilities("codex").supportsQuota).toBe(true);
     expect(getBackendCapabilities("cursor").supportsQuota).toBe(false);
     expect(getBackendCapabilities("custom-acp").supportsQuota).toBe(false);
+
+    expect(backendNativelyReadsAgentsMd("antigravity")).toBe(true);
+    expect(backendNativelyReadsAgentsMd("codex")).toBe(true);
+    expect(backendNativelyReadsAgentsMd("opencode")).toBe(true);
+    expect(backendNativelyReadsAgentsMd("copilot")).toBe(true);
+    expect(backendNativelyReadsAgentsMd("cursor")).toBe(true);
+    expect(backendNativelyReadsAgentsMd("claude-code")).toBe(false);
+    expect(backendNativelyReadsAgentsMd("gemini-cli")).toBe(false);
+    expect(backendNativelyReadsAgentsMd("kiro")).toBe(false);
+    expect(backendNativelyReadsAgentsMd("custom-acp")).toBe(false);
+    expect(backendNativelyReadsAgentsMd(null)).toBe(false);
+    expect(backendNativelyReadsAgentsMd(undefined)).toBe(false);
 
     const merged = mergeBackendConfigs([
       {

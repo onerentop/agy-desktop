@@ -7,6 +7,7 @@ export type {
 } from "./backends/builtinCatalog.ts";
 export {
   BUILTIN_AGENT_BACKENDS,
+  backendNativelyReadsAgentsMd,
   getBackendCapabilities,
   mergeBackendConfigs,
   supportsManagedBridge,

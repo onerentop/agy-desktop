@@ -1,10 +1,11 @@
-import type {
-  AgentBackendCapabilities,
-  AgentBackendConfig,
-  AgentBackendKind,
-  AgentBackendStatus,
-  AuthMethod,
-  NetworkProxyConfig,
+import {
+  type AgentBackendCapabilities,
+  type AgentBackendConfig,
+  type AgentBackendKind,
+  type AgentBackendStatus,
+  type AuthMethod,
+  backendNativelyReadsAgentsMd,
+  type NetworkProxyConfig,
 } from "@agy-desktop/shared";
 import type { AgyProfile } from "../profile.ts";
 
@@ -109,6 +110,8 @@ const QUOTA_SUPPORTED_GENERIC_KINDS = new Set<AgentBackendKind>([
   "opencode",
   "kiro",
 ]);
+
+export { backendNativelyReadsAgentsMd };
 
 export function getBackendCapabilities(kind: AgentBackendKind): AgentBackendCapabilities {
   if (kind === "antigravity") {
