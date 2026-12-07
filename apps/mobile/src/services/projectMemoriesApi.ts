@@ -1,4 +1,6 @@
 import type {
+  CreateMentalModelInput,
+  DeleteMentalModelInput,
   DistillSkillFromSessionInput,
   DistillSkillFromSessionResult,
   LongTermMemoryBankHealth,
@@ -44,4 +46,30 @@ export async function distillSkillFromSessionRpc(
   return client.callRpc<DistillSkillFromSessionResult>("skills:distillFromSession", [input], {
     timeoutMs: 35_000,
   });
+}
+
+export async function createLongTermMentalModelRpc(
+  client: MobileApiClient,
+  input: CreateMentalModelInput,
+): Promise<{
+  ok: boolean;
+  mentalModelId?: string | null;
+  operationId?: string | null;
+  error?: string;
+}> {
+  return client.callRpc<{
+    ok: boolean;
+    mentalModelId?: string | null;
+    operationId?: string | null;
+    error?: string;
+  }>("longTermMemory:createMentalModel", [input], { timeoutMs: 15_000 });
+}
+
+export async function deleteLongTermMentalModelRpc(
+  client: MobileApiClient,
+  input: DeleteMentalModelInput,
+): Promise<{ ok: boolean; error?: string }> {
+  return client.callRpc<{ ok: boolean; error?: string }>("longTermMemory:deleteMentalModel", [
+    input,
+  ]);
 }

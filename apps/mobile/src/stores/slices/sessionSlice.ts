@@ -1,5 +1,7 @@
 import {
+  type CreateMentalModelInput,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
+  type DeleteMentalModelInput,
   type DistillSkillFromSessionInput,
   type DistillSkillFromSessionResult,
   type GenerateBotDraftResult,
@@ -21,7 +23,9 @@ import {
 } from "@agy-desktop/shared";
 import { MobileApiError } from "../../services/apiClient.ts";
 import {
+  createLongTermMentalModelRpc,
   createProjectMemoryRpc,
+  deleteLongTermMentalModelRpc,
   distillSkillFromSessionRpc,
   getLongTermMemoryBankHealthRpc,
   listProjectMemoriesRpc,
@@ -299,6 +303,23 @@ export const createSessionSlice: MobileSliceCreator<SessionSlice> = (set, get) =
   }): Promise<{ items: LongTermMemoryMentalModel[] }> {
     const client = ensureClientForActiveHost(get);
     return client.listLongTermMentalModels(input);
+  },
+
+  async createLongTermMentalModel(input: CreateMentalModelInput): Promise<{
+    ok: boolean;
+    mentalModelId?: string | null;
+    operationId?: string | null;
+    error?: string;
+  }> {
+    const client = ensureClientForActiveHost(get);
+    return createLongTermMentalModelRpc(client, input);
+  },
+
+  async deleteLongTermMentalModel(
+    input: DeleteMentalModelInput,
+  ): Promise<{ ok: boolean; error?: string }> {
+    const client = ensureClientForActiveHost(get);
+    return deleteLongTermMentalModelRpc(client, input);
   },
 
   async refreshLongTermMentalModel(input: {

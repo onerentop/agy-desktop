@@ -1,6 +1,8 @@
 import type {
   BackgroundTaskSummary,
   CliModelLabel,
+  CreateMentalModelInput,
+  DeleteMentalModelInput,
   DistillSkillFromSessionInput,
   DistillSkillFromSessionResult,
   GenerateBotDraftResult,
@@ -245,6 +247,15 @@ export interface SessionSlice {
   listLongTermMentalModels: (input: {
     bankId: string;
   }) => Promise<{ items: LongTermMemoryMentalModel[] }>;
+  createLongTermMentalModel: (input: CreateMentalModelInput) => Promise<{
+    ok: boolean;
+    mentalModelId?: string | null;
+    operationId?: string | null;
+    error?: string;
+  }>;
+  deleteLongTermMentalModel: (
+    input: DeleteMentalModelInput,
+  ) => Promise<{ ok: boolean; error?: string }>;
   refreshLongTermMentalModel: (input: {
     bankId: string;
     mentalModelId: string;

@@ -14,6 +14,7 @@ import {
 } from "@agy-desktop/shared";
 import {
   AlertTriangle,
+  BookmarkPlus,
   Brain,
   Check,
   ChevronDown,
@@ -34,6 +35,10 @@ import { createPortal } from "react-dom";
 import { showToast } from "../../components/ToastHost.tsx";
 import { useEscapeToClose } from "../../hooks/useEscapeToClose.ts";
 import { useMobileStore } from "../../stores/mobileStore.ts";
+import {
+  type MentalModelDraftSeed,
+  MobileMentalModelsSection,
+} from "./MobileMentalModelsSection.tsx";
 
 export type BotMemorySheetProps =
   | { bot: MemoryBotProfile; project?: never; onClose: () => void }
@@ -54,6 +59,8 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   const retainLongTermMemory = useMobileStore((s) => s.retainLongTermMemory);
   const invalidateLongTermMemory = useMobileStore((s) => s.invalidateLongTermMemory);
   const listLongTermMentalModels = useMobileStore((s) => s.listLongTermMentalModels);
+  const createLongTermMentalModel = useMobileStore((s) => s.createLongTermMentalModel);
+  const deleteLongTermMentalModel = useMobileStore((s) => s.deleteLongTermMentalModel);
   const refreshLongTermMentalModel = useMobileStore((s) => s.refreshLongTermMentalModel);
   const listProjectMemories = useMobileStore((s) => s.listProjectMemories);
   const createProjectMemory = useMobileStore((s) => s.createProjectMemory);
@@ -112,8 +119,7 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
   // Mental models state
   const [models, setModels] = useState<LongTermMemoryMentalModel[]>([]);
   const [loadingModels, setLoadingModels] = useState(false);
-  const [expandedModelIds, setExpandedModelIds] = useState<Record<string, boolean>>({});
-  const [refreshingModelId, setRefreshingModelId] = useState<string | null>(null);
+  const [modelDraftSeed, setModelDraftSeed] = useState<MentalModelDraftSeed | null>(null);
 
   const memoriesReqSeqRef = useRef(0);
   const modelsReqSeqRef = useRef(0);
@@ -134,6 +140,7 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
     setItems([]);
     setTotalCount(null);
     setModels([]);
+    setModelDraftSeed(null);
     setReflectResult(null);
     setErrorMsg(null);
     setConfirmInvalidateId(null);
@@ -379,24 +386,15 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
     }
   };
 
-  const handleRefreshModel = async (modelId: string) => {
-    if (!allowRemoteFullAccess) {
-      showToast("当前为只读模式，请在桌面端开启远程完整控制权限", "warn");
-      return;
-    }
-    setRefreshingModelId(modelId);
-    try {
-      const res = await refreshLongTermMentalModel({ bankId, mentalModelId: modelId });
-      if (res.ok) {
-        showToast("已触发远端心智模型异步刷新", "success");
-      } else {
-        showToast(res.error || "刷新失败", "error");
-      }
-    } catch (err) {
-      showToast(err instanceof Error ? err.message : String(err), "error");
-    } finally {
-      setRefreshingModelId(null);
-    }
+  const handlePromoteReflectToModel = () => {
+    const q = reflectQuery.trim();
+    if (!q) return;
+    const cleanedTitle = q
+      .replace(/[？?。！!]+$/g, "")
+      .replace(/\s+/g, " ")
+      .slice(0, 36);
+    setModelDraftSeed({ id: Date.now(), name: cleanedTitle, sourceQuery: q });
+    setTab("models");
   };
 
   const handlePatchProject = async (
@@ -962,45 +960,57 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
                   ) : reflectResult ? (
                     <div className="space-y-2.5">
                       <div className="rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3.5">
-                        <div className="mb-2 flex items-center justify-between gap-2">
+                        <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                           <div className="flex items-center gap-1.5 text-[11.5px] font-semibold text-[var(--accent-brand-text)]">
                             <Sparkles className="h-3.5 w-3.5" />
                             <span>反思结论</span>
                           </div>
-                          {liveProject && reflectResult.text.trim()
-                            ? (() => {
-                                const reflectPinned = pinnedLocalContents.has(
-                                  normalizePinnedMemoryText(reflectResult.text),
-                                );
-                                const reflectPinning = pinningKey === "reflect";
-                                return (
-                                  <button
-                                    type="button"
-                                    disabled={reflectPinned || reflectPinning}
-                                    onClick={() =>
-                                      void handlePinToL1("reflect", {
-                                        text: reflectResult.text,
-                                        titleHint: reflectQuery.trim() || undefined,
-                                      })
-                                    }
-                                    className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-65 ${
-                                      reflectPinned
-                                        ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
-                                        : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                                    }`}
-                                  >
-                                    {reflectPinning ? (
-                                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                                    ) : reflectPinned ? (
-                                      <Check className="h-3.5 w-3.5" />
-                                    ) : (
-                                      <Pin className="h-3.5 w-3.5" />
-                                    )}
-                                    <span>{reflectPinned ? "已置顶" : "置顶 L1"}</span>
-                                  </button>
-                                );
-                              })()
-                            : null}
+                          <div className="flex items-center gap-1.5">
+                            {reflectQuery.trim() && reflectResult.text.trim() ? (
+                              <button
+                                type="button"
+                                onClick={handlePromoteReflectToModel}
+                                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11px] font-medium text-[var(--text-secondary)] transition-colors enabled:active:scale-[0.96]"
+                              >
+                                <BookmarkPlus className="h-3.5 w-3.5" />
+                                <span>存为心智模型</span>
+                              </button>
+                            ) : null}
+                            {liveProject && reflectResult.text.trim()
+                              ? (() => {
+                                  const reflectPinned = pinnedLocalContents.has(
+                                    normalizePinnedMemoryText(reflectResult.text),
+                                  );
+                                  const reflectPinning = pinningKey === "reflect";
+                                  return (
+                                    <button
+                                      type="button"
+                                      disabled={reflectPinned || reflectPinning}
+                                      onClick={() =>
+                                        void handlePinToL1("reflect", {
+                                          text: reflectResult.text,
+                                          titleHint: reflectQuery.trim() || undefined,
+                                        })
+                                      }
+                                      className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-[9px] border px-2.5 text-[11px] font-medium transition-colors enabled:active:scale-[0.96] disabled:opacity-65 ${
+                                        reflectPinned
+                                          ? "border-[var(--status-success-border)] bg-[var(--status-success-soft)] text-[var(--status-success-fg)]"
+                                          : "border-[var(--border-hairline)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                                      }`}
+                                    >
+                                      {reflectPinning ? (
+                                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                      ) : reflectPinned ? (
+                                        <Check className="h-3.5 w-3.5" />
+                                      ) : (
+                                        <Pin className="h-3.5 w-3.5" />
+                                      )}
+                                      <span>{reflectPinned ? "已置顶" : "置顶 L1"}</span>
+                                    </button>
+                                  );
+                                })()
+                              : null}
+                          </div>
                         </div>
                         <div className="whitespace-pre-wrap break-words text-[13.5px] leading-relaxed text-[var(--text-primary)]">
                           {reflectResult.text || "（未返回正文结论）"}
@@ -1048,75 +1058,23 @@ export default function BotMemorySheet(props: BotMemorySheetProps) {
                     </div>
                   )}
                 </div>
-              ) : loadingModels && models.length === 0 ? (
-                <div className="flex items-center justify-center gap-2 py-10 text-[12.5px] text-[var(--text-muted)]">
-                  <Loader2 className="h-4 w-4 animate-spin text-[var(--accent-brand)]" />
-                  <span>正在加载心智模型…</span>
-                </div>
-              ) : models.length === 0 ? (
-                <div className="rounded-[14px] border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center text-[12.5px] text-[var(--text-muted)]">
-                  当前 Bank 尚未生成心智模型（Mental Models）
-                </div>
               ) : (
-                <div className="space-y-2.5">
-                  {models.map((mm) => {
-                    const expanded = Boolean(expandedModelIds[mm.id]);
-                    const refreshing = refreshingModelId === mm.id;
-                    return (
-                      <div
-                        key={mm.id}
-                        className="rounded-[14px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3"
-                      >
-                        <div className="flex items-center justify-between gap-2">
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setExpandedModelIds((prev) => ({
-                                ...prev,
-                                [mm.id]: !prev[mm.id],
-                              }))
-                            }
-                            className="flex min-h-[40px] min-w-0 flex-1 items-center gap-1.5 text-left"
-                          >
-                            {expanded ? (
-                              <ChevronDown className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 shrink-0 text-[var(--text-muted)]" />
-                            )}
-                            <div className="min-w-0">
-                              <div className="truncate text-[13.5px] font-semibold text-[var(--text-primary)]">
-                                {mm.name}
-                              </div>
-                              <div className="truncate font-mono text-[10.5px] text-[var(--text-muted)]">
-                                {mm.content.length.toLocaleString()} 字
-                                {mm.updatedAt ? ` · ${mm.updatedAt.slice(0, 10)}` : ""}
-                              </div>
-                            </div>
-                          </button>
-                          <button
-                            type="button"
-                            disabled={refreshing}
-                            onClick={() => void handleRefreshModel(mm.id)}
-                            aria-label={`刷新 ${mm.name}`}
-                            className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-[9px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition-colors enabled:active:scale-[0.96] disabled:opacity-45"
-                          >
-                            {refreshing ? (
-                              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                            ) : (
-                              <Sparkles className="h-3.5 w-3.5 text-[var(--accent-brand)]" />
-                            )}
-                            <span>刷新</span>
-                          </button>
-                        </div>
-                        {expanded ? (
-                          <div className="mt-2.5 max-h-[42dvh] overflow-y-auto whitespace-pre-wrap break-words rounded-[11px] border border-[var(--border-hairline)] bg-[var(--bg-surface)] p-3 text-[12.5px] leading-relaxed text-[var(--text-primary)]">
-                            {mm.content || "（暂无正文内容）"}
-                          </div>
-                        ) : null}
-                      </div>
-                    );
-                  })}
-                </div>
+                <MobileMentalModelsSection
+                  bankId={bankId}
+                  scope={scope}
+                  entityId={entityId}
+                  allowRemoteFullAccess={allowRemoteFullAccess}
+                  models={models}
+                  loading={loadingModels}
+                  draftSeed={modelDraftSeed}
+                  onReload={loadModels}
+                  onModelDeleted={(modelId) =>
+                    setModels((prev) => prev.filter((item) => item.id !== modelId))
+                  }
+                  onCreate={createLongTermMentalModel}
+                  onDelete={deleteLongTermMentalModel}
+                  onRefresh={refreshLongTermMentalModel}
+                />
               )}
             </div>
           </>
