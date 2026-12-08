@@ -167,10 +167,6 @@ export function MobileSessionForestGraph({
                 <article
                   key={s.id}
                   aria-label={s.title}
-                  onClick={() => {
-                    setSelectedId(s.id);
-                    onSelectSession(s.id);
-                  }}
                   style={{
                     left: box.x,
                     top: box.y,
@@ -183,6 +179,15 @@ export function MobileSessionForestGraph({
                       : `bg-[var(--bg-surface)] ${statusBorderClass(status, highlighted)}`
                   }`}
                 >
+                  <button
+                    type="button"
+                    aria-label={`打开会话 ${s.title}`}
+                    onClick={() => {
+                      setSelectedId(s.id);
+                      onSelectSession(s.id);
+                    }}
+                    className="absolute inset-0 cursor-pointer rounded-[12px]"
+                  />
                   <div className="flex items-center gap-1.5">
                     <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(status)}`} />
                     <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--text-primary)]">
@@ -196,7 +201,7 @@ export function MobileSessionForestGraph({
                           e.stopPropagation();
                           onStopSession(s.id);
                         }}
-                        className="rounded-md bg-[var(--status-error-soft)] p-1.5 text-[var(--status-error)] enabled:active:scale-[0.96]"
+                        className="relative z-10 rounded-md bg-[var(--status-error-soft)] p-1.5 text-[var(--status-error)] enabled:active:scale-[0.96]"
                       >
                         <Square className="h-2.5 w-2.5 fill-current" />
                       </button>
@@ -281,16 +286,18 @@ export function SessionTopologySheet({
   if (!open || !family) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end bg-[var(--bg-scrim)] backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+      <button
+        type="button"
+        aria-label="关闭会话拓扑图"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="会话拓扑图"
-        onClick={(e) => e.stopPropagation()}
-        className="animate-sheet-up safe-pb safe-px flex h-[74dvh] max-h-[640px] w-full flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pt-2.5 shadow-[var(--shadow-float)]"
+        className="animate-sheet-up safe-pb safe-px relative z-10 flex h-[74dvh] max-h-[640px] w-full flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pt-2.5 shadow-[var(--shadow-float)]"
       >
         {/* Drag Handle */}
         <div className="mx-auto mb-2.5 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />

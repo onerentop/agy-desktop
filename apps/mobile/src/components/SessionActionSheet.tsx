@@ -60,6 +60,7 @@ export function SessionActionSheet({
 
   useEscapeToClose(Boolean(session), onClose, !renaming);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: session?.id is an intentional trigger to reset the sheet state when switching sessions
   useEffect(() => {
     setRenaming(false);
     setConfirmDelete(false);
@@ -236,17 +237,19 @@ export function SessionActionSheet({
   const disabled = busyAction !== null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end bg-[var(--bg-scrim)] backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
+      <button
+        type="button"
+        aria-label="关闭会话操作面板"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-[var(--bg-scrim)] backdrop-blur-[2px]"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="会话操作"
         data-testid="session-action-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="safe-pb max-h-[82vh] w-full overflow-y-auto rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-4 pt-2.5 shadow-[var(--shadow-float)]"
+        className="safe-pb relative z-10 max-h-[82vh] w-full overflow-y-auto rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-4 pt-2.5 shadow-[var(--shadow-float)]"
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
 

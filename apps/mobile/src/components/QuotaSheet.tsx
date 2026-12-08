@@ -244,12 +244,7 @@ export function QuotaSheet({ open, onClose }: { open: boolean; onClose: () => vo
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <button
         type="button"
         aria-label="关闭额度面板"

@@ -69,6 +69,7 @@ export function OutOfCreditStrip({
     };
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: sessionId is an intentional trigger to reset the dismissed banner on session switch
   useEffect(() => {
     setDismissedBlockId(null);
   }, [sessionId]);

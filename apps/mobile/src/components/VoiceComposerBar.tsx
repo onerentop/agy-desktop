@@ -402,6 +402,7 @@ export function VoiceDictationTray({
               <div className="flex h-6 items-end gap-[2.5px]" aria-hidden="true">
                 {waveBars.map((bar, idx) => (
                   <span
+                    // biome-ignore lint/suspicious/noArrayIndexKey: fixed-length decorative waveform; bars have no identity and are re-rendered by position
                     key={idx}
                     className="w-[3px] rounded-full bg-[var(--accent-brand)] transition-[height] duration-100"
                     style={{ height: `${Math.round(4 + bar * 18)}px` }}

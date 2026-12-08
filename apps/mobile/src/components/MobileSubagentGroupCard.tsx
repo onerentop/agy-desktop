@@ -128,7 +128,8 @@ export function MobileDelegationFlowGraph({
         </svg>
 
         {/* Left Node: Parent Coordinator */}
-        <article
+        <button
+          type="button"
           aria-label={resolvedParentTitle}
           onClick={() => setSelectedId((prev) => (prev === "__parent__" ? null : "__parent__"))}
           style={{
@@ -137,7 +138,7 @@ export function MobileDelegationFlowGraph({
             width: layout.parentBox.width,
             height: layout.parentBox.height,
           }}
-          className="absolute flex flex-col justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 shadow-[var(--shadow-card)]"
+          className="absolute flex flex-col justify-center rounded-[12px] border border-[var(--border-strong)] bg-[var(--bg-surface)] px-2.5 py-2 text-left shadow-[var(--shadow-card)]"
         >
           <div className="flex items-center gap-1.5">
             <span
@@ -154,7 +155,7 @@ export function MobileDelegationFlowGraph({
           <div className="mt-1 truncate pl-3.5 text-[10px] text-[var(--text-muted)]">
             {resolvedParentSub}
           </div>
-        </article>
+        </button>
 
         {/* Middle Columns: Parallel / Nested Subagent Nodes */}
         {layout.workerBoxes.map(({ item, x, y, width, height }) => {
@@ -216,7 +217,8 @@ export function MobileDelegationFlowGraph({
         })}
 
         {/* Right Node: Fan-In Synthesis Barrier */}
-        <article
+        <button
+          type="button"
           aria-label={barrierTitle}
           onClick={() => setSelectedId((prev) => (prev === "__barrier__" ? null : "__barrier__"))}
           style={{
@@ -225,7 +227,7 @@ export function MobileDelegationFlowGraph({
             width: layout.barrierBox.width,
             height: layout.barrierBox.height,
           }}
-          className={`absolute flex items-center gap-2 rounded-[12px] border px-2.5 py-2 shadow-[var(--shadow-card)] transition-colors ${
+          className={`absolute flex items-center gap-2 rounded-[12px] border px-2.5 py-2 text-left shadow-[var(--shadow-card)] transition-colors ${
             counts.allSettled
               ? counts.failed > 0
                 ? "border-[var(--status-error-border)] bg-[var(--status-error-soft)]"
@@ -272,7 +274,7 @@ export function MobileDelegationFlowGraph({
               {barrierSub}
             </div>
           </div>
-        </article>
+        </button>
       </div>
     </div>
   );

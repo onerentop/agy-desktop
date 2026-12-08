@@ -72,10 +72,12 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: visualId is an intentional trigger to reset the height for a different visual
   useEffect(() => {
     setHeight(clampMobileHeight(initialSuggestedHeight));
   }, [visualId, initialSuggestedHeight]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: activeHostId/reloadNonce are intentional triggers to refetch after a host switch or manual reload
   useEffect(() => {
     if (isInlineMode) {
       setHtml(props.inlineCode);
@@ -167,6 +169,7 @@ export function VisualRenderCard(props: VisualRenderCardProps) {
     [isDark],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: srcDoc is an intentional trigger to re-post the theme after the iframe document reloads
   useEffect(() => {
     postThemeToFrame(iframeRef.current, frameId);
   }, [postThemeToFrame, frameId, srcDoc]);

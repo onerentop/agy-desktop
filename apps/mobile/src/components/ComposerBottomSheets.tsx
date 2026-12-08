@@ -58,12 +58,7 @@ export function AttachmentPickerSheet({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <button
         type="button"
         aria-label="关闭附件菜单"
@@ -164,12 +159,7 @@ export function ModePermissionSheet({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <button
         type="button"
         aria-label="关闭模式与权限面板"
@@ -407,12 +397,7 @@ export function ModelPickerSheet({
   if (!open) return null;
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex flex-col justify-end"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose();
-      }}
-    >
+    <div className="fixed inset-0 z-50 flex flex-col justify-end">
       <button
         type="button"
         aria-label="关闭模型选择面板"

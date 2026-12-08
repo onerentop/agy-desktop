@@ -66,6 +66,7 @@ export function MobileToolImageGallery({
     setRetryTick((t) => t + 1);
   }, []);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: retryTick is an intentional trigger to re-run image loading after a manual retry
   useEffect(() => {
     if (!supportsToolImages || !sessionId || images.length === 0) return;
     let active = true;

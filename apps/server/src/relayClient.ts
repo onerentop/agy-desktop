@@ -84,6 +84,7 @@ export function sanitizeDecryptedE2eeApiPath(rawPath: unknown): string | null {
     !trimmed.startsWith("/") ||
     trimmed.startsWith("//") ||
     trimmed.includes("\\") ||
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejects control characters in decrypted E2EE API paths
     /[\u0000-\u001f\u007f]/.test(trimmed)
   ) {
     return null;
@@ -114,6 +115,7 @@ export function sanitizeDecryptedE2eeApiPath(rawPath: unknown): string | null {
       decoded === ".." ||
       decoded.includes("/") ||
       decoded.includes("\\") ||
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally rejects control characters in decoded path segments
       /[\u0000-\u001f\u007f]/.test(decoded)
     ) {
       return null;

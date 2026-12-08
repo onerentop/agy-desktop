@@ -101,8 +101,7 @@ export function PermissionApprovalCard({
   const riskLabel = risk === "high" ? "高风险" : risk === "medium" ? "中风险" : "低风险";
 
   return (
-    <div
-      role="region"
+    <section
       aria-live="polite"
       aria-label="权限审批"
       className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
@@ -186,7 +185,7 @@ export function PermissionApprovalCard({
           <span>允许一次</span>
         </button>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -222,8 +221,7 @@ export function PlanApprovalCard({
   };
 
   return (
-    <div
-      role="region"
+    <section
       aria-live="polite"
       aria-label="计划审批"
       className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
@@ -306,7 +304,7 @@ export function PlanApprovalCard({
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -372,8 +370,7 @@ export function AskApprovalCard({
   };
 
   return (
-    <div
-      role="region"
+    <section
       aria-live="polite"
       aria-label="智能体提问"
       className="porcelain-card overflow-hidden rounded-[16px] border border-[var(--border-subtle)]"
@@ -537,7 +534,7 @@ export function AskApprovalCard({
           </button>
         ) : null}
       </div>
-    </div>
+    </section>
   );
 }
 

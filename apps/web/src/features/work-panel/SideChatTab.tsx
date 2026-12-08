@@ -66,6 +66,7 @@ export function SideChatTab({ session }: { session: Session | null }) {
     return () => window.cancelAnimationFrame(rafId);
   }, [sessionId, pendingSideChatQuote, setSideChatQuote, clearPendingSideChatQuote]);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: messages.length/loading are intentional triggers to scroll the list to the bottom
   useEffect(() => {
     listEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages.length, loading]);

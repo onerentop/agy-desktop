@@ -96,6 +96,7 @@ export function SplitChatPane({ sessionId }: { sessionId: string }) {
   }, [sessionId, running, loadTranscript]);
 
   // Auto-scroll to bottom when new blocks or streaming output arrive
+  // biome-ignore lint/correctness/useExhaustiveDependencies: blocks.length/streamingText/streamingTools.length are intentional scroll triggers
   useEffect(() => {
     const el = scrollRef.current;
     if (!el) return;

@@ -89,16 +89,20 @@ export function ComposerAssistOverlay({
   const [skills, setSkills] = useState<RemoteSkillSummary[]>([]);
   const [skillsError, setSkillsError] = useState<string | null>(null);
 
+  // Depend on primitive trigger fields (not the `trigger` object) so the debounce is not reset by identity-only changes
+  const triggerKind = trigger?.kind;
+  const triggerQuery = trigger?.query;
+
   // 250ms debounced @file search
   useEffect(() => {
-    if (!trigger || trigger.kind !== "file" || !sessionId || !canContextPicker) {
+    if (triggerKind !== "file" || !sessionId || !canContextPicker) {
       return;
     }
     let cancelled = false;
     setFileLoading(true);
     setFileError(null);
     const timer = setTimeout(() => {
-      void searchSessionFiles(trigger.query, 20, sessionId)
+      void searchSessionFiles(triggerQuery ?? "", 20, sessionId)
         .then((res) => {
           if (cancelled) return;
           setFileProjectPath(res.projectPath);
@@ -115,11 +119,11 @@ export function ComposerAssistOverlay({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [trigger?.kind, trigger?.query, sessionId, canContextPicker, searchSessionFiles]);
+  }, [triggerKind, triggerQuery, sessionId, canContextPicker, searchSessionFiles]);
 
   // Load enabled skills when slash menu opens
   useEffect(() => {
-    if (!trigger || trigger.kind !== "slash" || !sessionId || !canContextPicker) {
+    if (triggerKind !== "slash" || !sessionId || !canContextPicker) {
       return;
     }
     let cancelled = false;
@@ -139,7 +143,7 @@ export function ComposerAssistOverlay({
     return () => {
       cancelled = true;
     };
-  }, [trigger?.kind, sessionId, canContextPicker, listSessionSkills]);
+  }, [triggerKind, sessionId, canContextPicker, listSessionSkills]);
 
   const filteredSkills = useMemo(() => {
     if (!trigger || trigger.kind !== "slash") return [];
@@ -381,17 +385,19 @@ export function SnippetsSheet({ open, onClose, onApplySnippet }: SnippetsSheetPr
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="关闭快捷指令面板"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-black/40 backdrop-blur-[2px]"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="快捷指令"
         data-testid="snippets-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[82vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
+        className="relative z-10 flex max-h-[82vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
 

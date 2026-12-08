@@ -8,7 +8,7 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AskApprovalCard,
   PermissionApprovalCard,
@@ -62,20 +62,20 @@ export function ApprovalsScreen({ onJumpToSession }: ApprovalsScreenProps) {
   const recorderRef = useRef<MobileWebPcmRecorder | null>(null);
   const confirmTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
-  const cancelVoiceConfirm = () => {
+  const cancelVoiceConfirm = useCallback(() => {
     if (confirmTimerRef.current) {
       clearInterval(confirmTimerRef.current);
       confirmTimerRef.current = null;
     }
     setPendingVoiceConfirm(null);
-  };
+  }, []);
 
   useEffect(() => {
     return () => {
       cancelVoiceConfirm();
       void recorderRef.current?.stop(true).catch(() => {});
     };
-  }, []);
+  }, [cancelVoiceConfirm]);
 
   const topPermission = approvals.permissions[0] ?? null;
 

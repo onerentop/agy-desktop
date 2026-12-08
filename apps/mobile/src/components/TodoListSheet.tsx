@@ -107,17 +107,19 @@ export function TodoListSheet({ open, todos, onClose }: TodoListSheetProps) {
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/40 backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="关闭任务清单"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-black/40 backdrop-blur-[2px]"
+      />
       <div
         role="dialog"
         aria-modal="true"
         aria-label="任务清单"
         data-testid="todo-list-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
+        className="relative z-10 flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)]"
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
 

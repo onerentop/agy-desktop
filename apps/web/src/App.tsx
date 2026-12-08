@@ -139,6 +139,7 @@ const ChatSplitContainer = memo(function ChatSplitContainer({
       </div>
       {showSplitPane && splitSessionId && (
         <>
+          {/* biome-ignore lint/a11y/useSemanticElements: draggable split-pane resizer; role="separator" on a div is the WAI-ARIA window-splitter pattern (an <hr> cannot take drag handlers) */}
           <div
             role="separator"
             aria-orientation="vertical"

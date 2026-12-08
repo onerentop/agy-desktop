@@ -59,6 +59,7 @@ export function GenUiCard({
     [isDark],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: srcDoc is an intentional trigger to re-post the theme after the iframe document reloads
   useEffect(() => {
     postThemeToFrame(iframeRef.current, frameId);
   }, [postThemeToFrame, frameId, srcDoc]);

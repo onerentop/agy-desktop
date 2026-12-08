@@ -155,8 +155,7 @@ export function PermissionCard({
     : [{ value: "global", label: t("secRulesScopeGlobal") }];
 
   return (
-    <div
-      role="region"
+    <section
       aria-live="polite"
       aria-label={`${t("approvalRequired")}: ${current.toolTitle}`}
       className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]"
@@ -352,7 +351,7 @@ export function PermissionCard({
           </button>
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -461,8 +460,7 @@ export function AskToolCard({
   const selectedTotal = selected.length + (useCustom && trimmedCustom.length > 0 ? 1 : 0);
 
   return (
-    <div
-      role="region"
+    <section
       aria-live="polite"
       aria-label={`${current.multiSelect ? t("askCardEyebrowMulti") : t("askCardEyebrowSingle")}: ${current.title}`}
       className="mx-auto mb-2 w-full max-w-[760px] overflow-hidden rounded-2xl border border-[var(--border-strong)] bg-[var(--ds-bg-composer)] shadow-[var(--ds-shadow-popover)]"
@@ -663,7 +661,7 @@ export function AskToolCard({
           )}
         </div>
       </div>
-    </div>
+    </section>
   );
 }
 
@@ -845,6 +843,7 @@ export function PlanApprovalBar({
                 ["full-access", "permFullAccess"],
               ] as Array<[PermissionMode, string]>
             ).map(([perm, key]) => (
+              // biome-ignore lint/a11y/useSemanticElements: styled segmented control; a button with role="radio" + aria-checked is the WAI-ARIA radio-group pattern for custom controls
               <button
                 key={perm}
                 type="button"

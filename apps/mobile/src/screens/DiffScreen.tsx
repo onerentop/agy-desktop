@@ -297,38 +297,9 @@ const DiffFileCard = memo(function DiffFileCard({
               const canAnnotateLine =
                 line.kind === "add" || line.kind === "del" || line.kind === "context";
 
-              return (
-                <div
-                  key={`${entry.relPath}-L${line.lineNumber}`}
-                  onClick={
-                    canAnnotateLine
-                      ? () =>
-                          onAnnotate({
-                            relPath: entry.relPath,
-                            lineNumber: gutterLabel || String(line.lineNumber),
-                            codeLine: line.text,
-                          })
-                      : undefined
-                  }
-                  onKeyDown={
-                    canAnnotateLine
-                      ? (e) => {
-                          if (e.key === "Enter" || e.key === " ") {
-                            e.preventDefault();
-                            onAnnotate({
-                              relPath: entry.relPath,
-                              lineNumber: gutterLabel || String(line.lineNumber),
-                              codeLine: line.text,
-                            });
-                          }
-                        }
-                      : undefined
-                  }
-                  role={canAnnotateLine ? "button" : undefined}
-                  tabIndex={canAnnotateLine ? 0 : undefined}
-                  title={canAnnotateLine ? "点击针对此行批注并回传 Agent" : undefined}
-                  className={`flex min-w-max ${rowClass} ${canAnnotateLine ? "cursor-pointer hover:brightness-95 focus-visible:outline-2 focus-visible:outline-[var(--accent-brand)]" : ""}`}
-                >
+              const rowKey = `${entry.relPath}-L${line.lineNumber}`;
+              const rowContent = (
+                <>
                   <span
                     aria-hidden="true"
                     className={`w-10 shrink-0 select-none border-r border-[var(--border-hairline)] pr-2 text-right text-[10.5px] leading-[1.75] tabular-nums ${gutterClass}`}
@@ -336,7 +307,34 @@ const DiffFileCard = memo(function DiffFileCard({
                     {gutterLabel}
                   </span>
                   <span className="whitespace-pre px-3">{line.text || " "}</span>
-                </div>
+                </>
+              );
+
+              if (!canAnnotateLine) {
+                return (
+                  <div key={rowKey} className={`flex min-w-max ${rowClass}`}>
+                    {rowContent}
+                  </div>
+                );
+              }
+
+              const annotateLine = () =>
+                onAnnotate({
+                  relPath: entry.relPath,
+                  lineNumber: gutterLabel || String(line.lineNumber),
+                  codeLine: line.text,
+                });
+
+              return (
+                <button
+                  key={rowKey}
+                  type="button"
+                  onClick={annotateLine}
+                  title="点击针对此行批注并回传 Agent"
+                  className={`flex w-full min-w-max cursor-pointer text-left ${rowClass} hover:brightness-95 focus-visible:outline-2 focus-visible:outline-[var(--accent-brand)]`}
+                >
+                  {rowContent}
+                </button>
               );
             })
           )}
@@ -435,10 +433,13 @@ function DiffAnnotateSheet({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="关闭批注面板"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-black/45 backdrop-blur-[2px]"
+      />
       <div
         ref={sheetRef}
         tabIndex={-1}
@@ -446,8 +447,7 @@ function DiffAnnotateSheet({
         aria-modal="true"
         aria-label="批注并回传 Agent"
         data-testid="diff-comment-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
+        className="relative z-10 max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
         <div className="mb-2.5 flex items-center justify-between gap-2">
@@ -555,10 +555,13 @@ function DiffCommitSheet({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-      onClick={onClose}
-    >
+    <div className="fixed inset-0 z-50 flex items-end justify-center">
+      <button
+        type="button"
+        aria-label="关闭提交面板"
+        onClick={onClose}
+        className="absolute inset-0 z-0 cursor-default bg-black/45 backdrop-blur-[2px]"
+      />
       <div
         ref={sheetRef}
         tabIndex={-1}
@@ -566,8 +569,7 @@ function DiffCommitSheet({
         aria-modal="true"
         aria-label="提交工作区变更"
         data-testid="git-commit-sheet"
-        onClick={(e) => e.stopPropagation()}
-        className="max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
+        className="relative z-10 max-h-[82vh] w-full max-w-xl overflow-y-auto overscroll-contain rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
       >
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
         <div className="mb-3 flex items-center justify-between gap-2">
@@ -946,10 +948,13 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
 
       {/* Turn Snapshots Rollback Sheet (#3) */}
       {snapshotsOpen ? (
-        <div
-          className="fixed inset-0 z-50 flex items-end justify-center bg-black/45 backdrop-blur-[2px]"
-          onClick={closeSnapshots}
-        >
+        <div className="fixed inset-0 z-50 flex items-end justify-center">
+          <button
+            type="button"
+            aria-label="关闭快照面板"
+            onClick={closeSnapshots}
+            className="absolute inset-0 z-0 cursor-default bg-black/45 backdrop-blur-[2px]"
+          />
           <div
             ref={snapshotsSheetRef}
             tabIndex={-1}
@@ -957,8 +962,7 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
             aria-modal="true"
             aria-label="按轮次快照回滚"
             data-testid="snapshots-sheet"
-            onClick={(e) => e.stopPropagation()}
-            className="flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
+            className="relative z-10 flex max-h-[78vh] w-full max-w-xl flex-col rounded-t-[24px] border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 pb-[max(20px,env(safe-area-inset-bottom))] pt-3 shadow-[var(--shadow-float)] focus-visible:outline-none"
           >
             <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
             <div className="mb-3 flex items-center justify-between gap-2">

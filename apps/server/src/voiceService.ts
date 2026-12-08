@@ -432,6 +432,7 @@ export class VoiceService {
     rate?: number;
   }): Promise<VoiceSynthesizeResult> {
     const cleaned = (typeof input.text === "string" ? input.text : "")
+      // biome-ignore lint/suspicious/noControlCharactersInRegex: intentionally strips control characters (keeps \t \n \r) before TTS
       .replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, " ")
       .replace(/\s+/g, " ")
       .trim()

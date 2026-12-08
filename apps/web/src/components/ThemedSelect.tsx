@@ -152,17 +152,16 @@ export function ThemedSelect({
       ? `${listboxId}-opt-${activeIndex}`
       : undefined;
 
+  // Close when focus leaves the whole control (trigger + listbox). Attached to the interactive
+  // trigger and listbox (not the wrapper) so focus moving between them keeps the menu open.
+  const handleBlur = (e: React.FocusEvent) => {
+    if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) {
+      closeMenu(false);
+    }
+  };
+
   return (
-    <div
-      ref={rootRef}
-      onKeyDown={handleKeyDown}
-      onBlur={(e) => {
-        if (open && !rootRef.current?.contains(e.relatedTarget as Node | null)) {
-          closeMenu(false);
-        }
-      }}
-      className="relative flex flex-col gap-1 text-xs"
-    >
+    <div ref={rootRef} className="relative flex flex-col gap-1 text-xs">
       {label && (
         <span id={labelId} className="text-[11px] text-[var(--text-secondary)]">
           {label}
@@ -171,6 +170,7 @@ export function ThemedSelect({
       <button
         ref={setTriggerRef}
         type="button"
+        role="combobox"
         disabled={disabled}
         aria-haspopup="listbox"
         aria-expanded={open}
@@ -178,6 +178,8 @@ export function ThemedSelect({
         aria-activedescendant={activeOptionId}
         aria-labelledby={label ? labelId : undefined}
         aria-label={!label ? (ariaLabel ?? current?.label ?? "选择选项") : ariaLabel}
+        onKeyDown={handleKeyDown}
+        onBlur={handleBlur}
         onClick={() => (open ? closeMenu(false) : openMenu())}
         className={`flex items-center justify-between gap-2 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-left text-xs text-[var(--text-primary)] outline-none hover:border-[var(--border-strong)] focus-visible:border-[var(--border-strong)] focus-visible:ring-2 focus-visible:ring-[var(--accent-neutral)]/25 disabled:opacity-50 ${
           compact ? "h-8 max-w-[200px] px-2.5" : "px-3 py-1.5"
@@ -190,6 +192,8 @@ export function ThemedSelect({
         <div
           id={listboxId}
           role="listbox"
+          onKeyDown={handleKeyDown}
+          onBlur={handleBlur}
           aria-labelledby={label ? labelId : undefined}
           aria-label={!label ? (ariaLabel ?? "选项列表") : undefined}
           className="absolute top-full left-0 z-40 mt-1 max-h-56 min-w-full w-56 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)] p-1 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"

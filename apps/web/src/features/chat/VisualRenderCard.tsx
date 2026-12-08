@@ -78,6 +78,7 @@ export function VisualRenderCard({
   const [copied, setCopied] = useState(false);
   const [fullscreen, setFullscreen] = useState(false);
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: reference.visualId is an intentional trigger to reset the height for a different visual
   useEffect(() => {
     setHeight(clampVisualRenderHeight(reference.height));
   }, [reference.visualId, reference.height]);
@@ -171,6 +172,7 @@ export function VisualRenderCard({
     [isDark],
   );
 
+  // biome-ignore lint/correctness/useExhaustiveDependencies: srcDoc is an intentional trigger to re-post the theme after the iframe document reloads
   useEffect(() => {
     postThemeToFrame(iframeRef.current, frameId);
   }, [postThemeToFrame, frameId, srcDoc]);

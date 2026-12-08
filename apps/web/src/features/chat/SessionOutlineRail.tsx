@@ -78,7 +78,7 @@ export function SessionOutlineRail({
   const jumpRafRef = useRef<number | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
-  const clearTimers = () => {
+  const clearTimers = useCallback(() => {
     if (openTimerRef.current !== null) {
       window.clearTimeout(openTimerRef.current);
       openTimerRef.current = null;
@@ -99,9 +99,9 @@ export function SessionOutlineRail({
       window.clearTimeout(copyTimerRef.current);
       copyTimerRef.current = null;
     }
-  };
+  }, []);
 
-  useEffect(() => clearTimers, []);
+  useEffect(() => clearTimers, [clearTimers]);
 
   const updateActiveFromScroll = useCallback(() => {
     const container = scrollRef.current;
@@ -230,8 +230,7 @@ export function SessionOutlineRail({
 
       {/* Expanded floating outline list */}
       {expanded && (
-        <div
-          role="navigation"
+        <nav
           aria-label={isZh ? "对话大纲" : "Session Outline"}
           className="absolute top-1/2 right-full mr-2 max-h-[60vh] w-[270px] -translate-y-1/2 overflow-y-auto rounded-xl border border-[var(--border-strong)] bg-[var(--ds-bg-popover)]/95 p-1.5 shadow-[var(--ds-shadow-popover)] backdrop-blur-md"
         >
@@ -289,7 +288,7 @@ export function SessionOutlineRail({
               );
             })}
           </div>
-        </div>
+        </nav>
       )}
     </div>
   );
