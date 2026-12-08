@@ -112,17 +112,13 @@ function TimelineNodeDot({
                 : "border-[var(--text-muted)]/60 bg-[var(--bg-canvas)]";
 
   return (
-    <span className={`absolute -left-[19px] top-[9px] h-2 w-2 rounded-full border-[1.75px] ${colorClass}`} />
+    <span
+      className={`absolute -left-[19px] top-[9px] h-2 w-2 rounded-full border-[1.75px] ${colorClass}`}
+    />
   );
 }
 
-function ThinkingTimelineStep({
-  text,
-  streaming = false,
-}: {
-  text: string;
-  streaming?: boolean;
-}) {
+function ThinkingTimelineStep({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const canTranslate = useMobileStore((s) => Boolean(s.capabilities.translateThought));
   const translateThought = useMobileStore((s) => s.translateThought);
   const [translatedText, setTranslatedText] = useState<string | null>(null);
@@ -227,11 +223,7 @@ function ThinkingTimelineStep({
   );
 }
 
-function ToolTimelineStep({
-  entry,
-}: {
-  entry: Extract<MobileProcessEntry, { kind: "tool" }>;
-}) {
+function ToolTimelineStep({ entry }: { entry: Extract<MobileProcessEntry, { kind: "tool" }> }) {
   const Icon = getToolCategoryIcon(entry.category);
   const isCompleted = entry.status === "completed";
   const isFailed = entry.status === "failed";
@@ -498,10 +490,7 @@ export function MobileProcessDisclosure({
               return (
                 <div key={entry.id} className="relative py-1">
                   <TimelineNodeDot tone="neutral" />
-                  <MobileSubagentGroupCard
-                    tools={entry.tools}
-                    onSelectSession={onSelectSession}
-                  />
+                  <MobileSubagentGroupCard tools={entry.tools} onSelectSession={onSelectSession} />
                 </div>
               );
             }

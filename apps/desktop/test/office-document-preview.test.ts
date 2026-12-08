@@ -18,12 +18,12 @@ import {
   renderSpreadsheetPreviewHtml,
   renderWordPreviewHtml,
 } from "../../server/src/officePreviewHtml.ts";
-import { PreviewArtifactRegistry } from "../electron/main/previewArtifactProtocol.ts";
 import {
   classifyFileAttachment,
   isPreviewableDocumentPath,
   resolveMarkdownDocumentLink,
 } from "../../web/src/features/chat/FileAttachmentCard.tsx";
+import { PreviewArtifactRegistry } from "../electron/main/previewArtifactProtocol.ts";
 
 /**
  * Minimal standard ZIP builder (DEFLATE method 8) used strictly in tests to synthesize

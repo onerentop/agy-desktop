@@ -66,9 +66,7 @@ export function parseTranscriptUsageLine(line: string): ParsedUsageRecord | null
   if (!obj || typeof obj !== "object") return null;
 
   const usageObj =
-    obj.usage && typeof obj.usage === "object"
-      ? (obj.usage as Record<string, unknown>)
-      : obj;
+    obj.usage && typeof obj.usage === "object" ? (obj.usage as Record<string, unknown>) : obj;
 
   const inputTokens = toNonNegInt(
     usageObj.input_tokens ?? usageObj.inputTokens ?? obj.input_tokens ?? obj.inputTokens,
@@ -77,7 +75,10 @@ export function parseTranscriptUsageLine(line: string): ParsedUsageRecord | null
     usageObj.output_tokens ?? usageObj.outputTokens ?? obj.output_tokens ?? obj.outputTokens,
   );
   const thinkingTokens = toNonNegInt(
-    usageObj.thinking_tokens ?? usageObj.thinkingTokens ?? obj.thinking_tokens ?? obj.thinkingTokens,
+    usageObj.thinking_tokens ??
+      usageObj.thinkingTokens ??
+      obj.thinking_tokens ??
+      obj.thinkingTokens,
   );
   const cachedReadTokens = toNonNegInt(
     usageObj.cache_read_tokens ??
@@ -157,10 +158,7 @@ function readJsonlRecordsIncremental(filePath: string): ParsedUsageRecord[] | nu
   return records;
 }
 
-function collectBrainTranscripts(
-  profilesOrRoot: string,
-  hasProfilesSubdir: boolean,
-): string[] {
+function collectBrainTranscripts(profilesOrRoot: string, hasProfilesSubdir: boolean): string[] {
   const out: string[] = [];
   try {
     if (!fs.existsSync(profilesOrRoot)) return out;
@@ -706,9 +704,7 @@ export async function scanLocalAntigravityUsage(options: {
 
   const cacheDenominator = totalInputTokens + totalCachedReadTokens;
   const cacheHitRatePct =
-    cacheDenominator > 0
-      ? Math.round((totalCachedReadTokens / cacheDenominator) * 1000) / 10
-      : 0;
+    cacheDenominator > 0 ? Math.round((totalCachedReadTokens / cacheDenominator) * 1000) / 10 : 0;
 
   return {
     days,

@@ -17,10 +17,10 @@ import {
   BuiltInBrowserMcpServer,
 } from "../../server/src/builtInBrowserMcp.ts";
 import { resolveLocalImageToDataUrl, sanitizeGenUiExternalHtml } from "../../server/src/ipc.ts";
-import { hasUnsafeWinCmdMetachars, LocalAppsService } from "../electron/main/localApps.ts";
-import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import { importExternalSessionsToHost } from "../../server/src/sessionImport.ts";
 import { markdownUrlTransform } from "../../web/src/lib/protocolMarkers.ts";
+import { hasUnsafeWinCmdMetachars, LocalAppsService } from "../electron/main/localApps.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 
 function createMockController(): PreviewBrowserController {
   return {
@@ -597,13 +597,16 @@ describe("BuiltInBrowserMcpServer (Streamable HTTP MCP)", () => {
           };
         },
       ),
-      composeContactSheetDataUrl: vi.fn((frames: ReadonlyArray<{ dataUrl: string; label?: string }>) => ({
-        dataUrl: "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsL",
-        mimeType: "image/jpeg" as const,
-        width: 1280,
-        height: 400,
-        frameCount: frames.length,
-      })),
+      composeContactSheetDataUrl: vi.fn(
+        (frames: ReadonlyArray<{ dataUrl: string; label?: string }>) => ({
+          dataUrl:
+            "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsL",
+          mimeType: "image/jpeg" as const,
+          width: 1280,
+          height: 400,
+          frameCount: frames.length,
+        }),
+      ),
       guardExternalCdpAction: vi.fn(async () => ({
         allowed: false,
         code: "NO_ACTIVE_GRANT",
@@ -689,7 +692,9 @@ describe("BuiltInBrowserMcpServer (Streamable HTTP MCP)", () => {
     expect(mockComputerUse.composeContactSheetDataUrl).toHaveBeenCalledTimes(1);
     expect(sheetRes.result.content[0]?.text).toContain("Contact sheet composed: 2 frames tiled");
     expect(sheetRes.result.content[0]?.text).not.toContain("Frame #1 (step");
-    expect(sheetRes.result.content[0]?.text).toContain("do NOT call read_file on browser-screenshots/");
+    expect(sheetRes.result.content[0]?.text).toContain(
+      "do NOT call read_file on browser-screenshots/",
+    );
     expect(sheetRes.result.content[1]?.type).toBe("image");
 
     // 3b. Plain-text uiSummaryAfter appends interactive UIA controls with zero image payload

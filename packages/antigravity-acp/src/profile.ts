@@ -71,7 +71,10 @@ export function normalizeProfileBaseDir(baseDataDir: string): string {
 export function prepareProfile(baseDataDir: string, profileName = "default"): AgyProfile {
   const safeBase = normalizeProfileBaseDir(baseDataDir);
   const safeProfile =
-    profileName.trim().replace(/[\\/]+/g, "_").replace(/^\.+$/, "") || "default";
+    profileName
+      .trim()
+      .replace(/[\\/]+/g, "_")
+      .replace(/^\.+$/, "") || "default";
   const geminiHome = path.join(safeBase, "profiles", safeProfile);
   const acpDir = path.join(geminiHome, "antigravity-acp");
   fs.mkdirSync(acpDir, { recursive: true });

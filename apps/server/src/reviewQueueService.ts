@@ -701,14 +701,19 @@ export class ReviewQueueService {
     }
   }
 
-  private async inferDefaultBranch(projectPath: string, excludeBranch?: string | null): Promise<string> {
+  private async inferDefaultBranch(
+    projectPath: string,
+    excludeBranch?: string | null,
+  ): Promise<string> {
     const branchInfo = await this.host
       .call("review.listBranches", { projectPath })
       .catch(() => null);
     if (branchInfo) {
       const main = branchInfo.branches.find((b) => b.name === "main" && b.name !== excludeBranch);
       if (main) return main.name;
-      const master = branchInfo.branches.find((b) => b.name === "master" && b.name !== excludeBranch);
+      const master = branchInfo.branches.find(
+        (b) => b.name === "master" && b.name !== excludeBranch,
+      );
       if (master) return master.name;
       if (branchInfo.current && branchInfo.current !== excludeBranch) {
         return branchInfo.current;
@@ -822,7 +827,8 @@ export class ReviewQueueService {
     }
 
     const baseBranch =
-      ctx.baseBranch?.trim() || (await this.inferDefaultBranch(ctx.project.rootPath, ctx.branchName));
+      ctx.baseBranch?.trim() ||
+      (await this.inferDefaultBranch(ctx.project.rootPath, ctx.branchName));
 
     const result = await this.host.call("worktree.merge", {
       projectPath: ctx.project.rootPath,

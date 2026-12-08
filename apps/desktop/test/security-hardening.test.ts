@@ -10,6 +10,11 @@ import { ComputerUseService } from "../../server/src/computerUseService.ts";
 import { assertTrustedIpcSender, resolveLocalImageToDataUrl } from "../../server/src/ipc.ts";
 import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
 import { PrAutoFixService } from "../../server/src/prAutoFixService.ts";
+import {
+  buildGenUiSrcDoc,
+  enforceHtmlCsp,
+  GENUI_SANDBOX_CSP,
+} from "../../web/src/lib/genUiUtils.ts";
 import { normalizeLocalPreviewFilePath } from "../electron/main/previewArtifactProtocol.ts";
 import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import { sanitizePreviewUrl } from "../electron/main/previewView.ts";
@@ -20,7 +25,6 @@ import {
   isAppRendererOrigin,
   PREVIEW_SESSION_PARTITION,
 } from "../electron/main/security.ts";
-import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../../web/src/lib/genUiUtils.ts";
 
 function createMinimalBrowserController(): PreviewBrowserController {
   const tab = {

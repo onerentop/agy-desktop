@@ -175,7 +175,8 @@ function expandS3Ipv6ToWords(rawIp: string): number[] | null {
   const halves = working.split("::");
   if (halves.length > 2) return null;
   const left = halves[0] ? halves[0].split(":").filter((s) => s.length > 0) : [];
-  const right = halves.length === 2 && halves[1] ? halves[1].split(":").filter((s) => s.length > 0) : [];
+  const right =
+    halves.length === 2 && halves[1] ? halves[1].split(":").filter((s) => s.length > 0) : [];
   const missing = halves.length === 2 ? 8 - (left.length + right.length) : 0;
   if (missing < 0 || (halves.length === 1 && left.length !== 8)) return null;
   const full = [...left, ...Array<string>(missing).fill("0"), ...right];
@@ -189,7 +190,11 @@ function expandS3Ipv6ToWords(rawIp: string): number[] | null {
 }
 
 export function isBlockedS3IpAddress(rawIp: string): boolean {
-  const cleaned = rawIp.trim().replace(/^\[|\]$/g, "").split("%")[0] ?? "";
+  const cleaned =
+    rawIp
+      .trim()
+      .replace(/^\[|\]$/g, "")
+      .split("%")[0] ?? "";
   const ipVersion = net.isIP(cleaned);
   if (ipVersion === 4) {
     const parts = cleaned.split(".").map((n) => Number.parseInt(n, 10));
@@ -255,11 +260,7 @@ export async function assertSafeS3EndpointUrl(
   if (!hostname) {
     throw new Error("S3 endpoint URL missing hostname.");
   }
-  if (
-    hostname === "localhost" ||
-    hostname.endsWith(".localhost") ||
-    hostname.endsWith(".local")
-  ) {
+  if (hostname === "localhost" || hostname.endsWith(".localhost") || hostname.endsWith(".local")) {
     throw new Error("S3 endpoint host is not allowed (private/local host blocked).");
   }
   const literalFamily = net.isIP(hostname);
@@ -279,7 +280,9 @@ export async function assertSafeS3EndpointUrl(
   }
   for (const rec of records) {
     if (isBlockedS3IpAddress(rec.address)) {
-      throw new Error("S3 endpoint resolved to a blocked private, loopback, or metadata IP address.");
+      throw new Error(
+        "S3 endpoint resolved to a blocked private, loopback, or metadata IP address.",
+      );
     }
   }
   const pinned = records[0]!;

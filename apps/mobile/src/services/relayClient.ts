@@ -116,10 +116,7 @@ export async function loginRelayAccount(input: {
   };
 }
 
-export async function fetchRelayHosts(
-  relayUrl: string,
-  token: string,
-): Promise<RelayRemoteHost[]> {
+export async function fetchRelayHosts(relayUrl: string, token: string): Promise<RelayRemoteHost[]> {
   const cleanUrl = normalizeRelayBaseUrl(relayUrl);
   const data = await relayFetchJson<{ hosts?: RelayRemoteHost[] }>(`${cleanUrl}/relay/hosts`, {
     method: "GET",
@@ -134,11 +131,8 @@ export async function deleteRelayHost(
   hostId: string,
 ): Promise<void> {
   const cleanUrl = normalizeRelayBaseUrl(relayUrl);
-  await relayFetchJson<{ ok?: boolean }>(
-    `${cleanUrl}/relay/hosts/${encodeURIComponent(hostId)}`,
-    {
-      method: "DELETE",
-      token,
-    },
-  );
+  await relayFetchJson<{ ok?: boolean }>(`${cleanUrl}/relay/hosts/${encodeURIComponent(hostId)}`, {
+    method: "DELETE",
+    token,
+  });
 }

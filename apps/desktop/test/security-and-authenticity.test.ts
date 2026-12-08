@@ -23,9 +23,7 @@ import {
   loadLifecycleHooks,
   resolveGlobalHooksPath,
 } from "../../server/src/lifecycleHooksService.ts";
-import { stripMarkdownForNotification } from "../electron/main/notificationService.ts";
 import { buildPrAutoFixPrompt } from "../../server/src/prAutoFixService.ts";
-import { isAllowedPreviewNavigation, isBlockedPreviewHost } from "../electron/main/previewView.ts";
 import {
   buildAutoTitleLlmPrompt,
   buildEffectivePrompt,
@@ -34,7 +32,6 @@ import {
 } from "../../server/src/promptContext.ts";
 import { RelayTunnelClient } from "../../server/src/relayClient.ts";
 import { SecretStore } from "../../server/src/secrets.ts";
-import { isAppRendererOrigin } from "../electron/main/security.ts";
 import {
   configureWorkspaceTrustStore,
   revokeWorkspaceScriptTrust,
@@ -45,6 +42,9 @@ import {
   buildSingleHunkPatch,
   parseUnifiedDiff,
 } from "../../web/src/features/work-panel/diffReviewUtils.ts";
+import { stripMarkdownForNotification } from "../electron/main/notificationService.ts";
+import { isAllowedPreviewNavigation, isBlockedPreviewHost } from "../electron/main/previewView.ts";
+import { isAppRendererOrigin } from "../electron/main/security.ts";
 
 const tempDirs: string[] = [];
 
@@ -307,13 +307,9 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
     expect(conflictRes.error).toBeTruthy();
 
     // Cross-file patch targeting a different file than relPath MUST be rejected
-    const forgedPatch = [
-      "--- a/other.txt",
-      "+++ b/other.txt",
-      "@@ -1,1 +1,1 @@",
-      "-a",
-      "+b",
-    ].join("\n");
+    const forgedPatch = ["--- a/other.txt", "+++ b/other.txt", "@@ -1,1 +1,1 @@", "-a", "+b"].join(
+      "\n",
+    );
     const forgedRes = await revertSingleGitHunk({
       projectPath: repoDir,
       relPath: "sample.txt",
@@ -404,8 +400,13 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
     expect(fs.readFileSync(secretFile, "ascii").startsWith("AGYSEC1:RAW:")).toBe(true);
 
     // Simulate an encrypted file written when safeStorage was available; without safeStorage, set() MUST refuse to overwrite it with plaintext
-    fs.writeFileSync(secretFile, Buffer.concat([Buffer.from("AGYSEC1:ENC:", "ascii"), Buffer.from("cipher")]));
-    expect(() => store.set("api-key", "downgraded-plaintext")).toThrow(/Refused to overwrite encrypted secret/i);
+    fs.writeFileSync(
+      secretFile,
+      Buffer.concat([Buffer.from("AGYSEC1:ENC:", "ascii"), Buffer.from("cipher")]),
+    );
+    expect(() => store.set("api-key", "downgraded-plaintext")).toThrow(
+      /Refused to overwrite encrypted secret/i,
+    );
 
     // 2. BotGatewayService & RelayTunnelClient migrate legacy plaintext tokens into SecretStore and scrub JSON
     const legacyBotPath = path.join(dataDir, "bot-channels.json");
@@ -488,9 +489,9 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
     expect(winSpec.command).toBe("powershell.exe");
     expect(winSpec.extraEnv.AGY_USAGE_BIN).toBe("C:\\Program Files\\agy\\agy.exe");
     expect(winSpec.args.join(" ")).not.toContain("C:\\Program Files\\agy\\agy.exe");
-    expect(() =>
-      buildOpenOfficialCliUsageSpawnSpec("C:\\tmp\\evil&calc.cmd", "win32"),
-    ).toThrow(/metacharacters/i);
+    expect(() => buildOpenOfficialCliUsageSpawnSpec("C:\\tmp\\evil&calc.cmd", "win32")).toThrow(
+      /metacharacters/i,
+    );
 
     const macInjectedBin = '/Users/me/agy"; do shell script "id" --';
     const macSpec = buildOpenOfficialCliUsageSpawnSpec(macInjectedBin, "darwin");
@@ -527,16 +528,14 @@ describe("Batch B — Eliminating Stubs & Restoring Real Capabilities", () => {
     expect(matchesBlockedProcessOrWindow("gpg-agent", ["gpg"])).toBe(true);
     expect(matchesBlockedProcessOrWindow("acmdemo notes", ["cmd"])).toBe(false);
     expect(
-      isBlockedDarwinFocusTarget(
-        { targetProcess: "Notes", windowTitle: "1Password 7 - Vault" },
-        ["1password"],
-      ),
+      isBlockedDarwinFocusTarget({ targetProcess: "Notes", windowTitle: "1Password 7 - Vault" }, [
+        "1password",
+      ]),
     ).toBe("1Password 7 - Vault");
     expect(
-      isBlockedDarwinFocusTarget(
-        { targetProcess: "/Applications/Keychain Access.app" },
-        ["keychain access"],
-      ),
+      isBlockedDarwinFocusTarget({ targetProcess: "/Applications/Keychain Access.app" }, [
+        "keychain access",
+      ]),
     ).toBe("/Applications/Keychain Access.app");
 
     // 4. P2 #9: PR AutoFix fences untrusted CI check data & strips newlines/fence escape attempts

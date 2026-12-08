@@ -111,10 +111,7 @@ function findTokenContainer(root: Record<string, unknown>): Record<string, unkno
  * Parses and validates a raw Antigravity OAuth token JSON string offline
  * without making any outbound network calls.
  */
-export function decodeAgyStoredToken(
-  rawText: string,
-  nowMs = Date.now(),
-): DecodedAgyToken | null {
+export function decodeAgyStoredToken(rawText: string, nowMs = Date.now()): DecodedAgyToken | null {
   const trimmed = rawText.trim();
   if (!trimmed) return null;
   let parsed: unknown;

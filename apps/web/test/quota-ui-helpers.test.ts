@@ -140,7 +140,13 @@ describe("quota UI helpers", () => {
           {
             name: "Copilot Pro",
             buckets: [
-              { id: "copilot-premium", name: "Premium", window: "premium", remainingFraction: 0.92, resetTime: null },
+              {
+                id: "copilot-premium",
+                name: "Premium",
+                window: "premium",
+                remainingFraction: 0.92,
+                resetTime: null,
+              },
             ],
           },
         ],
@@ -156,7 +162,13 @@ describe("quota UI helpers", () => {
           {
             name: "KIRO POWER",
             buckets: [
-              { id: "kiro-0-credits", name: "Credits", window: "credits", remainingFraction: 0.18, resetTime: null },
+              {
+                id: "kiro-0-credits",
+                name: "Credits",
+                window: "credits",
+                remainingFraction: 0.18,
+                resetTime: null,
+              },
             ],
           },
         ],

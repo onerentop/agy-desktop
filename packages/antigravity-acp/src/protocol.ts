@@ -327,9 +327,7 @@ export function normalizeAcpAuthMethods(rawMethods: unknown): AcpAuthMethod[] {
           ? terminalAuthMeta.label.trim()
           : id;
     const description =
-      typeof obj.description === "string" && obj.description.trim()
-        ? obj.description.trim()
-        : null;
+      typeof obj.description === "string" && obj.description.trim() ? obj.description.trim() : null;
     const rawType =
       typeof obj.type === "string"
         ? obj.type.trim().toLowerCase()
@@ -356,7 +354,11 @@ export function normalizeAcpAuthMethods(rawMethods: unknown): AcpAuthMethod[] {
     }
     if (rawType === "terminal" || rawType === "env_var" || rawType === "agent") {
       type = rawType;
-    } else if (Array.isArray(obj.vars) || Array.isArray(obj.envVars) || Array.isArray(obj.envVarNames)) {
+    } else if (
+      Array.isArray(obj.vars) ||
+      Array.isArray(obj.envVars) ||
+      Array.isArray(obj.envVarNames)
+    ) {
       type = "env_var";
     } else if (terminalAuthMeta || (Array.isArray(obj.args) && obj.args.length > 0)) {
       type = "terminal";
@@ -376,9 +378,7 @@ export function normalizeAcpAuthMethods(rawMethods: unknown): AcpAuthMethod[] {
           const rec = el as Record<string, unknown>;
           const k = typeof rec.name === "string" ? rec.name.trim() : "";
           const v =
-            typeof rec.value === "string" || typeof rec.value === "number"
-              ? String(rec.value)
-              : "";
+            typeof rec.value === "string" || typeof rec.value === "number" ? String(rec.value) : "";
           if (k) entries.push([k, v]);
         }
         return entries.length > 0 ? Object.fromEntries(entries) : undefined;
@@ -406,18 +406,15 @@ export function normalizeAcpAuthMethods(rawMethods: unknown): AcpAuthMethod[] {
             if (v && typeof v === "object") {
               const rec = v as Record<string, unknown>;
               const nameVal =
-                typeof rec.name === "string"
-                  ? rec.name
-                  : typeof rec.id === "string"
-                    ? rec.id
-                    : "";
+                typeof rec.name === "string" ? rec.name : typeof rec.id === "string" ? rec.id : "";
               return nameVal.trim();
             }
             return "";
           })
           .filter(Boolean)
       : undefined;
-    const rawLink = typeof obj.link === "string" ? obj.link : typeof meta?.link === "string" ? meta.link : null;
+    const rawLink =
+      typeof obj.link === "string" ? obj.link : typeof meta?.link === "string" ? meta.link : null;
     const link = rawLink ? validateElicitationUrl(rawLink) : null;
     out.push({
       id,
@@ -449,7 +446,8 @@ export function isAcpAuthenticationRequiredError(err: unknown): boolean {
   if (nestedErr && nestedErr.code === -32000) {
     return true;
   }
-  const msg = err instanceof Error ? err.message : typeof obj.message === "string" ? obj.message : "";
+  const msg =
+    err instanceof Error ? err.message : typeof obj.message === "string" ? obj.message : "";
   return AUTH_REQUIRED_MSG_RE.test(msg);
 }
 
@@ -567,9 +565,7 @@ export function parseAcpConfigOptions(
               : "";
         if (!id) continue;
         const meta =
-          m._meta && typeof m._meta === "object"
-            ? (m._meta as Record<string, unknown>)
-            : undefined;
+          m._meta && typeof m._meta === "object" ? (m._meta as Record<string, unknown>) : undefined;
         let perModelThoughtLevels: ThoughtLevelOption[] | undefined;
         if (meta?.supportsReasoningEffort === false) {
           perModelThoughtLevels = [];
@@ -682,7 +678,8 @@ export function selectPermissionOptionId(
       null
     );
   }
-  const nonRejectFallback = options.find((o) => !o.kind.toLowerCase().startsWith("reject"))?.optionId ?? null;
+  const nonRejectFallback =
+    options.find((o) => !o.kind.toLowerCase().startsWith("reject"))?.optionId ?? null;
   if (decision === "allow_session") {
     return (
       options.find((o) => o.kind === "allow_always")?.optionId ??

@@ -6,7 +6,8 @@ const port = Number.parseInt(process.env.RELAY_PORT || "8787", 10) || 8787;
 const publicBaseUrl = process.env.RELAY_PUBLIC_URL || "";
 const dataFilePath = path.resolve(process.env.RELAY_DATA_FILE || "./data/relay-store.json");
 const jwtSecret = process.env.RELAY_JWT_SECRET || undefined;
-const allowRegistration = (process.env.RELAY_ALLOW_REGISTRATION || "false").toLowerCase() === "true";
+const allowRegistration =
+  (process.env.RELAY_ALLOW_REGISTRATION || "false").toLowerCase() === "true";
 const trustProxy = (process.env.RELAY_TRUST_PROXY || "false").toLowerCase() === "true";
 const allowedHosts = (process.env.RELAY_ALLOWED_HOSTS || "")
   .split(",")

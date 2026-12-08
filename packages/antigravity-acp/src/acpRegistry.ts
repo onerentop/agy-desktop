@@ -27,8 +27,7 @@ export function isOfficialAntigravityRegistryId(agentId: string | null | undefin
 const AGENT_ID_RE = /^[a-z0-9][a-z0-9._-]*$/;
 const AGENT_VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]*$/;
 const EXACT_NPM_SPEC_RE = /^(?:@[^/\s]+\/)?[^@\s]+@[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
-const EXACT_UVX_SPEC_RE =
-  /^[A-Za-z0-9._-]+(?:==|@)[0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9._+-]*)?$/;
+const EXACT_UVX_SPEC_RE = /^[A-Za-z0-9._-]+(?:==|@)[0-9]+\.[0-9]+\.[0-9]+(?:[A-Za-z0-9._+-]*)?$/;
 
 export type AcpPlatformTarget =
   | "darwin-aarch64"
@@ -480,7 +479,13 @@ function assertSafeTarVerboseListing(lines: string[]): void {
     if (!line) continue;
     // Reject symlinks ('l'), hardlinks ('h'), block/char devices ('b','c'), FIFOs ('p')
     const modeChar = line[0];
-    if (modeChar === "l" || modeChar === "h" || modeChar === "b" || modeChar === "c" || modeChar === "p") {
+    if (
+      modeChar === "l" ||
+      modeChar === "h" ||
+      modeChar === "b" ||
+      modeChar === "c" ||
+      modeChar === "p"
+    ) {
       throw new Error(`Unsafe link or special file entry in ACP archive: ${line}`);
     }
     if (/\s->\s|\slink\s+to\s+/i.test(line)) {
@@ -644,7 +649,9 @@ export async function installRegistryAgentPackage(options: {
       }
       const buf = Buffer.from(await res.arrayBuffer());
       if (buf.byteLength > MAX_ARCHIVE_BYTES) {
-        throw new Error(`ACP binary archive exceeds 256 MiB safety limit (${buf.byteLength} bytes).`);
+        throw new Error(
+          `ACP binary archive exceeds 256 MiB safety limit (${buf.byteLength} bytes).`,
+        );
       }
       if (chosen.spec.sha256) {
         const actualSha = crypto.createHash("sha256").update(buf).digest("hex").toLowerCase();

@@ -384,7 +384,7 @@ export function getVisualThemeVariables(isDark: boolean): Record<string, string>
       "--radius": "12px",
       "--font-sans":
         '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif',
-      "--font-mono": 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+      "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
       // Legacy compatibility aliases
       "--bg": "transparent",
       "--surface": "#171e29",
@@ -416,7 +416,7 @@ export function getVisualThemeVariables(isDark: boolean): Record<string, string>
     "--radius": "12px",
     "--font-sans":
       '-apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, "PingFang SC", "Microsoft YaHei", sans-serif',
-    "--font-mono": 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
+    "--font-mono": "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace",
     // Legacy compatibility aliases
     "--bg": "transparent",
     "--surface": "#ffffff",

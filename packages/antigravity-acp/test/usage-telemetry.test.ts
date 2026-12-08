@@ -3,10 +3,10 @@ import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import {
-  TurnStreamTimer,
-  UsageLedgerNormalizer,
   type AgyProfile,
   readLastNativeStepIndex,
+  TurnStreamTimer,
+  UsageLedgerNormalizer,
 } from "../src/index.ts";
 
 describe("TurnStreamTimer", () => {
@@ -199,7 +199,9 @@ describe("turn-outcome SQLite busy timeout hardening", () => {
       const sqlite = await import("node:sqlite");
       const writer = new sqlite.DatabaseSync(dbPath);
       writer.exec("PRAGMA journal_mode = WAL;");
-      writer.exec("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);");
+      writer.exec(
+        "CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, step_payload BLOB);",
+      );
       writer.exec("INSERT INTO steps(idx, step_type, step_payload) VALUES (7, 1, 'ok');");
 
       // Hold an active uncommitted write transaction on the WAL writer

@@ -435,18 +435,17 @@ export class IssueTriggerService {
             createWorktree: true,
             autoSendPrompt: false,
           });
-          const updated =
-            (await this.host.call("issueTrigger.updateRun", {
-              id: createdRun.id,
-              sessionId: started.session.id,
-              worktreePath: started.session.worktreePath ?? null,
-              branchName: started.session.worktreeBranch ?? null,
-            })) ?? {
-              ...createdRun,
-              sessionId: started.session.id,
-              worktreePath: started.session.worktreePath ?? null,
-              branchName: started.session.worktreeBranch ?? null,
-            };
+          const updated = (await this.host.call("issueTrigger.updateRun", {
+            id: createdRun.id,
+            sessionId: started.session.id,
+            worktreePath: started.session.worktreePath ?? null,
+            branchName: started.session.worktreeBranch ?? null,
+          })) ?? {
+            ...createdRun,
+            sessionId: started.session.id,
+            worktreePath: started.session.worktreePath ?? null,
+            branchName: started.session.worktreeBranch ?? null,
+          };
 
           if (this.sendPromptToSession) {
             const promptText =
@@ -555,19 +554,18 @@ export class IssueTriggerService {
         createWorktree: true,
         autoSendPrompt: false,
       });
-      const updated =
-        (await this.host.call("issueTrigger.updateRun", {
-          id: retried.id,
-          sessionId: started.session.id,
-          worktreePath: started.session.worktreePath ?? null,
-          branchName: started.session.worktreeBranch ?? null,
-          lastError: null,
-        })) ?? {
-          ...retried,
-          sessionId: started.session.id,
-          worktreePath: started.session.worktreePath ?? null,
-          branchName: started.session.worktreeBranch ?? null,
-        };
+      const updated = (await this.host.call("issueTrigger.updateRun", {
+        id: retried.id,
+        sessionId: started.session.id,
+        worktreePath: started.session.worktreePath ?? null,
+        branchName: started.session.worktreeBranch ?? null,
+        lastError: null,
+      })) ?? {
+        ...retried,
+        sessionId: started.session.id,
+        worktreePath: started.session.worktreePath ?? null,
+        branchName: started.session.worktreeBranch ?? null,
+      };
 
       if (this.sendPromptToSession) {
         const promptText =
@@ -716,7 +714,8 @@ export class IssueTriggerService {
                 branch: activeBranch,
               });
               if (!pushRes.ok) {
-                pushFailedError = pushRes.error || "Failed to push branch before creating draft PR.";
+                pushFailedError =
+                  pushRes.error || "Failed to push branch before creating draft PR.";
               }
             }
           }

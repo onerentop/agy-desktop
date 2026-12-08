@@ -118,7 +118,9 @@ export function trustWorkspaceScript(
 ): WorkspaceScriptTrustEntry {
   const projectReal = resolveCanonicalProjectPath(projectPath);
   if (!isFileRealPathInsideProject(projectReal, filePath)) {
-    throw new Error(`Workspace script file is missing, symlinked, or outside project root: ${fileRelPath}`);
+    throw new Error(
+      `Workspace script file is missing, symlinked, or outside project root: ${fileRelPath}`,
+    );
   }
   const actualHash = computeFileSha256(filePath);
   if (!actualHash) {

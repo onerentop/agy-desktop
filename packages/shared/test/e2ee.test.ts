@@ -48,7 +48,12 @@ describe("E2EE (ECDH P-256 + HKDF-SHA256 + AES-256-GCM)", () => {
     const hostKey = await deriveE2eeSharedKey(host.privateKey, client.publicKey, "host_1");
     const attackerKey = await deriveE2eeSharedKey(attacker.privateKey, host.publicKey, "host_1");
 
-    const env = await encryptE2eeJson(clientKey, client.publicKey, { secret: "top-secret" }, "aad-1");
+    const env = await encryptE2eeJson(
+      clientKey,
+      client.publicKey,
+      { secret: "top-secret" },
+      "aad-1",
+    );
 
     await expect(decryptE2eeJson(hostKey, env, "aad-wrong")).rejects.toThrow();
     await expect(decryptE2eeJson(attackerKey, env, "aad-1")).rejects.toThrow();

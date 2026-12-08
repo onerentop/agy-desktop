@@ -1,6 +1,5 @@
 import path from "node:path";
 import type { PermissionMode, SessionMode } from "@agy-desktop/shared";
-import { shell } from "../hostPlatform.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelWorkspaceChecks,
@@ -10,6 +9,7 @@ import {
   isSafeExternalPrUrl,
   runWorkspaceChecks,
 } from "../gitDeliveryService.ts";
+import { shell } from "../hostPlatform.ts";
 import {
   listTrustedWorkspaceScripts,
   revokeWorkspaceScriptTrust,

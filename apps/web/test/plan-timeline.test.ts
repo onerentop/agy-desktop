@@ -38,7 +38,14 @@ describe("Plan timeline anchoring", () => {
   it("anchors resolved plans to the last assistant block of their own turn instead of latest reply", () => {
     const blocks: TranscriptBlock[] = [
       makeBlock({ id: "b1-user", turnId: "t1", role: "user", seq: 1, createdAt: 100 }),
-      makeBlock({ id: "b1-tool", turnId: "t1", role: "assistant", kind: "tool_call", seq: 2, createdAt: 110 }),
+      makeBlock({
+        id: "b1-tool",
+        turnId: "t1",
+        role: "assistant",
+        kind: "tool_call",
+        seq: 2,
+        createdAt: 110,
+      }),
       makeBlock({ id: "b1-text", turnId: "t1", role: "assistant", seq: 3, createdAt: 120 }),
       makeBlock({ id: "b2-user", turnId: "t2", role: "user", seq: 4, createdAt: 200 }),
       makeBlock({ id: "b2-text", turnId: "t2", role: "assistant", seq: 5, createdAt: 220 }),

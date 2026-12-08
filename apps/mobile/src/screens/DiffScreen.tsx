@@ -452,9 +452,7 @@ function DiffAnnotateSheet({
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-[var(--border-strong)]/40" />
         <div className="mb-2.5 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">
-              添加代码批注
-            </h3>
+            <h3 className="m-0 text-[15px] font-bold text-[var(--text-primary)]">添加代码批注</h3>
             <p className="m-0 truncate font-mono text-[11.5px] text-[var(--accent-brand)]">
               @{target.relPath}
               {target.lineNumber ? `:${target.lineNumber}` : ""}
@@ -784,7 +782,9 @@ export function DiffScreen({ onJumpToChat }: DiffScreenProps) {
   };
 
   const anyClosed = entries.some((e) => !isExpanded(e.relPath));
-  const hasDirtyChanges = Boolean(status?.isGitRepo && ((status.dirtyCount ?? 0) > 0 || entries.length > 0));
+  const hasDirtyChanges = Boolean(
+    status?.isGitRepo && ((status.dirtyCount ?? 0) > 0 || entries.length > 0),
+  );
 
   return (
     <div className="flex h-full flex-col bg-[var(--bg-canvas)]">

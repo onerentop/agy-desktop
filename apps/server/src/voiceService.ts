@@ -4,9 +4,9 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
+  type AppConfig,
   DEFAULT_NEURAL_TTS_VOICE_ID,
   findPresetNeuralTtsVoice,
-  type AppConfig,
   type VoiceLocalModelState,
   type VoiceModelProgressEvent,
   type VoiceSynthesizeResult,

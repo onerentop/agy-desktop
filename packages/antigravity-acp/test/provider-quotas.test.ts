@@ -68,7 +68,11 @@ describe("Multi-provider direct official quota adapters", () => {
       additional_rate_limits: [
         {
           title: "Codex Spark",
-          primary_window: { used_percent: 25, limit_window_seconds: 18000, reset_after_seconds: 3600 },
+          primary_window: {
+            used_percent: 25,
+            limit_window_seconds: 18000,
+            reset_after_seconds: 3600,
+          },
         },
       ],
     });
@@ -87,7 +91,11 @@ describe("Multi-provider direct official quota adapters", () => {
         JSON.stringify({
           plan_type: "plus",
           rate_limit: {
-            primary_window: { used_percent: 20, limit_window_seconds: 18000, reset_after_seconds: 7200 },
+            primary_window: {
+              used_percent: 20,
+              limit_window_seconds: 18000,
+              reset_after_seconds: 7200,
+            },
           },
         }),
         { status: 200 },
@@ -147,7 +155,13 @@ describe("Multi-provider direct official quota adapters", () => {
     });
 
     const live = await fetchProviderOfficialQuota({
-      backendConfig: { id: "gemini-cli", kind: "gemini-cli", label: "Gemini CLI", enabled: true, env: {} },
+      backendConfig: {
+        id: "gemini-cli",
+        kind: "gemini-cli",
+        label: "Gemini CLI",
+        enabled: true,
+        env: {},
+      },
       homeDir,
       baseEnv: {},
       fetchImpl: fetchMock as unknown as typeof fetch,
@@ -263,7 +277,13 @@ describe("Multi-provider direct official quota adapters", () => {
     });
 
     const live = await fetchProviderOfficialQuota({
-      backendConfig: { id: "opencode", kind: "opencode", label: "OpenCode", enabled: true, env: {} },
+      backendConfig: {
+        id: "opencode",
+        kind: "opencode",
+        label: "OpenCode",
+        enabled: true,
+        env: {},
+      },
       homeDir,
       baseEnv: {},
       fetchImpl: fetchMock as unknown as typeof fetch,
@@ -315,7 +335,11 @@ describe("Multi-provider direct official quota adapters", () => {
         JSON.stringify({
           subscriptionInfo: { subscriptionTitle: "KIRO PRO" },
           usageBreakdownList: [
-            { displayNamePlural: "Credits", currentUsageWithPrecision: 200, usageLimitWithPrecision: 1000 },
+            {
+              displayNamePlural: "Credits",
+              currentUsageWithPrecision: 200,
+              usageLimitWithPrecision: 1000,
+            },
           ],
         }),
         { status: 200 },

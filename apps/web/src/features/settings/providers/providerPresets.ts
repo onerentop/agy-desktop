@@ -95,10 +95,7 @@ export function getProviderAccentCssVar(accentColor?: string | null): string {
   return hit ? hit.cssVar : "var(--accent-neutral)";
 }
 
-export function deriveUniqueInstanceId(
-  baseSlug: string,
-  existingIds: ReadonlySet<string>,
-): string {
+export function deriveUniqueInstanceId(baseSlug: string, existingIds: ReadonlySet<string>): string {
   const cleaned =
     baseSlug
       .trim()

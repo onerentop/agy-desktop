@@ -479,7 +479,8 @@ export class AgyRelayServer {
 
       if (type === "register") {
         clearTimeout(authTimeout);
-        const hostId = sanitizeHostId(msg.hostId) || `host_${crypto.randomBytes(6).toString("hex")}`;
+        const hostId =
+          sanitizeHostId(msg.hostId) || `host_${crypto.randomBytes(6).toString("hex")}`;
         const name = String(msg.name ?? "AGY Desktop").trim() || "AGY Desktop";
         const platform = String(msg.platform ?? "desktop").trim() || "desktop";
         const desktopVersion = String(msg.desktopVersion ?? "0.1.0").trim() || "0.1.0";
@@ -849,7 +850,13 @@ export class AgyRelayServer {
         const hostId = decodeURIComponent(tunnelMatch[1]);
         const upstreamPath = `${tunnelMatch[2]}${parsedUrl.search}`;
         if (method === "GET" && tunnelMatch[2] === "/api/events") {
-          await this.handleTunnelSse(req, res, hostId, upstreamPath, parsedUrl.searchParams.get("ticket"));
+          await this.handleTunnelSse(
+            req,
+            res,
+            hostId,
+            upstreamPath,
+            parsedUrl.searchParams.get("ticket"),
+          );
         } else {
           await this.handleTunnelHttp(
             req,

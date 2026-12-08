@@ -155,7 +155,9 @@ export function NetworkProxySection() {
         >
           <span
             className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full transition-transform ${
-              allowInsecure ? "translate-x-4 bg-[var(--overlay-fg)]" : "translate-x-0 bg-[var(--bg-surface)]"
+              allowInsecure
+                ? "translate-x-4 bg-[var(--overlay-fg)]"
+                : "translate-x-0 bg-[var(--bg-surface)]"
             }`}
           />
         </button>

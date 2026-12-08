@@ -127,9 +127,7 @@ describe("iOS Native Project & AgyNativePlugin Contract Parity", () => {
     expect(manualPatched).toContain("PRODUCT_BUNDLE_IDENTIFIER = com.example.agyremote;");
     expect(manualPatched).toContain("DEVELOPMENT_TEAM = ABCDE12345;");
     expect(manualPatched).toContain("CODE_SIGN_STYLE = Manual;");
-    expect(manualPatched).toContain(
-      'PROVISIONING_PROFILE_SPECIFIER = "AGY Remote AppStore";',
-    );
+    expect(manualPatched).toContain('PROVISIONING_PROFILE_SPECIFIER = "AGY Remote AppStore";');
     expect(manualPatched).toContain(
       '"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution: Example Inc (ABCDE12345)";',
     );

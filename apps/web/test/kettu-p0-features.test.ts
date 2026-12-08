@@ -3,7 +3,9 @@ import { describe, expect, it } from "vitest";
 import { findOutOfCreditErrorBlock } from "../src/features/chat/OutOfCreditStrip.tsx";
 import { extractSessionOutlineItems } from "../src/features/chat/SessionOutlineRail.tsx";
 
-function makeBlock(partial: Partial<TranscriptBlock> & Pick<TranscriptBlock, "id" | "role" | "kind" | "payload">): TranscriptBlock {
+function makeBlock(
+  partial: Partial<TranscriptBlock> & Pick<TranscriptBlock, "id" | "role" | "kind" | "payload">,
+): TranscriptBlock {
   return {
     sessionId: "sess-1",
     turnId: "turn-1",
@@ -119,7 +121,11 @@ describe("findOutOfCreditErrorBlock", () => {
         id: "e2",
         role: "system",
         kind: "text",
-        payload: { text: "Upstream rejected request", isError: true, failureKind: "quota_exhausted" },
+        payload: {
+          text: "Upstream rejected request",
+          isError: true,
+          failureKind: "quota_exhausted",
+        },
       }),
     ];
     expect(findOutOfCreditErrorBlock(byKind)).toEqual({

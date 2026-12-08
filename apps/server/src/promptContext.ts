@@ -779,7 +779,9 @@ export function isTrivialQuickPrompt(userText: string): boolean {
   }
   return (
     hasStrictOutputConstraint(t) ||
-    /^(?:你好|您好|嗨|哈喽|在吗|谢谢|好的|收到|ok|hi|hello|hey|ping|thanks?)[!！。.?？~～]*$/i.test(t)
+    /^(?:你好|您好|嗨|哈喽|在吗|谢谢|好的|收到|ok|hi|hello|hey|ping|thanks?)[!！。.?？~～]*$/i.test(
+      t,
+    )
   );
 }
 
@@ -899,8 +901,7 @@ export function buildEffectivePrompt(input: BuildEffectivePromptInput): string {
           return `${(lastSpace > maxLen * 0.6 ? cut.slice(0, lastSpace) : cut).trimEnd()}…`;
         };
         const rosterLines = activeList.map((sub) => {
-          const toolsText =
-            sub.tools && sub.tools.length > 0 ? ` [${sub.tools.join(",")}]` : "";
+          const toolsText = sub.tools && sub.tools.length > 0 ? ` [${sub.tools.join(",")}]` : "";
           const desc = sub.description ? ` — ${truncateClean(sub.description, 110)}` : "";
           return `- \`${sub.slug}\` (${sub.name})${toolsText}${desc}`;
         });
@@ -1066,11 +1067,13 @@ export function buildOrchestratorPlanningDirective(input: {
         input.userSteered
           ? "- 用户在执行阶段插话发出了新的引导要求，请结合最新指示与现有进展一并评估。"
           : "- 执行阶段已完成阶段性工作或遇到卡点，交回由你核查现状。",
-        reasonBody ? `\n执行模型汇报：\n<executor_report>\n${reasonBody}\n</executor_report>\n` : "",
+        reasonBody
+          ? `\n执行模型汇报：\n<executor_report>\n${reasonBody}\n</executor_report>\n`
+          : "",
         "请遵守以下交棒协议：",
         "1. 当前为只读规划锁阶段（编辑与写入工具会被拦截）；如有必要可先读取文件核对当前代码状态。",
         "2. 若确认全部需求均已完成且关键验证通过，请直接向用户输出简洁清晰的最终完成总结，**不要调用 `orchestrator_exit_plan`**。",
-        "3. 若尚有未完成工作、方案需修订或用户插话改变了需求，请调用 `orchestrator_exit_plan({ plan })`（若顶层工具未直接列出，可通过 `tool_call({ name: \"orchestrator_exit_plan\", arguments: { plan } })` 调用）下发剩余/修正计划并立即停止，等待 Executor 继续执行。",
+        '3. 若尚有未完成工作、方案需修订或用户插话改变了需求，请调用 `orchestrator_exit_plan({ plan })`（若顶层工具未直接列出，可通过 `tool_call({ name: "orchestrator_exit_plan", arguments: { plan } })` 调用）下发剩余/修正计划并立即停止，等待 Executor 继续执行。',
       ]
         .filter(Boolean)
         .join("\n");
@@ -1081,11 +1084,13 @@ export function buildOrchestratorPlanningDirective(input: {
       input.userSteered
         ? "- The user sent steered guidance mid-execution; incorporate it alongside current progress."
         : "- The Executor reached a milestone, periodic review cadence, or blocker.",
-      reasonBody ? `\nExecutor report:\n<executor_report>\n${reasonBody}\n</executor_report>\n` : "",
+      reasonBody
+        ? `\nExecutor report:\n<executor_report>\n${reasonBody}\n</executor_report>\n`
+        : "",
       "Follow this handoff protocol:",
       "1. Write/edit tools are blocked during planning; inspect files read-only if needed.",
       "2. If everything requested is complete and verified, summarize the results directly to the user and do NOT call `orchestrator_exit_plan`.",
-      "3. Otherwise, call `orchestrator_exit_plan({ plan })` (or via `tool_call({ name: \"orchestrator_exit_plan\", arguments: { plan } })` if not listed at top level) with the revised or remaining plan and stop immediately so the Executor resumes.",
+      '3. Otherwise, call `orchestrator_exit_plan({ plan })` (or via `tool_call({ name: "orchestrator_exit_plan", arguments: { plan } })` if not listed at top level) with the revised or remaining plan and stop immediately so the Executor resumes.',
     ]
       .filter(Boolean)
       .join("\n");
@@ -1097,7 +1102,7 @@ export function buildOrchestratorPlanningDirective(input: {
       "你正在双模型 Plan-and-Execute 编排的**第一阶段（Planner 规划器）**中工作：",
       "1. **只读保护**：当前阶段禁止修改文件、写文件或执行桌面键鼠变更（写工具会被系统拦截），但可自由检索与阅读代码。",
       "2. **纯问答直出**：如果用户只是提问、咨询概念、审查解释或只读查询，不需要任何修改或构建执行，请**直接回答用户并结束本轮**，不要调用 `orchestrator_exit_plan`。",
-      "3. **动手任务必走交棒**：如果任务需要修改代码、创建文件、重构或运行实施验证，请先充分调研相关文件与调用方，随后调用 `orchestrator_exit_plan({ plan })`（若顶层工具未直接列出，可通过 `tool_call({ name: \"orchestrator_exit_plan\", arguments: { plan } })` 调用）移交 Executor 执行（即便是简短后续改动，也用 1–3 句简洁明确的计划调用交棒）。",
+      '3. **动手任务必走交棒**：如果任务需要修改代码、创建文件、重构或运行实施验证，请先充分调研相关文件与调用方，随后调用 `orchestrator_exit_plan({ plan })`（若顶层工具未直接列出，可通过 `tool_call({ name: "orchestrator_exit_plan", arguments: { plan } })` 调用）移交 Executor 执行（即便是简短后续改动，也用 1–3 句简洁明确的计划调用交棒）。',
       "4. **计划要求**：写清目标文件、符号名、修改点、验证命令与注意事项，并在末尾附简短 `Re-plan if:` 触发条件。调用 `orchestrator_exit_plan` 后请**立即停止**，不要继续输出或调用其他工具。",
     ].join("\n");
   }
@@ -1106,7 +1111,7 @@ export function buildOrchestratorPlanningDirective(input: {
     "You are acting as the **Planner** in a two-phase Plan-and-Execute turn:",
     "1. **Read-Only Lock**: Editing/writing tools are blocked in this phase; explore and read the codebase freely.",
     "2. **Direct Q&A**: If the user request is purely a question, explanation, or read-only review requiring no edits or execution, answer directly and do NOT call `orchestrator_exit_plan`.",
-    "3. **Handoff for Execution**: For any task requiring edits, builds, or execution, inspect the relevant files first, then call `orchestrator_exit_plan({ plan })` (or via `tool_call({ name: \"orchestrator_exit_plan\", arguments: { plan } })` if not listed at top level) to hand off to the Executor (keep plans short and direct for trivial follow-ups).",
+    '3. **Handoff for Execution**: For any task requiring edits, builds, or execution, inspect the relevant files first, then call `orchestrator_exit_plan({ plan })` (or via `tool_call({ name: "orchestrator_exit_plan", arguments: { plan } })` if not listed at top level) to hand off to the Executor (keep plans short and direct for trivial follow-ups).',
     "4. **Plan Spec**: Include exact file paths, symbols, concrete changes, verification commands, and a short `Re-plan if:` list. Once you call `orchestrator_exit_plan`, stop immediately without calling more tools.",
   ].join("\n");
 }

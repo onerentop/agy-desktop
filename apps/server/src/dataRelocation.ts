@@ -1,10 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
-import type {
-  StorageCleanupResult,
-  StorageInfo,
-  StorageRelocateResult,
-} from "@agy-desktop/shared";
+import type { StorageCleanupResult, StorageInfo, StorageRelocateResult } from "@agy-desktop/shared";
 
 export const DATA_DIR_POINTER_FILE = "data-dir-pointer.json";
 
@@ -217,9 +213,7 @@ async function getDirSizeBytesAsync(targetPath: string): Promise<number> {
       }
     }
     if (filePaths.length > 0) {
-      const stats = await Promise.all(
-        filePaths.map((p) => fs.promises.lstat(p).catch(() => null)),
-      );
+      const stats = await Promise.all(filePaths.map((p) => fs.promises.lstat(p).catch(() => null)));
       for (const st of stats) {
         if (st && !st.isSymbolicLink()) {
           total += st.size;

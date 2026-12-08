@@ -3,7 +3,12 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { promisify } from "node:util";
-import type { PrAutoFixRunRecord, PrAutoFixState, PrAutoFixWatch, PrCheckItem } from "@agy-desktop/shared";
+import type {
+  PrAutoFixRunRecord,
+  PrAutoFixState,
+  PrAutoFixWatch,
+  PrCheckItem,
+} from "@agy-desktop/shared";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { RustHostClient } from "./hostClient.ts";
 
@@ -31,8 +36,13 @@ export function extractGhErrorSummary(err: unknown): string {
   const obj = err as { stderr?: unknown; message?: unknown } | null;
   const stderr = typeof obj?.stderr === "string" ? obj.stderr.trim() : "";
   const message =
-    err instanceof Error ? err.message : typeof obj?.message === "string" ? obj.message : String(err);
-  const candidate = stderr || message.replace(/^Command failed:\s*gh\b[^\r\n]*[\r\n]*/i, "").trim() || message;
+    err instanceof Error
+      ? err.message
+      : typeof obj?.message === "string"
+        ? obj.message
+        : String(err);
+  const candidate =
+    stderr || message.replace(/^Command failed:\s*gh\b[^\r\n]*[\r\n]*/i, "").trim() || message;
   return candidate.replace(/\s+/g, " ").trim().slice(0, 200);
 }
 
@@ -322,10 +332,7 @@ export class PrAutoFixService {
 
     const now = Date.now();
     try {
-      if (
-        watch.prNumber !== null &&
-        (!Number.isInteger(watch.prNumber) || watch.prNumber <= 0)
-      ) {
+      if (watch.prNumber !== null && (!Number.isInteger(watch.prNumber) || watch.prNumber <= 0)) {
         return this.mergeWatchUpdate(
           id,
           (latest) => {
@@ -368,7 +375,9 @@ export class PrAutoFixService {
           return targetNorm === rootNorm || targetNorm.startsWith(`${rootNorm}/`);
         });
         if (!insideRegistered) {
-          throw new Error(`AutoFix repository is outside registered workspace roots: ${verifiedRepoReal}`);
+          throw new Error(
+            `AutoFix repository is outside registered workspace roots: ${verifiedRepoReal}`,
+          );
         }
       } catch (err) {
         const msg = (err instanceof Error ? err.message : String(err)).slice(0, 200);
@@ -391,7 +400,8 @@ export class PrAutoFixService {
       }
 
       const runPrChecks = async (prNum: number | null): Promise<string> => {
-        const prArgs = prNum !== null && Number.isInteger(prNum) && prNum > 0 ? [String(prNum)] : [];
+        const prArgs =
+          prNum !== null && Number.isInteger(prNum) && prNum > 0 ? [String(prNum)] : [];
         const args = ["pr", "checks", ...prArgs, "--json", "name,state,bucket,link"];
         try {
           const res = await this.runGh(args, verifiedRepoReal);
@@ -434,7 +444,8 @@ export class PrAutoFixService {
               ...latest,
               lastCheckedAt: now,
               lastStatus: "idle",
-              lastSummary: "No open PR found on current branch or repository (create a PR or specify PR #)",
+              lastSummary:
+                "No open PR found on current branch or repository (create a PR or specify PR #)",
             }));
           }
 
@@ -537,10 +548,7 @@ export class PrAutoFixService {
       if (!currentWatch) return null;
 
       const repoKey = normalizeRepoPath(currentWatch.repoPath);
-      const activePaths = [
-        ...this.getActiveRunningPaths(),
-        ...Array.from(this.dispatchingRepos),
-      ];
+      const activePaths = [...this.getActiveRunningPaths(), ...Array.from(this.dispatchingRepos)];
       const guard = evaluateAutoFixGuard({
         watch: currentWatch,
         failedChecks,
@@ -640,8 +648,7 @@ export class PrAutoFixService {
       const now = Date.now();
       for (const watch of this.state.watches) {
         if (!watch.enabled || watch.circuitOpen) continue;
-        const due =
-          !watch.lastCheckedAt || now - watch.lastCheckedAt >= watch.intervalSec * 1000;
+        const due = !watch.lastCheckedAt || now - watch.lastCheckedAt >= watch.intervalSec * 1000;
         if (due) {
           void this.checkNow(watch.id);
         }

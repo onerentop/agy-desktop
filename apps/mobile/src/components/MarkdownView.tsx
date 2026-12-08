@@ -170,7 +170,11 @@ export function MarkdownView({ text, className = "" }: MarkdownViewProps) {
             return (
               <ListTag
                 key={block.id}
-                start={block.ordered && block.start !== undefined && block.start !== 1 ? block.start : undefined}
+                start={
+                  block.ordered && block.start !== undefined && block.start !== 1
+                    ? block.start
+                    : undefined
+                }
                 className={`m-0 space-y-1.5 pl-5 text-[var(--text-primary)] marker:text-[var(--accent-brand)] ${block.ordered ? "list-decimal" : "list-disc"}`}
               >
                 {block.items.map((item) => (
@@ -180,8 +184,9 @@ export function MarkdownView({ text, className = "" }: MarkdownViewProps) {
                     className="break-words pl-0.5"
                   >
                     <InlineNodes nodes={item.children} />
-                    {item.subList && item.subList.items.length > 0 && (
-                      item.subList.ordered ? (
+                    {item.subList &&
+                      item.subList.items.length > 0 &&
+                      (item.subList.ordered ? (
                         <ol
                           start={
                             item.subList.start !== undefined && item.subList.start !== 1
@@ -204,8 +209,7 @@ export function MarkdownView({ text, className = "" }: MarkdownViewProps) {
                             </li>
                           ))}
                         </ul>
-                      )
-                    )}
+                      ))}
                   </li>
                 ))}
               </ListTag>

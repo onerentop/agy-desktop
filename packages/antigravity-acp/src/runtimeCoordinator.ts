@@ -155,7 +155,10 @@ export class AcpRuntimeCoordinator {
       }
       return result;
     } catch (err) {
-      if (controller.signal.aborted || (err instanceof Error && err.message === "ACP_PROBE_PREEMPTED")) {
+      if (
+        controller.signal.aborted ||
+        (err instanceof Error && err.message === "ACP_PROBE_PREEMPTED")
+      ) {
         return null;
       }
       throw err;
@@ -207,8 +210,7 @@ export class AcpRuntimeCoordinator {
     if (expectedRevision !== undefined && expectedRevision !== currentRev) {
       return null;
     }
-    const ttl =
-      payload.models.length > 1 ? ACP_PROBE_SUCCESS_TTL_MS : ACP_PROBE_PROVISIONAL_TTL_MS;
+    const ttl = payload.models.length > 1 ? ACP_PROBE_SUCCESS_TTL_MS : ACP_PROBE_PROVISIONAL_TTL_MS;
     const entry: AcpEnrichmentEntry = {
       ...payload,
       fingerprint: computeBackendRuntimeFingerprint(config),

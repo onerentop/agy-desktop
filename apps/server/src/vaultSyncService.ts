@@ -9,10 +9,10 @@ import type {
   VaultEnvelope,
   VaultPreviewSummary,
 } from "@agy-desktop/shared";
-import { app } from "./hostPlatform.ts";
 import type { AgentBridge } from "./agentBridge.ts";
 import type { ExtensionsService } from "./extensionsService.ts";
 import type { RustHostClient } from "./hostClient.ts";
+import { app } from "./hostPlatform.ts";
 import { pullVaultFromS3, pushVaultToS3, testS3Connection } from "./s3SigV4.ts";
 import type { SecretStore } from "./secrets.ts";
 

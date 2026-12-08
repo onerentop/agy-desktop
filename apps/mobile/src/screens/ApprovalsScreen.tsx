@@ -1,4 +1,13 @@
-import { CheckCircle2, Mic, MicOff, RefreshCw, ShieldAlert, Volume2, VolumeX, X } from "lucide-react";
+import {
+  CheckCircle2,
+  Mic,
+  MicOff,
+  RefreshCw,
+  ShieldAlert,
+  Volume2,
+  VolumeX,
+  X,
+} from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   AskApprovalCard,
@@ -242,7 +251,11 @@ export function ApprovalsScreen({ onJumpToSession }: ApprovalsScreenProps) {
                     : "text-[var(--text-secondary)]"
                 }`}
               >
-                {handsFreeApproval ? <Mic className="h-3.5 w-3.5" /> : <MicOff className="h-3.5 w-3.5" />}
+                {handsFreeApproval ? (
+                  <Mic className="h-3.5 w-3.5" />
+                ) : (
+                  <MicOff className="h-3.5 w-3.5" />
+                )}
                 <span>语音批</span>
               </button>
 

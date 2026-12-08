@@ -60,7 +60,11 @@ export function shouldUseNeuralTtsVoice(voiceId?: string | null): boolean {
   return isPresetNeuralTtsVoiceId(trimmed);
 }
 
-export function getVoiceSampleText(voiceId: string | null | undefined, fallbackZh: string, fallbackEn: string): string {
+export function getVoiceSampleText(
+  voiceId: string | null | undefined,
+  fallbackZh: string,
+  fallbackEn: string,
+): string {
   const preset = findPresetNeuralTtsVoice(voiceId || DEFAULT_NEURAL_TTS_VOICE_ID);
   if (preset) {
     if (preset.locale.startsWith("en")) {
@@ -82,10 +86,7 @@ export function getVoiceSampleText(voiceId: string | null | undefined, fallbackZ
   return fallbackZh;
 }
 
-function speakWithSystemSpeech(
-  seq: number,
-  options: DesktopTtsSpeakOptions,
-): boolean {
+function speakWithSystemSpeech(seq: number, options: DesktopTtsSpeakOptions): boolean {
   if (seq !== playbackSeq) return false;
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     options.onEnd?.();

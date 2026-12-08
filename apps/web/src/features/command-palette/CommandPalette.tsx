@@ -539,7 +539,11 @@ export function CommandPalette() {
           </kbd>
         </div>
 
-        <div id={listboxId} role="listbox" className="max-h-96 overflow-y-auto overscroll-contain p-2">
+        <div
+          id={listboxId}
+          role="listbox"
+          className="max-h-96 overflow-y-auto overscroll-contain p-2"
+        >
           {flatItems.length === 0 && !searchingMessages ? (
             <div className="px-3 py-8 text-center text-xs text-[var(--text-muted)]">
               {t("noResults")}

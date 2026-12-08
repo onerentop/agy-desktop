@@ -4,14 +4,14 @@ import path from "node:path";
 import { parseAcpConfigOptions } from "@agy-desktop/antigravity-acp";
 import {
   buildSelectableModelCatalog,
-  createCustomOrchestratorModelOption,
   CUSTOM_ORCHESTRATOR_MODEL_ID,
+  createCustomOrchestratorModelOption,
   formatAgyEffortLabel,
   getSupportedEffortsForModel,
   isAnyOrchestratorModel,
   isCloudOrchestratorModel,
-  mergeNormalizedModelCatalog,
   type ModelOption,
+  mergeNormalizedModelCatalog,
   parseAgyModelsOutput,
   resolveEffectiveOrchestratorPair,
 } from "@agy-desktop/shared";
@@ -29,7 +29,6 @@ import {
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   selectMcpToolsForSession,
 } from "../../server/src/builtInBrowserMcp.ts";
-import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
   buildOrchestratorExecutionPrompt,
@@ -57,6 +56,7 @@ import {
   isGenUiLanguage,
 } from "../../web/src/lib/genUiUtils.ts";
 import { stripProtocolMarkers } from "../../web/src/lib/protocolMarkers.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 
 describe("Batch 6 engine & UX utilities", () => {
   const mcpServers: BuiltInBrowserMcpServer[] = [];
@@ -386,9 +386,9 @@ describe("Batch 6 engine & UX utilities", () => {
     expect(isCloudOrchestratorModel(null)).toBe(false);
     expect(isCloudOrchestratorModel(undefined)).toBe(false);
     expect(isCloudOrchestratorModel("")).toBe(false);
-    expect(
-      isCloudOrchestratorModel({ id: "gemini-4-neon", name: "My Orchestrator Helper" }),
-    ).toBe(false);
+    expect(isCloudOrchestratorModel({ id: "gemini-4-neon", name: "My Orchestrator Helper" })).toBe(
+      false,
+    );
 
     const parsed = parseAcpConfigOptions([
       {
@@ -464,10 +464,9 @@ describe("Batch 6 engine & UX utilities", () => {
       },
     ];
     const merged = mergeNormalizedModelCatalog(onOrch.models, dirtyCached);
-    expect(merged.find((m) => m.id === "gemini-4-neon")?.thoughtLevels.map((t) => t.value)).toEqual([
-      "low",
-      "high",
-    ]);
+    expect(merged.find((m) => m.id === "gemini-4-neon")?.thoughtLevels.map((t) => t.value)).toEqual(
+      ["low", "high"],
+    );
     expect(merged.find((m) => m.id === "gemini-pro-orchestrator-neon")?.thoughtLevels).toEqual([]);
     // Empty incoming should stay empty so probes can distinguish failure vs cached fallback
     expect(mergeNormalizedModelCatalog([], dirtyCached)).toEqual([]);
@@ -601,9 +600,7 @@ describe("Batch 6 engine & UX utilities", () => {
       "gemini-4-carbon",
     ]);
     // Idempotent when called again on an already-augmented catalog
-    expect(buildSelectableModelCatalog(catalog).map((m) => m.id)).toEqual(
-      catalog.map((m) => m.id),
-    );
+    expect(buildSelectableModelCatalog(catalog).map((m) => m.id)).toEqual(catalog.map((m) => m.id));
 
     const standardModels = [neon, hydrogen, carbon, cloudOrch];
     const defaultPair = resolveEffectiveOrchestratorPair({ models: standardModels });
@@ -653,15 +650,15 @@ describe("Batch 6 engine & UX utilities", () => {
   it("enforces Planner read-only lock and constructs Plan-and-Execute handoff prompts", () => {
     expect(isOrchestratorPlanBlockedTool("write", "Write app.ts")).toBe(true);
     expect(isOrchestratorPlanBlockedTool("edit", "Edit utils.ts")).toBe(true);
-    expect(
-      isOrchestratorPlanBlockedTool("execute", "call write_file", { path: "foo.ts" }),
-    ).toBe(true);
+    expect(isOrchestratorPlanBlockedTool("execute", "call write_file", { path: "foo.ts" })).toBe(
+      true,
+    );
     expect(
       isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_click", { x: 10 }),
     ).toBe(true);
-    expect(
-      isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_ui_invoke"),
-    ).toBe(true);
+    expect(isOrchestratorPlanBlockedTool("execute", "mcp__agy-browser__computer_ui_invoke")).toBe(
+      true,
+    );
     expect(
       isOrchestratorPlanBlockedTool("execute", "tool_call", { name: "computer_click", x: 10 }),
     ).toBe(true);

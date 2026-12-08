@@ -75,18 +75,18 @@ export class RelayAuthStore {
   private readonly usersById = new Map<string, RelayUserRecord>();
   private readonly hostsById = new Map<string, RelayHostRecord>();
 
-  constructor(options: {
-    dataFilePath?: string | null;
-    jwtSecret?: string;
-    seedAdmin?: { username: string; password: string } | null;
-  } = {}) {
+  constructor(
+    options: {
+      dataFilePath?: string | null;
+      jwtSecret?: string;
+      seedAdmin?: { username: string; password: string } | null;
+    } = {},
+  ) {
     this.dataFilePath = options.dataFilePath ?? null;
     const loaded = this.loadFromDisk();
 
     this.jwtSecret =
-      options.jwtSecret?.trim() ||
-      loaded?.jwtSecret ||
-      crypto.randomBytes(32).toString("hex");
+      options.jwtSecret?.trim() || loaded?.jwtSecret || crypto.randomBytes(32).toString("hex");
 
     if (loaded) {
       for (const user of loaded.users) {
@@ -286,7 +286,8 @@ export class RelayAuthStore {
     }
     const now = Date.now();
     const cleanedPubKey =
-      typeof input.e2eePublicKey === "string" && /^[A-Za-z0-9_-]{40,260}$/.test(input.e2eePublicKey.trim())
+      typeof input.e2eePublicKey === "string" &&
+      /^[A-Za-z0-9_-]{40,260}$/.test(input.e2eePublicKey.trim())
         ? input.e2eePublicKey.trim()
         : existing?.e2eePublicKey;
     const record: RelayHostRecord = {
@@ -333,8 +334,14 @@ export class RelayAuthStore {
       return null;
     }
     try {
-      const raw = JSON.parse(fs.readFileSync(this.dataFilePath, "utf8")) as Partial<PersistedRelayData>;
-      if (typeof raw.jwtSecret !== "string" || !Array.isArray(raw.users) || !Array.isArray(raw.hosts)) {
+      const raw = JSON.parse(
+        fs.readFileSync(this.dataFilePath, "utf8"),
+      ) as Partial<PersistedRelayData>;
+      if (
+        typeof raw.jwtSecret !== "string" ||
+        !Array.isArray(raw.users) ||
+        !Array.isArray(raw.hosts)
+      ) {
         return null;
       }
       return {

@@ -32,9 +32,9 @@ import {
   type RateLimitNotice,
   resolveAccountTierMultiple,
 } from "@agy-desktop/shared";
-import { clipboard, net } from "../hostPlatform.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
+import { clipboard, net } from "../hostPlatform.ts";
 import type { SecretStore } from "../secrets.ts";
 import {
   OFFICIAL_QUOTA_FORCE_MIN_MS,

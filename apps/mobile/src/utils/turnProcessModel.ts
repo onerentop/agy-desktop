@@ -320,7 +320,10 @@ function normalizeToolStatus(
   return val === "pending" ? "pending" : "in_progress";
 }
 
-function blockToProcessEntry(block: TranscriptBlock, turnSettled: boolean): MobileProcessEntry | null {
+function blockToProcessEntry(
+  block: TranscriptBlock,
+  turnSettled: boolean,
+): MobileProcessEntry | null {
   const payload = (block.payload ?? {}) as Record<string, unknown>;
   if (block.kind === "thinking") {
     const text = String(payload.text ?? "").trim();
@@ -548,7 +551,9 @@ export function filterSupersededLiveBlocks(
  * Uses `liveStream.timeline` when populated; falls back cleanly to `[thinking, ...toolCalls]`
  * (thinking BEFORE tools, matching Desktop chronology) for synthetic test states.
  */
-export function resolveEffectiveLiveTimeline(liveStream: LiveStreamState): LiveProcessTimelineItem[] {
+export function resolveEffectiveLiveTimeline(
+  liveStream: LiveStreamState,
+): LiveProcessTimelineItem[] {
   if (Array.isArray(liveStream.timeline) && liveStream.timeline.length > 0) {
     return liveStream.timeline;
   }
@@ -644,7 +649,11 @@ export function mergePersistedAndLiveProcessEntries(
 
     if (matchedIdx !== -1) {
       const existing = merged[matchedIdx];
-      if (existing && existing.kind === "thinking" && liveEntry.text.length >= existing.text.length) {
+      if (
+        existing &&
+        existing.kind === "thinking" &&
+        liveEntry.text.length >= existing.text.length
+      ) {
         merged[matchedIdx] = { ...existing, text: liveEntry.text };
       }
     } else {
@@ -818,7 +827,10 @@ export function projectMobileTranscriptSegments(
     }
 
     const isRunning = Boolean(
-      turnId && options.activeRunningTurnId && turnId === options.activeRunningTurnId && !sealedBySteer,
+      turnId &&
+        options.activeRunningTurnId &&
+        turnId === options.activeRunningTurnId &&
+        !sealedBySteer,
     );
     const turnSettled = !isRunning;
 

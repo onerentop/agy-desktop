@@ -54,10 +54,13 @@ export function summarizeOfficialPillMetrics(
   // GitHub Copilot snapshot -> Premium / Chat remaining %
   if (desc === "GitHub Copilot Quota") {
     const primaryGroup = snapshot.groups[0]!;
-    const prem = primaryGroup.buckets.find((b) => b.window === "premium") ?? primaryGroup.buckets[0];
+    const prem =
+      primaryGroup.buckets.find((b) => b.window === "premium") ?? primaryGroup.buckets[0];
     if (prem) {
       const pct = Math.round(prem.remainingFraction * 100);
-      return [{ shortLabel: prem.window === "premium" ? "Prem" : "Cop", pct, tone: getQuotaTone(pct) }];
+      return [
+        { shortLabel: prem.window === "premium" ? "Prem" : "Cop", pct, tone: getQuotaTone(pct) },
+      ];
     }
   }
 
@@ -240,16 +243,34 @@ function getBucketWindowLabel(
     return compact ? (isZh ? "每日额度" : "Daily") : isZh ? "每日额度剩余" : "Daily Quota";
   }
   if (bucket.window === "premium") {
-    return compact ? (isZh ? "Premium 额度" : "Premium") : isZh ? "Premium 交互额度" : "Premium Interactions";
+    return compact
+      ? isZh
+        ? "Premium 额度"
+        : "Premium"
+      : isZh
+        ? "Premium 交互额度"
+        : "Premium Interactions";
   }
   if (bucket.window === "chat") {
     return compact ? (isZh ? "对话额度" : "Chat") : isZh ? "Copilot 对话额度" : "Chat Quota";
   }
   if (bucket.window === "completions") {
-    return compact ? (isZh ? "补全额度" : "Completions") : isZh ? "代码补全额度" : "Completions Quota";
+    return compact
+      ? isZh
+        ? "补全额度"
+        : "Completions"
+      : isZh
+        ? "代码补全额度"
+        : "Completions Quota";
   }
   if (bucket.window === "credits") {
-    return compact ? (isZh ? "Credits 剩余" : "Credits") : isZh ? "账户 Credits 剩余" : "Account Credits";
+    return compact
+      ? isZh
+        ? "Credits 剩余"
+        : "Credits"
+      : isZh
+        ? "账户 Credits 剩余"
+        : "Account Credits";
   }
   if (bucket.window === "opus-7d") {
     return compact ? "Opus 7d" : isZh ? "Opus 每周额度" : "Opus Weekly";
@@ -309,7 +330,9 @@ export function OfficialQuotaBars({
           className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-[11.5px] font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-50"
         >
           <RefreshCw className={`h-3.5 w-3.5 ${loading ? "animate-spin" : ""}`} />
-          <span>{loading ? t("quotaOfficialLoading") : (queryBtnLabel ?? t("quotaOfficialQueryBtn"))}</span>
+          <span>
+            {loading ? t("quotaOfficialLoading") : (queryBtnLabel ?? t("quotaOfficialQueryBtn"))}
+          </span>
         </button>
       </div>
     );

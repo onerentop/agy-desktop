@@ -130,7 +130,11 @@ describe("ACP Registry & Security Validation", () => {
     const toolsRoot = createTempDir("acp-reg-tools-");
     const binRel = process.platform === "win32" ? "demo-acp.cmd" : "demo-acp";
     const binFile = path.join(srcDir, binRel);
-    fs.writeFileSync(binFile, process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n", "utf8");
+    fs.writeFileSync(
+      binFile,
+      process.platform === "win32" ? "@echo off\r\n" : "#!/bin/sh\n",
+      "utf8",
+    );
 
     const archivePath = path.join(srcDir, "bundle.tar.gz");
     execFileSync("tar", ["-czf", archivePath, "-C", srcDir, binRel], { windowsHide: true });
@@ -423,7 +427,11 @@ rl.on("line", (line) => {
     });
 
     try {
-      const started = await rtAgent.attachSession({ sessionId: "s-agent", cwd: workDir, callbacks });
+      const started = await rtAgent.attachSession({
+        sessionId: "s-agent",
+        cwd: workDir,
+        callbacks,
+      });
       expect(started.acpSessionId).toBe("acp-s-1");
       await rtAgent.deleteSession();
     } finally {
@@ -485,10 +493,10 @@ rl.on("line", (line) => {
     expect(methods[1]?.env).toEqual({ MY_FLAG: "yes" });
 
     // Strips `acp`, `--acp`, `--stdio` when combining with method.args
-    const opencodeInv = buildTerminalAuthInvocation(
-      { command: "opencode", args: ["acp"] },
-      ["auth", "login"],
-    );
+    const opencodeInv = buildTerminalAuthInvocation({ command: "opencode", args: ["acp"] }, [
+      "auth",
+      "login",
+    ]);
     expect(opencodeInv?.args).toEqual(["auth", "login"]);
     const copilotInv = buildTerminalAuthInvocation(
       { command: "copilot", args: ["--acp", "--stdio"] },

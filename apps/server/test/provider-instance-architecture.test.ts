@@ -43,7 +43,9 @@ vi.mock("@agy-desktop/antigravity-acp", async (importOriginal) => {
     fetchOfficialAcpRegistry: (...args: unknown[]) =>
       fetchOfficialAcpRegistryMock.getMockImplementation()
         ? fetchOfficialAcpRegistryMock(...args)
-        : actual.fetchOfficialAcpRegistry(...(args as Parameters<typeof actual.fetchOfficialAcpRegistry>)),
+        : actual.fetchOfficialAcpRegistry(
+            ...(args as Parameters<typeof actual.fetchOfficialAcpRegistry>),
+          ),
     installRegistryAgentPackage: (...args: unknown[]) =>
       installRegistryAgentPackageMock.getMockImplementation()
         ? installRegistryAgentPackageMock(...args)
@@ -279,7 +281,9 @@ describe("ProviderInstance architecture & AcpRuntimeCoordinator", () => {
         now + ACP_PROBE_SUCCESS_TTL_MS + 1,
       ),
     ).toBeNull();
-    expect(coordinator.getCachedEnrichment("claude-work", runtimeUpdatedCfg, now + 1000)).toBeNull();
+    expect(
+      coordinator.getCachedEnrichment("claude-work", runtimeUpdatedCfg, now + 1000),
+    ).toBeNull();
 
     // Provisional TTL (30s) for single-model responses
     coordinator.setCachedEnrichment(
@@ -299,7 +303,11 @@ describe("ProviderInstance architecture & AcpRuntimeCoordinator", () => {
       now,
     );
     expect(
-      coordinator.getCachedEnrichment("claude-work", baseCfg, now + ACP_PROBE_PROVISIONAL_TTL_MS + 1),
+      coordinator.getCachedEnrichment(
+        "claude-work",
+        baseCfg,
+        now + ACP_PROBE_PROVISIONAL_TTL_MS + 1,
+      ),
     ).toBeNull();
 
     // Stale revision write is rejected after invalidateInstance
@@ -403,9 +411,9 @@ describe("ProviderInstance architecture & AcpRuntimeCoordinator", () => {
 
     expect(isConfiguredProviderInstance({ id: "antigravity", builtin: true })).toBe(true);
     expect(isConfiguredProviderInstance({ id: "codex", builtin: true })).toBe(false);
-    expect(
-      isConfiguredProviderInstance({ id: "codex", builtin: true }, new Set(["codex"])),
-    ).toBe(true);
+    expect(isConfiguredProviderInstance({ id: "codex", builtin: true }, new Set(["codex"]))).toBe(
+      true,
+    );
 
     const visible = filterVisibleProviderModels(
       [
@@ -570,10 +578,17 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
       ],
     });
 
-    const emittedStates: Array<{ phase: string; authUrl: string | null; acceptsAuthCode?: boolean }> = [];
+    const emittedStates: Array<{
+      phase: string;
+      authUrl: string | null;
+      acceptsAuthCode?: boolean;
+    }> = [];
     const origEmit = (bridge as unknown as { emitEvent: (ev: unknown) => void }).emitEvent;
     (bridge as unknown as { emitEvent: (ev: unknown) => void }).emitEvent = (ev) => {
-      const rec = ev as { type?: string; state?: { phase: string; authUrl: string | null; acceptsAuthCode?: boolean } };
+      const rec = ev as {
+        type?: string;
+        state?: { phase: string; authUrl: string | null; acceptsAuthCode?: boolean };
+      };
       if (rec?.type === "backend_auth_updated" && rec.state) {
         emittedStates.push({
           phase: rec.state.phase,
@@ -614,9 +629,11 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
     ) {
       await new Promise((r) => setTimeout(r, 40));
     }
-    expect(emittedStates.some((s) => s.authUrl === "https://claude.ai/oauth/authorize?client_id=test&state=123")).toBe(
-      true,
-    );
+    expect(
+      emittedStates.some(
+        (s) => s.authUrl === "https://claude.ai/oauth/authorize?client_id=test&state=123",
+      ),
+    ).toBe(true);
 
     const submitted = await bridge.submitBackendAuthCode({
       backendId: "claude-custom",
@@ -727,7 +744,8 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
       expect(resNative.status.kind).toBe("antigravity");
       expect(resNative.installedPath).toBe("C:\\Users\\demo\\AppData\\Local\\agy\\bin\\agy.EXE");
       expect(installRegistryAgentPackageMock).not.toHaveBeenCalled();
-      const savedAfterNative = (store.get("agentBackends") as AgentBackendConfig[] | undefined) ?? [];
+      const savedAfterNative =
+        (store.get("agentBackends") as AgentBackendConfig[] | undefined) ?? [];
       expect(savedAfterNative.some((b) => b.id === "antigravity-acp")).toBe(false);
 
       // Case 2: No native `agy` installed -> installs managed package and binds directly to builtin `antigravity`
@@ -749,7 +767,8 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
       expect(installRegistryAgentPackageMock).toHaveBeenCalledTimes(1);
       expect(resManaged.status.id).toBe("antigravity");
       expect(resManaged.status.kind).toBe("antigravity");
-      const savedAfterManaged = (store.get("agentBackends") as AgentBackendConfig[] | undefined) ?? [];
+      const savedAfterManaged =
+        (store.get("agentBackends") as AgentBackendConfig[] | undefined) ?? [];
       expect(savedAfterManaged.some((b) => b.id === "antigravity-acp")).toBe(false);
       const boundBuiltin = savedAfterManaged.find((b) => b.id === "antigravity");
       expect(boundBuiltin?.kind).toBe("antigravity");
@@ -838,7 +857,10 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
       expect(fetchClaudeOAuthQuotaMock).toHaveBeenCalledTimes(1);
 
       // Immediate second call hits 15m cache without calling Anthropic again
-      const secondFetch = await bridge.fetchOfficialQuota({ backendId: "claude-code", force: false });
+      const secondFetch = await bridge.fetchOfficialQuota({
+        backendId: "claude-code",
+        force: false,
+      });
       expect(secondFetch.ok).toBe(true);
       expect(secondFetch.cached).toBe(true);
       expect(fetchClaudeOAuthQuotaMock).toHaveBeenCalledTimes(1);
@@ -850,7 +872,9 @@ if (process.argv.includes("--cli") && process.argv.includes("auth") && process.a
       expect(claudeStatus.officialQuotaSource).toBe("claude-oauth");
       expect(claudeStatus.tierName).toBe("Claude Max 20x");
       expect(claudeStatus.officialQuota?.groups[0]?.buckets[0]?.remainingFraction).toBe(0.84);
-      const persisted = store.get("cachedBackendOfficialQuotas") as Record<string, unknown> | undefined;
+      const persisted = store.get("cachedBackendOfficialQuotas") as
+        | Record<string, unknown>
+        | undefined;
       expect(persisted?.["claude-code"]).toBeDefined();
 
       // 2. Cursor returns isolated local-only status without leaking Antigravity quota

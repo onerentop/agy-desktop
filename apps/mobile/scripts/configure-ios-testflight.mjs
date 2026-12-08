@@ -20,7 +20,8 @@ function parseArgs(argv) {
 }
 
 function printUsage() {
-  console.log(`
+  console.log(
+    `
 Usage:
   node apps/mobile/scripts/configure-ios-testflight.mjs [options]
 
@@ -40,7 +41,8 @@ Flags:
   --repo <owner/repo>                 Optional GitHub repo override (defaults to current git remote)
   --dry-run                           Validate files & list secrets to set without calling gh
   --help                              Show this help
-`.trim());
+`.trim(),
+  );
 }
 
 function inferKeyIdFromFilename(p8Path) {
@@ -148,7 +150,9 @@ function main() {
     console.log(`✓ Uploaded secret: ${name}`);
   }
   console.log("\nAll iOS TestFlight secrets configured. Trigger a signed TestFlight build with:");
-  console.log("  gh workflow run build-mobile.yml --ref master -f platform=ios -f ios_signing=signed -f upload_testflight=true");
+  console.log(
+    "  gh workflow run build-mobile.yml --ref master -f platform=ios -f ios_signing=signed -f upload_testflight=true",
+  );
 }
 
 try {

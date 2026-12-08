@@ -312,10 +312,7 @@ function quoteWinCmdToken(token: string): string {
   return token;
 }
 
-function isWhitelistedPackageRunArgs(
-  runner: WorkspaceCheckRunner | "gh",
-  args: string[],
-): boolean {
+function isWhitelistedPackageRunArgs(runner: WorkspaceCheckRunner | "gh", args: string[]): boolean {
   return (
     (runner === "pnpm" || runner === "npm" || runner === "yarn") &&
     args.length === 2 &&
@@ -586,7 +583,10 @@ export async function runWorkspaceChecks(
   const controller = new AbortController();
   activeCheckControllers.set(key, controller);
 
-  const timeoutMs = Math.max(5_000, Math.min(300_000, options?.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS));
+  const timeoutMs = Math.max(
+    5_000,
+    Math.min(300_000, options?.timeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS),
+  );
   const results: WorkspaceCheckRunItem[] = [];
 
   try {
@@ -598,7 +598,10 @@ export async function runWorkspaceChecks(
         maxOutputBytes: MAX_CHECK_OUTPUT_BYTES,
         signal: controller.signal,
       });
-      const combined = [exec.stdout, exec.stderr].filter(Boolean).join("\n").slice(0, MAX_CHECK_OUTPUT_BYTES);
+      const combined = [exec.stdout, exec.stderr]
+        .filter(Boolean)
+        .join("\n")
+        .slice(0, MAX_CHECK_OUTPUT_BYTES);
       const status: WorkspaceCheckRunItem["status"] = exec.timedOut
         ? "timeout"
         : exec.exitCode === 0 && !exec.aborted
@@ -612,7 +615,9 @@ export async function runWorkspaceChecks(
         status,
         exitCode: exec.exitCode,
         durationMs: exec.durationMs,
-        output: exec.timedOut ? `${combined}\n[Timed out after ${Math.round(timeoutMs / 1000)}s]`.trim() : combined,
+        output: exec.timedOut
+          ? `${combined}\n[Timed out after ${Math.round(timeoutMs / 1000)}s]`.trim()
+          : combined,
       });
     }
   } finally {
@@ -638,7 +643,11 @@ async function probeGhAuth(cwd: string): Promise<{ available: boolean; authentic
     return { available: true, authenticated: true };
   }
   const errLower = res.stderr.toLowerCase();
-  if (errLower.includes("enoent") || errLower.includes("not found") || errLower.includes("not recognized")) {
+  if (
+    errLower.includes("enoent") ||
+    errLower.includes("not found") ||
+    errLower.includes("not recognized")
+  ) {
     return { available: false, authenticated: false };
   }
   return { available: true, authenticated: false };
@@ -806,11 +815,7 @@ export async function createGitPullRequest(options: {
   }
   const body = (options.body ?? "").slice(0, 16_000);
   const safeBase = options.base?.trim() ? validateGitBranchNameStrict(options.base) : null;
-  const fallbackCompareUrl = deriveComparePrUrl(
-    options.originUrl,
-    options.currentBranch,
-    safeBase,
-  );
+  const fallbackCompareUrl = deriveComparePrUrl(options.originUrl, options.currentBranch, safeBase);
 
   const auth = await probeGhAuth(rootReal);
   if (!auth.available || !auth.authenticated) {

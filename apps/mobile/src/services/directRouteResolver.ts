@@ -79,7 +79,10 @@ export async function probeFastestDirectRoute(options: {
   const candidates = sanitizeDirectUrls(options.directUrls);
   if (candidates.length === 0) return null;
 
-  const timeoutMs = Math.max(300, Math.min(options.timeoutMs ?? DEFAULT_DIRECT_PROBE_TIMEOUT_MS, 4_000));
+  const timeoutMs = Math.max(
+    300,
+    Math.min(options.timeoutMs ?? DEFAULT_DIRECT_PROBE_TIMEOUT_MS, 4_000),
+  );
   const expectedDeviceId = options.expectedDeviceId?.trim() || null;
 
   return new Promise<DirectRouteMatch | null>((resolve) => {

@@ -77,9 +77,7 @@ export function ComputerUseInlineBar({ sessionId }: Props) {
   }, [setComputerPolicy]);
 
   const activeGrant = computerPolicy?.activeGrant ?? null;
-  const grantBoundToOther = Boolean(
-    activeGrant?.sessionId && activeGrant.sessionId !== sessionId,
-  );
+  const grantBoundToOther = Boolean(activeGrant?.sessionId && activeGrant.sessionId !== sessionId);
   const isGrantActive = Boolean(
     computerPolicy?.enabled &&
       activeGrant &&

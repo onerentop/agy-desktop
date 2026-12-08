@@ -275,7 +275,9 @@ export class RelayTunnelClient {
       throw new Error("请输入用户名和密码");
     }
 
-    const endpoint = input.register ? `${relayUrl}/relay/auth/register` : `${relayUrl}/relay/auth/login`;
+    const endpoint = input.register
+      ? `${relayUrl}/relay/auth/register`
+      : `${relayUrl}/relay/auth/login`;
     let response: Response;
     try {
       response = await proxyFetch(endpoint, {
@@ -324,7 +326,10 @@ export class RelayTunnelClient {
     this.clearReconnectTimer();
     this.lastError = null;
 
-    if (this.ws && (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)) {
+    if (
+      this.ws &&
+      (this.ws.readyState === WebSocket.OPEN || this.ws.readyState === WebSocket.CONNECTING)
+    ) {
       return this.getStatus();
     }
 
@@ -516,9 +521,7 @@ export class RelayTunnelClient {
     let rawPath = String(msg.path ?? "/api/status");
     let body = typeof msg.body === "string" ? msg.body : undefined;
     let incomingHeaders =
-      msg.headers && typeof msg.headers === "object"
-        ? (msg.headers as Record<string, string>)
-        : {};
+      msg.headers && typeof msg.headers === "object" ? (msg.headers as Record<string, string>) : {};
 
     const safeSend = (payload: Record<string, unknown>) => {
       if (socket.readyState === WebSocket.OPEN) {

@@ -30,8 +30,8 @@ import {
   deriveUniqueInstanceId,
   FEATURED_ACP_PROVIDERS,
   type FeaturedProviderPreset,
-  parseArgsInput,
   PROVIDER_ACCENT_OPTIONS,
+  parseArgsInput,
 } from "./providerPresets.ts";
 
 type WizardSourceTab = "featured" | "registry" | "local";
@@ -111,7 +111,10 @@ export function AddProviderInstanceDialog({
     () => backends.filter((b) => isConfiguredProviderInstance(b, persistedIds)),
     [backends, persistedIds],
   );
-  const allExistingIds = useMemo(() => new Set(configuredBackends.map((b) => b.id)), [configuredBackends]);
+  const allExistingIds = useMemo(
+    () => new Set(configuredBackends.map((b) => b.id)),
+    [configuredBackends],
+  );
   const builtinAntigravity = useMemo(
     () => backends.find((b) => b.id === "antigravity" || b.kind === "antigravity") ?? null,
     [backends],
@@ -544,7 +547,10 @@ export function AddProviderInstanceDialog({
                                         instanceId: "antigravity",
                                       });
                                       if (!res.ok) {
-                                        showToast(res.error ?? "安装至内置 Antigravity 失败", "error");
+                                        showToast(
+                                          res.error ?? "安装至内置 Antigravity 失败",
+                                          "error",
+                                        );
                                         return;
                                       }
                                       showToast("已安装并绑定到内置 Antigravity 实例", "success");

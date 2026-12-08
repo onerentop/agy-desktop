@@ -124,9 +124,5 @@ function getSnapshot(): number {
  * When no active subscribers exist, the underlying timer is completely stopped.
  */
 export function useSharedSecondClock(enabled: boolean): number {
-  return useSyncExternalStore(
-    enabled ? subscribe : subscribeNoop,
-    getSnapshot,
-    getSnapshot,
-  );
+  return useSyncExternalStore(enabled ? subscribe : subscribeNoop, getSnapshot, getSnapshot);
 }

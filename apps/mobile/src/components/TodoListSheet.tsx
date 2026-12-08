@@ -215,13 +215,7 @@ export function TodoListSheet({ open, todos, onClose }: TodoListSheetProps) {
                         {prio.label}优先级
                       </span>
                       <span className="text-[var(--text-muted)]">
-                        {isDone
-                          ? "已完成"
-                          : isRunning
-                            ? "进行中"
-                            : isCancelled
-                              ? "已取消"
-                              : "待办"}
+                        {isDone ? "已完成" : isRunning ? "进行中" : isCancelled ? "已取消" : "待办"}
                       </span>
                     </div>
                   </div>

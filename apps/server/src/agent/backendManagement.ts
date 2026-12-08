@@ -893,12 +893,12 @@ export class BackendManagementService {
     const hasConversationHistory =
       Array.isArray(priorBlocks) &&
       priorBlocks.some(
-      (b) =>
-        (b.role === "user" || b.role === "assistant") &&
-        b.kind === "text" &&
-        typeof b.payload?.text === "string" &&
-        b.payload.text.trim().length > 0,
-    );
+        (b) =>
+          (b.role === "user" || b.role === "assistant") &&
+          b.kind === "text" &&
+          typeof b.payload?.text === "string" &&
+          b.payload.text.trim().length > 0,
+      );
 
     if (hasConversationHistory) {
       this.ctx.pendingBackendHandoffBySession.set(sessionId, {

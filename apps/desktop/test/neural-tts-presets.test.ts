@@ -15,7 +15,10 @@ import {
   resolveEdgeShortVoiceName,
   VoiceService,
 } from "../../server/src/voiceService.ts";
-import { getVoiceSampleText, shouldUseNeuralTtsVoice } from "../../web/src/features/voice/ttsPlayer.ts";
+import {
+  getVoiceSampleText,
+  shouldUseNeuralTtsVoice,
+} from "../../web/src/features/voice/ttsPlayer.ts";
 
 describe("Preset Neural TTS Voices & VoiceService.synthesizeSpeech", () => {
   it("exposes 12 unique preset neural voices including Mandarin, dialects, Cantonese, Taiwan, and English", () => {
@@ -59,7 +62,9 @@ describe("Preset Neural TTS Voices & VoiceService.synthesizeSpeech", () => {
     expect(getVoiceSampleText("edge:en-US-AriaNeural", "中文", "English sample")).toBe(
       "English sample",
     );
-    expect(getVoiceSampleText("edge:zh-CN-liaoning-XiaobeiNeural", "中文", "EN")).toContain("东北话");
+    expect(getVoiceSampleText("edge:zh-CN-liaoning-XiaobeiNeural", "中文", "EN")).toContain(
+      "东北话",
+    );
     expect(getVoiceSampleText("edge:zh-HK-HiuMaanNeural", "中文", "EN")).toContain("廣東話");
   });
 
@@ -83,7 +88,9 @@ describe("Preset Neural TTS Voices & VoiceService.synthesizeSpeech", () => {
     expect(first.ok).toBe(true);
     expect(first.mimeType).toBe("audio/mpeg");
     expect(first.voiceId).toBe("edge:zh-CN-YunxiNeural");
-    expect(first.audioBase64).toBe(Buffer.from([0xff, 0xf3, 0x64, 0xc4, 0x01, 0x02]).toString("base64"));
+    expect(first.audioBase64).toBe(
+      Buffer.from([0xff, 0xf3, 0x64, 0xc4, 0x01, 0x02]).toString("base64"),
+    );
     expect(synthSpy).toHaveBeenCalledTimes(1);
     expect(synthSpy).toHaveBeenCalledWith({
       text: "你好，我是云希",

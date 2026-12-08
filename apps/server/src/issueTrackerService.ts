@@ -22,7 +22,9 @@ export function sanitizeExternalIssueText(raw: string, maxChars = MAX_ISSUE_BODY
   return cleaned;
 }
 
-export function buildIssueBranchSlug(issue: Pick<TrackedIssueItem, "key" | "number" | "title">): string {
+export function buildIssueBranchSlug(
+  issue: Pick<TrackedIssueItem, "key" | "number" | "title">,
+): string {
   const idPart = (issue.number ? String(issue.number) : issue.key)
     .toLowerCase()
     .replace(/[^a-z0-9-]+/g, "-")
@@ -71,7 +73,10 @@ export function buildIssueBootstrapPrompt(issue: TrackedIssueItem): string {
   return lines.join("\n");
 }
 
-function runGh(args: string[], cwd: string): Promise<{ ok: boolean; stdout: string; stderr: string }> {
+function runGh(
+  args: string[],
+  cwd: string,
+): Promise<{ ok: boolean; stdout: string; stderr: string }> {
   return new Promise((resolve) => {
     execFile(
       "gh",
@@ -240,7 +245,12 @@ export class IssueTrackerService {
     error?: string;
   }> {
     if (!input.projectPath.trim()) {
-      return { provider: "github", items: [], configured: false, error: "当前会话未绑定本地 Git 仓库" };
+      return {
+        provider: "github",
+        items: [],
+        configured: false,
+        error: "当前会话未绑定本地 Git 仓库",
+      };
     }
     const args = [
       "issue",
@@ -281,10 +291,7 @@ export class IssueTrackerService {
     }
   }
 
-  private async listLinearIssues(input: {
-    limit: number;
-    search?: string;
-  }): Promise<{
+  private async listLinearIssues(input: { limit: number; search?: string }): Promise<{
     provider: "linear";
     items: TrackedIssueItem[];
     configured: boolean;
@@ -367,8 +374,7 @@ export class IssueTrackerService {
         const creatorObj = node.creator as { name?: unknown } | null | undefined;
         const assigneeObj = node.assignee as { name?: unknown } | null | undefined;
         const labelsObj = node.labels as { nodes?: Array<{ name?: unknown }> } | null | undefined;
-        const assigneeName =
-          typeof assigneeObj?.name === "string" ? assigneeObj.name.trim() : "";
+        const assigneeName = typeof assigneeObj?.name === "string" ? assigneeObj.name.trim() : "";
         return {
           provider: "linear",
           id: String(node.id ?? ""),

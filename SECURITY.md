@@ -4,10 +4,10 @@
 
 AGY Desktop is currently in active pre-1.0 development. Security fixes are applied to the latest `master` branch and published in upcoming releases.
 
-| Version | Supported |
-| --- | --- |
-| `master` / latest `0.1.x` | Yes |
-| Older snapshots | No |
+| Version                   | Supported |
+| ------------------------- | --------- |
+| `master` / latest `0.1.x` | Yes       |
+| Older snapshots           | No        |
 
 ## Reporting a Vulnerability
 

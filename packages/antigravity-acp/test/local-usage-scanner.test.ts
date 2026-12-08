@@ -44,7 +44,9 @@ describe("parseTranscriptUsageLine", () => {
     });
 
     expect(parseTranscriptUsageLine("not json")).toBeNull();
-    expect(parseTranscriptUsageLine(JSON.stringify({ created_at: "2026-11-30T10:00:00Z" }))).toBeNull();
+    expect(
+      parseTranscriptUsageLine(JSON.stringify({ created_at: "2026-11-30T10:00:00Z" })),
+    ).toBeNull();
   });
 });
 
@@ -381,7 +383,12 @@ describe("resolveSupplementaryModelId", () => {
     expect(resolveSupplementaryModelId("default", dbModels)).toBeNull();
     expect(resolveSupplementaryModelId("claude-opus-5-5-high", dbModels)).toBeNull();
     expect(
-      resolveSupplementaryModelId("gemini-4-hydrogen-tiered-high", dbModels, "conv-orphan", sessionMap),
+      resolveSupplementaryModelId(
+        "gemini-4-hydrogen-tiered-high",
+        dbModels,
+        "conv-orphan",
+        sessionMap,
+      ),
     ).toBeNull();
   });
 });
@@ -578,9 +585,8 @@ describe("same-day cutoff, orchestrator attribution, ghost-row prevention, and m
     expect(opus?.estimatedCostUsd).toBeCloseTo(16.5, 4);
     // Hydrogen 100K input ($0.01) + 10K output ($0.004) + 7K cached ($0.000175) = $0.014175
     expect(ideTiered?.estimatedCostUsd).toBeCloseTo(0.014175, 5);
-    expect(estimateUsageCostUsd("claude-sonnet-5-5-medium", 1_000_000, 1_000_000, 0, 1_000_000)).toBeCloseTo(
-      18.3,
-      4,
-    );
+    expect(
+      estimateUsageCostUsd("claude-sonnet-5-5-medium", 1_000_000, 1_000_000, 0, 1_000_000),
+    ).toBeCloseTo(18.3, 4);
   });
 });

@@ -1,8 +1,8 @@
 import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import { isWithinRoot } from "./securityPolicy.ts";
 import { killProcessTree } from "./processTree.ts";
+import { isWithinRoot } from "./securityPolicy.ts";
 import { computeFileSha256, isTrustedWorkspaceScript } from "./workspaceTrustService.ts";
 
 export interface WorktreeSetupConfig {

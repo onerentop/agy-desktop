@@ -4,7 +4,6 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { RustHostClient } from "../../server/src/hostClient.ts";
 import { assertTrustedIpcSender } from "../../server/src/ipc.ts";
-import { getDefaultAppRendererIndexFileUrl } from "../electron/main/security.ts";
 import {
   doesHookMatch,
   getLifecycleHooksSnapshot,
@@ -18,6 +17,7 @@ import {
 } from "../../server/src/lifecycleHooksService.ts";
 import { deriveSuggestedPermissionRule } from "../../web/src/features/approvals/permissionRuleDraft.ts";
 import { SECURITY_PRESET_PACKS } from "../../web/src/features/settings/securityRulePresets.ts";
+import { getDefaultAppRendererIndexFileUrl } from "../electron/main/security.ts";
 
 const tempDirs: string[] = [];
 
@@ -118,7 +118,7 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
           id: "guard-env",
           event: "PreToolUse",
           matcher: "^read",
-          command: "node -e \"process.exit(0)\"",
+          command: 'node -e "process.exit(0)"',
           timeoutMs: 5000,
           enabled: true,
           failClosed: true,
@@ -187,9 +187,9 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
     const trustStorePath = path.join(userDataDir, "trusted-workspace-scripts.json");
 
     // 1. Path segment traversal guard
-    expect(() =>
-      resolveSafeHooksPathWithinRoot(allowedProjectDir, ["..", "escape.json"]),
-    ).toThrow(/Invalid relative hooks path segment/i);
+    expect(() => resolveSafeHooksPathWithinRoot(allowedProjectDir, ["..", "escape.json"])).toThrow(
+      /Invalid relative hooks path segment/i,
+    );
 
     // 2. Reject project writes outside registered workspace roots
     expect(() =>
@@ -462,7 +462,10 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
       );
     } else {
       const origLstat = fs.lstatSync;
-      const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((p: fs.PathLike, opts?: unknown) => {
+      const spy = vi.spyOn(fs, "lstatSync").mockImplementation(((
+        p: fs.PathLike,
+        opts?: unknown,
+      ) => {
         if (path.resolve(String(p)) === path.resolve(hooksFile)) {
           return {
             isSymbolicLink: () => true,
@@ -572,12 +575,32 @@ describe("P0-1 Declarative Permission Rules & Lifecycle Hooks Security", () => {
           rawInput,
         });
 
-      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm -r test && git status" })).decision).toBe("allow");
-      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm -r test && git push origin master" })).decision).toBe("ask");
-      expect((await evalCase("execute", "run_command", { CommandLine: "pnpm test && rm -rf /tmp/x" })).decision).toBe("deny");
-      expect((await evalCase("execute", "run_command", { CommandLine: "Remove-Item -Recurse -Force ./dist" })).decision).toBe("deny");
+      expect(
+        (await evalCase("execute", "run_command", { CommandLine: "pnpm -r test && git status" }))
+          .decision,
+      ).toBe("allow");
+      expect(
+        (
+          await evalCase("execute", "run_command", {
+            CommandLine: "pnpm -r test && git push origin master",
+          })
+        ).decision,
+      ).toBe("ask");
+      expect(
+        (await evalCase("execute", "run_command", { CommandLine: "pnpm test && rm -rf /tmp/x" }))
+          .decision,
+      ).toBe("deny");
+      expect(
+        (
+          await evalCase("execute", "run_command", {
+            CommandLine: "Remove-Item -Recurse -Force ./dist",
+          })
+        ).decision,
+      ).toBe("deny");
       expect((await evalCase("read", "read_file", { Path: ".env.local" })).decision).toBe("deny");
-      expect((await evalCase("edit", "edit_file", { TargetFile: "src/index.ts" })).decision).toBe("allow");
+      expect((await evalCase("edit", "edit_file", { TargetFile: "src/index.ts" })).decision).toBe(
+        "allow",
+      );
     } finally {
       await host.stop();
     }

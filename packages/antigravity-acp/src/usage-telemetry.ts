@@ -18,7 +18,10 @@ function clampNonNegInt(value: number): number {
   return Math.trunc(value);
 }
 
-function readOptionalNumber(obj: Record<string, unknown> | undefined, keys: readonly string[]): number | undefined {
+function readOptionalNumber(
+  obj: Record<string, unknown> | undefined,
+  keys: readonly string[],
+): number | undefined {
   if (!obj) return undefined;
   for (const key of keys) {
     const val = obj[key];
@@ -188,10 +191,7 @@ export class UsageLedgerNormalizer {
     }
   }
 
-  private applyCumulativeDelta(
-    key: keyof typeof this.counters,
-    rawCumulative: number,
-  ): number {
+  private applyCumulativeDelta(key: keyof typeof this.counters, rawCumulative: number): number {
     const curr = clampNonNegInt(rawCumulative);
     const state = this.counters[key];
     if (curr < state.lastSeen) {
@@ -223,8 +223,7 @@ export class UsageLedgerNormalizer {
       hasExplicitCumulativeKeys;
 
     const rawInput =
-      readOptionalNumber(meta, ["cumulativeInputTokens", "sessionInputTokens", "inputTokens"]) ??
-      0;
+      readOptionalNumber(meta, ["cumulativeInputTokens", "sessionInputTokens", "inputTokens"]) ?? 0;
     const rawOutput =
       readOptionalNumber(meta, ["cumulativeOutputTokens", "sessionOutputTokens", "outputTokens"]) ??
       0;

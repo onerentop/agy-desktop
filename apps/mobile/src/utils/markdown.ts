@@ -55,11 +55,7 @@ const INLINE_TOKEN_RE =
  * Supports nested inline formatting inside bold/italic spans and renders `file://` local path
  * links as clean inline code labels instead of exposing raw desktop filesystem paths.
  */
-export function parseMarkdownInline(
-  text: string,
-  prefix = "in",
-  depth = 0,
-): MarkdownInlineNode[] {
+export function parseMarkdownInline(text: string, prefix = "in", depth = 0): MarkdownInlineNode[] {
   if (!text) return [];
   const nodes: MarkdownInlineNode[] = [];
   let cursor = 0;

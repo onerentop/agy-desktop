@@ -328,10 +328,7 @@ export function acceptWebSocketUpgrade(
     return null;
   }
 
-  const accept = crypto
-    .createHash("sha1")
-    .update(`${key}${WS_MAGIC_GUID}`)
-    .digest("base64");
+  const accept = crypto.createHash("sha1").update(`${key}${WS_MAGIC_GUID}`).digest("base64");
 
   socket.write(
     [

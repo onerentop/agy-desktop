@@ -147,7 +147,10 @@ export function NewSessionModal({
       setTitle("");
       setUseWorktree(false);
       setWorktreeBranch("");
-      showToast(useWorktree && canEnableWorktree ? "已创建 Worktree 隔离会话" : "已创建新会话", "success");
+      showToast(
+        useWorktree && canEnableWorktree ? "已创建 Worktree 隔离会话" : "已创建新会话",
+        "success",
+      );
       onCreated();
       onClose();
     } catch (err) {

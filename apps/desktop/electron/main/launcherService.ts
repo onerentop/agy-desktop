@@ -104,9 +104,7 @@ export class LauncherService {
     });
 
     const devUrl = process.env.ELECTRON_RENDERER_URL;
-    const rendererIndexFileUrl = pathToFileURL(
-      path.join(__dirname, "../renderer/index.html"),
-    ).href;
+    const rendererIndexFileUrl = pathToFileURL(path.join(__dirname, "../renderer/index.html")).href;
     win.webContents.setWindowOpenHandler(({ url }) => {
       if (/^(https?:|mailto:)/i.test(url)) {
         void shell.openExternal(url);

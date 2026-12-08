@@ -117,7 +117,9 @@ export function QuotaPopover() {
 
   const selectableBackends = useMemo(() => {
     const configured = backends.filter(
-      (b) => b.enabled && (b.id === "antigravity" || isConfiguredProviderInstance(b, persistedBackendIds)),
+      (b) =>
+        b.enabled &&
+        (b.id === "antigravity" || isConfiguredProviderInstance(b, persistedBackendIds)),
     );
     const ordered = [...configured].sort((a, b) => {
       if (a.id === "antigravity") return -1;
@@ -206,12 +208,7 @@ export function QuotaPopover() {
   const viewedIsUnauth =
     viewedQuota?.state === "unauthenticated" ||
     (viewedIsAgy && viewedQuota === null && authStatus !== null && !authStatus.authenticated);
-  const viewedHeaderBadge = getShortPillBadge(
-    viewedBackendId,
-    viewedBackendStatus,
-    viewedQuota,
-    t,
-  );
+  const viewedHeaderBadge = getShortPillBadge(viewedBackendId, viewedBackendStatus, viewedQuota, t);
 
   const handleFetchOfficialQuota = async (opts?: {
     force?: boolean;
@@ -252,8 +249,7 @@ export function QuotaPopover() {
     const targetQuota = getQuotaFor(targetId);
     const isAgy = targetId === "antigravity";
     const isClaudeSource = targetQuota?.officialQuotaSource === "claude-oauth";
-    const canOfficial =
-      targetQuota?.supportsOfficialQuota ?? (isAgy ? !pillIsUnauth : false);
+    const canOfficial = targetQuota?.supportsOfficialQuota ?? (isAgy ? !pillIsUnauth : false);
     if (!canOfficial) return;
     const snap = targetQuota?.officialQuota ?? null;
     const freshWindow = isAgy

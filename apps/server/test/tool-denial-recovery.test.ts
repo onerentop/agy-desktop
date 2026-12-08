@@ -1,9 +1,6 @@
 import { AppConfigSchema, type Session, type TranscriptBlock } from "@agy-desktop/shared";
 import { describe, expect, it, vi } from "vitest";
-import {
-  buildToolFailureRecoveryPrompt,
-  MAX_TURN_AUTO_RECOVERIES,
-} from "../src/agentBridge.ts";
+import { buildToolFailureRecoveryPrompt, MAX_TURN_AUTO_RECOVERIES } from "../src/agentBridge.ts";
 import { SessionOrchestrationMcpService } from "../src/sessionOrchestrationMcp.ts";
 
 function makeSession(overrides: Partial<Session> & { id: string }): Session {
@@ -97,9 +94,7 @@ describe("tool denial & empty-reply auto-recovery", () => {
     const prompt = buildToolFailureRecoveryPrompt({
       policyDeniedTools: [],
       userDeniedTools: [],
-      failedTools: [
-        { toolTitle: "run_command", output: "Tool execution was canceled" },
-      ],
+      failedTools: [{ toolTitle: "run_command", output: "Tool execution was canceled" }],
       isPlanTurn: false,
       isWorkerSession: true,
       locale: "zh-CN",

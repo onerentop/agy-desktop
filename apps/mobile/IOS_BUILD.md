@@ -12,11 +12,11 @@
 
 工作流 [build-mobile.yml](../../.github/workflows/build-mobile.yml) 支持 **3 种签名模式**（默认 `ios_signing=auto` 自动探测）：
 
-| 模式 | 所需条件 | 产物与能力 |
-| --- | --- | --- |
-| **自动云端签名（推荐，无需 Mac）** | `APPLE_TEAM_ID` + App Store Connect API Key（`.p8`） | Xcode Cloud Signing 自动拉取分布证书与描述文件，导出 `AGY-Remote-ios-signed.ipa` 并上传 TestFlight |
-| **手动证书签名** | `.p12` 分布证书 + `.mobileprovision` 描述文件（+ `.p8` 上传 TestFlight） | 自动解析 Profile 中的 Team ID、Profile 名称与 Bundle ID 离线签名并上传 TestFlight |
-| **无签名回退** | 未配置 Apple Secrets 或选 `ios_signing=unsigned` | 输出 `AGY-Remote-ios-unsigned.ipa`（供 AltStore / Sideloadly / TrollStore 安装） |
+| 模式                               | 所需条件                                                                 | 产物与能力                                                                                         |
+| ---------------------------------- | ------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------- |
+| **自动云端签名（推荐，无需 Mac）** | `APPLE_TEAM_ID` + App Store Connect API Key（`.p8`）                     | Xcode Cloud Signing 自动拉取分布证书与描述文件，导出 `AGY-Remote-ios-signed.ipa` 并上传 TestFlight |
+| **手动证书签名**                   | `.p12` 分布证书 + `.mobileprovision` 描述文件（+ `.p8` 上传 TestFlight） | 自动解析 Profile 中的 Team ID、Profile 名称与 Bundle ID 离线签名并上传 TestFlight                  |
+| **无签名回退**                     | 未配置 Apple Secrets 或选 `ios_signing=unsigned`                         | 输出 `AGY-Remote-ios-unsigned.ipa`（供 AltStore / Sideloadly / TrollStore 安装）                   |
 
 ### 第 1 步：在 Apple Developer / App Store Connect 准备 3 项信息
 
@@ -63,6 +63,7 @@ node apps/mobile/scripts/configure-ios-testflight.mjs \
 ### 第 3 步：触发打包并上传 TestFlight
 
 - **手动触发（网页或命令行）**：
+
   ```bash
   gh workflow run build-mobile.yml --ref master \
     -f platform=ios \
@@ -70,9 +71,11 @@ node apps/mobile/scripts/configure-ios-testflight.mjs \
     -f upload_testflight=true
   ```
 - **打标签自动发版（同时发布 GitHub Release + 上传 TestFlight）**：
+
   ```bash
   git tag mobile-v0.1.0 && git push origin mobile-v0.1.0
   ```
+
   - `CFBundleShortVersionString` 自动取自 `mobile-vX.Y.Z` 标签（手动触发时取自 `apps/mobile/package.json` 的 `version`）。
   - `CFBundleVersion`（Build Number）自动递增使用 `github.run_number`（也可在手动触发时通过 `ios_build_number` 覆盖）。
   - 上传完成后约 5–10 分钟，App Store Connect 处理完毕即可在 iPhone 的 **TestFlight** App 中直接安装体验。

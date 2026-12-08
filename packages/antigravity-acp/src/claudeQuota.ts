@@ -97,7 +97,8 @@ function extractOAuthRecordFromJson(rawText: string): {
         ? parsed.claudeAiOauth
         : parsed
     ) as RawClaudeOAuthRecord;
-    const accessToken = typeof candidate.accessToken === "string" ? candidate.accessToken.trim() : "";
+    const accessToken =
+      typeof candidate.accessToken === "string" ? candidate.accessToken.trim() : "";
     if (!accessToken) return null;
     let expiresAt: number | null = null;
     if (typeof candidate.expiresAt === "number" && Number.isFinite(candidate.expiresAt)) {
@@ -156,7 +157,8 @@ export async function resolveClaudeOAuthCredentials(
     ? baseEnv.ANTHROPIC_API_KEY?.trim() || baseEnv.ANTHROPIC_AUTH_TOKEN?.trim()
     : undefined;
   const configuredBaseUrl =
-    cfgEnv.ANTHROPIC_BASE_URL?.trim() || (!isShadow ? baseEnv.ANTHROPIC_BASE_URL?.trim() : undefined);
+    cfgEnv.ANTHROPIC_BASE_URL?.trim() ||
+    (!isShadow ? baseEnv.ANTHROPIC_BASE_URL?.trim() : undefined);
 
   if (configuredApiKey || inheritedApiKey || isCustomAnthropicBaseUrl(configuredBaseUrl)) {
     const isCustomGateway = isCustomAnthropicBaseUrl(configuredBaseUrl);
@@ -196,7 +198,9 @@ export async function resolveClaudeOAuthCredentials(
       : path.join(path.resolve(root), safeShadowSlug(backendConfig.id));
   } else {
     const explicitConfigDir = cfgEnv.CLAUDE_CONFIG_DIR?.trim() || baseEnv.CLAUDE_CONFIG_DIR?.trim();
-    claudeConfigDir = explicitConfigDir ? path.resolve(explicitConfigDir) : path.join(homeDir, ".claude");
+    claudeConfigDir = explicitConfigDir
+      ? path.resolve(explicitConfigDir)
+      : path.join(homeDir, ".claude");
   }
 
   const candidateFiles = [
@@ -218,7 +222,8 @@ export async function resolveClaudeOAuthCredentials(
           mode: "oauth-expired",
           credentialSource: path.basename(filePath),
           subscriptionType: record.subscriptionType,
-          notice: "检测到本地 Claude OAuth 令牌已过期，请先发起一次对话或重新登录 Claude Code 以刷新凭据。",
+          notice:
+            "检测到本地 Claude OAuth 令牌已过期，请先发起一次对话或重新登录 Claude Code 以刷新凭据。",
         };
       }
       return {
@@ -468,7 +473,10 @@ export async function fetchClaudeOAuthQuota(options: {
   }
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? CLAUDE_QUOTA_FETCH_TIMEOUT_MS);
+  const timer = setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? CLAUDE_QUOTA_FETCH_TIMEOUT_MS,
+  );
   try {
     const res = await fetchFn(CLAUDE_OAUTH_USAGE_URL, {
       method: "GET",

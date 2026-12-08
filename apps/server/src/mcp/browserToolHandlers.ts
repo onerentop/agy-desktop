@@ -1,5 +1,5 @@
-import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { DesktopPreviewBrowserControllerPort as PreviewBrowserController } from "../desktopHostPorts.ts";
+import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RemoteSshService } from "../remoteSshService.ts";
 import type { ScreenshotHistoryWindow } from "../screenshotHistoryWindow.ts";
 import type { SessionOrchestrationMcpService } from "../sessionOrchestrationMcp.ts";

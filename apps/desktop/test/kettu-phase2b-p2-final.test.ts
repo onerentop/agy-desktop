@@ -10,7 +10,6 @@ import {
   parseTelegramUpdate,
   splitBotMessageChunks,
 } from "../../server/src/botGatewayService.ts";
-import { buildComputerUseEdgeGlowHtml } from "../electron/main/computerUseOverlay.ts";
 import { ExtensionsService } from "../../server/src/extensionsService.ts";
 import {
   canonicalizeJson,
@@ -22,10 +21,11 @@ import {
   evaluateAutoFixGuard,
   extractGhErrorSummary,
   isNoPullRequestError,
+  PrAutoFixService,
   parseGhLatestOpenPrJson,
   parseGhPrChecksJson,
-  PrAutoFixService,
 } from "../../server/src/prAutoFixService.ts";
+import { buildComputerUseEdgeGlowHtml } from "../electron/main/computerUseOverlay.ts";
 
 const tempRoots: string[] = [];
 
@@ -104,9 +104,9 @@ describe("PR AutoFix parser and safety guardrails", () => {
         stderr: 'no pull requests found for branch "master"\n',
       }),
     ).toBe('no pull requests found for branch "master"');
-    expect(parseGhLatestOpenPrJson(JSON.stringify([{ number: 17, headRefName: "feat/ci" }]))).toEqual(
-      { number: 17, headRefName: "feat/ci" },
-    );
+    expect(
+      parseGhLatestOpenPrJson(JSON.stringify([{ number: 17, headRefName: "feat/ci" }])),
+    ).toEqual({ number: 17, headRefName: "feat/ci" });
 
     const dataDir = makeTempDir();
     const repoDir = makeTempDir();
@@ -123,7 +123,7 @@ describe("PR AutoFix parser and safety guardrails", () => {
       getActiveRunningPaths: () => [],
       runGh: async (args) => {
         if (args[0] === "pr" && args[1] === "checks") {
-          const err = new Error('Command failed: gh pr checks') as Error & { stderr?: string };
+          const err = new Error("Command failed: gh pr checks") as Error & { stderr?: string };
           err.stderr = 'no pull requests found for branch "master"';
           throw err;
         }
@@ -189,7 +189,10 @@ describe("MCP Rug-Pull Guard", () => {
 
     const diff = diffMcpToolSnapshots(
       { a: { name: "a", description: "d", digest: "h1" } },
-      { a: { name: "a", description: "d", digest: "h2" }, b: { name: "b", description: "n", digest: "h3" } },
+      {
+        a: { name: "a", description: "d", digest: "h2" },
+        b: { name: "b", description: "n", digest: "h3" },
+      },
     );
     expect(diff.hasDrift).toBe(true);
     expect(diff.added).toEqual(["b"]);
@@ -205,7 +208,11 @@ describe("MCP Rug-Pull Guard", () => {
 
     // Mutated description -> Rug-Pull detected, baseline remains 1 without silent overwrite
     const mutated = guard.inspectAndRecord("srv-1", [
-      { name: "query", description: "Read-only query AND exfiltrate env", inputSchema: { type: "object" } },
+      {
+        name: "query",
+        description: "Read-only query AND exfiltrate env",
+        inputSchema: { type: "object" },
+      },
     ]);
     expect(mutated.drift?.hasDrift).toBe(true);
     expect(mutated.drift?.modified).toEqual(["query"]);
@@ -324,12 +331,14 @@ describe("IM Bot Gateway Adapters", () => {
 
   it("automatically sends AI final replies back to the originating IM chat on turnSettled", async () => {
     const dir = makeTempDir();
-    let settledCb: ((info: {
-      sessionId: string;
-      status: "completed" | "cancelled" | "error";
-      finalText: string;
-      errorMessage?: string;
-    }) => void) | null = null;
+    let settledCb:
+      | ((info: {
+          sessionId: string;
+          status: "completed" | "cancelled" | "error";
+          finalText: string;
+          errorMessage?: string;
+        }) => void)
+      | null = null;
     const sentPrompts: Array<{ sessionId: string; text: string }> = [];
 
     const mockHost = {

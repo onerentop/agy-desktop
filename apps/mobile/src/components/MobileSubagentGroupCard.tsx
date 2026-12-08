@@ -22,8 +22,8 @@ import {
   computeDelegationFlowLayout,
   expandDelegationTools,
   formatDurationCompact,
-  mergeTimeIntervalsMs,
   type MobileToolEntry,
+  mergeTimeIntervalsMs,
   parseMobileDelegation,
   resolveEffectiveSubagentStatus,
   type TopologyNodeStatus,
@@ -331,12 +331,7 @@ export function MobileSubagentGroupCard({
 
   const assignedByToolId = useMemo(
     () =>
-      assignChildSessionsToDelegations(
-        expandedTools,
-        sessions,
-        activeSessionId,
-        runningSessionIds,
-      ),
+      assignChildSessionsToDelegations(expandedTools, sessions, activeSessionId, runningSessionIds),
     [expandedTools, sessions, activeSessionId, runningSessionIds],
   );
 
@@ -430,8 +425,7 @@ export function MobileSubagentGroupCard({
             (childSession && childSession.updatedAt > childSession.createdAt
               ? childSession.updatedAt
               : null));
-      const itemDurMs =
-        start && end && end > start ? end - start : (parsed.durationMs ?? 0);
+      const itemDurMs = start && end && end > start ? end - start : (parsed.durationMs ?? 0);
       if (start && end && end > start) {
         intervals.push([start, end]);
       } else {
@@ -597,7 +591,11 @@ export function MobileSubagentGroupCard({
             onClick={() => setOpen((v) => !v)}
             className="rounded p-1 text-[var(--text-muted)] enabled:active:scale-[0.96]"
           >
-            {open ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
+            {open ? (
+              <ChevronDown className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronRight className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       </div>

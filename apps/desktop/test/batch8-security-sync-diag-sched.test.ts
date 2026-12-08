@@ -39,6 +39,7 @@ import {
   resolveInsideDir,
   resolveWindowsExecutableFromPath,
 } from "../../server/src/extensionsService.ts";
+import { McpRugPullGuard } from "../../server/src/mcpRugPullGuard.ts";
 import { checkConcurrencyBudget } from "../../server/src/orchestratorService.ts";
 import {
   assertSafeS3EndpointUrl,
@@ -50,7 +51,6 @@ import {
   signS3Request,
   testS3Connection,
 } from "../../server/src/s3SigV4.ts";
-import { McpRugPullGuard } from "../../server/src/mcpRugPullGuard.ts";
 import { VaultSyncService } from "../../server/src/vaultSyncService.ts";
 import {
   createZipBuffer,
@@ -284,7 +284,14 @@ describe("Batch 8 — Data Directory Safe Relocation (B8-DATA-1)", () => {
     fs.writeFileSync(convFile, "CONVERSATION-STATE", "utf8");
 
     // 1. Legacy nested profile stub -> should be deleted
-    const nestedFile = path.join(baseDir, "profiles", "default", "profiles", "default", "dummy.txt");
+    const nestedFile = path.join(
+      baseDir,
+      "profiles",
+      "default",
+      "profiles",
+      "default",
+      "dummy.txt",
+    );
     fs.mkdirSync(path.dirname(nestedFile), { recursive: true });
     fs.writeFileSync(nestedFile, "nested-remnant", "utf8");
 
@@ -302,7 +309,13 @@ describe("Batch 8 — Data Directory Safe Relocation (B8-DATA-1)", () => {
 
     // 3. Active protected session -> steps/ must NOT be removed even if old
     const activeConvDir = path.join(acpDir, "brain", "conv-active");
-    const activeStepsFile = path.join(activeConvDir, ".system_generated", "steps", "1", "output.txt");
+    const activeStepsFile = path.join(
+      activeConvDir,
+      ".system_generated",
+      "steps",
+      "1",
+      "output.txt",
+    );
     fs.mkdirSync(path.dirname(activeStepsFile), { recursive: true });
     fs.writeFileSync(activeStepsFile, "active-step", "utf8");
     fs.utimesSync(activeStepsFile, oldDate, oldDate);
@@ -630,14 +643,20 @@ describe("Security hardening — S3 SigV4, VaultSyncService & ExtensionsService"
     );
     await expect(assertSafeS3EndpointUrl("https://10.0.0.5/bucket")).rejects.toThrow(/blocked/i);
     await expect(assertSafeS3EndpointUrl("https://100.64.0.1/bucket")).rejects.toThrow(/blocked/i);
-    await expect(assertSafeS3EndpointUrl("https://localhost/bucket")).rejects.toThrow(/not allowed/i);
+    await expect(assertSafeS3EndpointUrl("https://localhost/bucket")).rejects.toThrow(
+      /not allowed/i,
+    );
     const pinnedPublic = await assertSafeS3EndpointUrl("https://1.1.1.1/bucket");
     expect(pinnedPublic.pinnedAddress).toBe("1.1.1.1");
     expect(pinnedPublic.pinnedFamily).toBe(4);
 
     // Local mock S3 server (with allowInsecure=true) verifies redirect blocking & response size limits
-    let mode: "redirect302" | "redirect307" | "redirect301" | "oversizedHeader" | "oversizedStream" =
-      "redirect302";
+    let mode:
+      | "redirect302"
+      | "redirect307"
+      | "redirect301"
+      | "oversizedHeader"
+      | "oversizedStream" = "redirect302";
     const mockS3 = http.createServer((_req, res) => {
       if (mode === "redirect302") {
         res.writeHead(302, { location: "http://169.254.169.254/" });

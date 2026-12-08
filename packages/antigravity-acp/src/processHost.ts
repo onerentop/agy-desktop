@@ -629,10 +629,7 @@ export class AcpProcessHost {
     return false;
   }
 
-  async listSessions(params?: {
-    cwd?: string;
-    cursor?: string;
-  }): Promise<{
+  async listSessions(params?: { cwd?: string; cursor?: string }): Promise<{
     sessions: Array<{
       sessionId: string;
       title: string | null;

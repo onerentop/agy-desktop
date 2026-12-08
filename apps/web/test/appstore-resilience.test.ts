@@ -1027,7 +1027,17 @@ describe("appStore resilience & cleanup", () => {
     await useAppStore.getState().deleteSession("s1");
 
     // Resolve stale in-flight responses after s1 deletion
-    resolveTodos([{ id: "t1", sessionId: "s1", content: "stale", status: "pending", priority: "low", createdAt: 1, updatedAt: 1 }]);
+    resolveTodos([
+      {
+        id: "t1",
+        sessionId: "s1",
+        content: "stale",
+        status: "pending",
+        priority: "low",
+        createdAt: 1,
+        updatedAt: 1,
+      },
+    ]);
     resolveSideChat({ ok: true, answer: "stale answer" });
     await Promise.all([todosP, sideChatP]);
 

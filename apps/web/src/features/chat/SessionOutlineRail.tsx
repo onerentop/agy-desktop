@@ -3,8 +3,8 @@ import { Check, Copy } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { stripProtocolMarkers } from "../../lib/protocolMarkers.ts";
-import { parseDelegatedWakeupMessage } from "./SubagentChatCard.tsx";
 import { parsePeerWakeupMessage } from "./PeerWakeupCard.tsx";
+import { parseDelegatedWakeupMessage } from "./SubagentChatCard.tsx";
 
 export interface SessionOutlineItem {
   blockId: string;

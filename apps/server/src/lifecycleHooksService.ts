@@ -395,7 +395,8 @@ function readHooksFromJsonFile(filePath: string, includeDisabled = false): Lifec
       valid.push({
         id: typeof item.id === "string" && item.id.trim() ? item.id.trim() : undefined,
         event: item.event,
-        matcher: typeof item.matcher === "string" && item.matcher.trim() ? item.matcher.trim() : undefined,
+        matcher:
+          typeof item.matcher === "string" && item.matcher.trim() ? item.matcher.trim() : undefined,
         command: item.command.trim(),
         timeoutMs:
           typeof item.timeoutMs === "number" && Number.isFinite(item.timeoutMs)
@@ -519,7 +520,12 @@ export function trustProjectLifecycleHooks(options: {
   if (!fs.existsSync(targetPath) || fs.lstatSync(targetPath).isSymbolicLink()) {
     throw new Error(`Project hooks file not found: ${targetPath}`);
   }
-  const entry = trustWorkspaceScript(projReal, ".agy/hooks.json", targetPath, options.trustStorePath);
+  const entry = trustWorkspaceScript(
+    projReal,
+    ".agy/hooks.json",
+    targetPath,
+    options.trustStorePath,
+  );
   const snapshot = getLifecycleHooksSnapshot({
     userDataDir: options.userDataDir,
     projectPath: projReal,
@@ -571,9 +577,7 @@ export function loadLifecycleHooks(
     if (options?.allowLegacyHomeHooks === true) {
       const legacyGlobal = path.join(os.homedir(), ".agents", "hooks.json");
       if (!primaryGlobal || path.resolve(primaryGlobal) !== path.resolve(legacyGlobal)) {
-        const seen = new Set(
-          rules.map((r) => `${r.event}::${r.matcher ?? ""}::${r.command}`),
-        );
+        const seen = new Set(rules.map((r) => `${r.event}::${r.matcher ?? ""}::${r.command}`));
         for (const r of readHooksFromJsonFile(legacyGlobal)) {
           const key = `${r.event}::${r.matcher ?? ""}::${r.command}`;
           if (!seen.has(key)) {
@@ -627,7 +631,9 @@ export function doesHookMatch(rule: LifecycleHookRule, payload: LifecycleHookPay
     .slice(0, MAX_HOOK_MATCH_TARGET_LENGTH);
   const safety = isSafeHookMatcherRegex(rawMatcher);
   if (!safety.ok) {
-    return target.toLowerCase().includes(rawMatcher.slice(0, MAX_HOOK_MATCHER_LENGTH).toLowerCase());
+    return target
+      .toLowerCase()
+      .includes(rawMatcher.slice(0, MAX_HOOK_MATCHER_LENGTH).toLowerCase());
   }
   try {
     const rx = new RegExp(rawMatcher, "i");

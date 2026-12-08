@@ -1,9 +1,9 @@
 import {
-  parseAskOptionLabel,
   type PendingAskRequest,
   type PendingPermissionRequest,
   type PermissionMode,
   type PlanApproval,
+  parseAskOptionLabel,
 } from "@agy-desktop/shared";
 import {
   ArrowUpRight,
@@ -117,7 +117,9 @@ export function PermissionApprovalCard({
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span>需要权限确认</span>
             </span>
-            <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${riskClass}`}>
+            <span
+              className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${riskClass}`}
+            >
               {riskLabel}
             </span>
             <span className="rounded-md border border-[var(--border-hairline)] bg-[var(--bg-surface)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]">
@@ -329,7 +331,10 @@ export function AskApprovalCard({
     setSubmitting(true);
     try {
       await onRespond(request.requestId, payload);
-      showToast(payload.optionIds.length === 0 && !payload.customAnswer ? "已跳过提问" : "已提交回复", "success");
+      showToast(
+        payload.optionIds.length === 0 && !payload.customAnswer ? "已跳过提问" : "已提交回复",
+        "success",
+      );
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
       setSubmitting(false);

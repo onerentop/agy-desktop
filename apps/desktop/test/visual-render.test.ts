@@ -19,14 +19,18 @@ import {
   selectMcpToolsForSession,
 } from "../../server/src/builtInBrowserMcp.ts";
 import { LanWebUiServer } from "../../server/src/lanWebUiServer.ts";
-import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import { buildEffectivePrompt } from "../../server/src/promptContext.ts";
 import { VisualRenderStore } from "../../server/src/visualRenderStore.ts";
 import {
   partitionLiveVisualRenders,
   projectTranscriptSegments,
 } from "../../web/src/features/chat/turnProcessModel.ts";
-import { buildGenUiSrcDoc, enforceHtmlCsp, GENUI_SANDBOX_CSP } from "../../web/src/lib/genUiUtils.ts";
+import {
+  buildGenUiSrcDoc,
+  enforceHtmlCsp,
+  GENUI_SANDBOX_CSP,
+} from "../../web/src/lib/genUiUtils.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 
 // Valid 1x1 transparent PNG
 const SAMPLE_PNG_BASE64 =

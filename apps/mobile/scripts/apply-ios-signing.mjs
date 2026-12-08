@@ -18,7 +18,10 @@ function upsertBuildSetting(block, key, value) {
   const linePattern = new RegExp(`^([ \\t]*)(?:"?${escapedKey}"?)\\s*=\\s*[^;]*;\\r?$`, "m");
 
   if (value === null || value === undefined || value === "") {
-    return block.replace(new RegExp(`^[ \\t]*(?:"?${escapedKey}"?)\\s*=\\s*[^;]*;\\r?\\n?`, "gm"), "");
+    return block.replace(
+      new RegExp(`^[ \\t]*(?:"?${escapedKey}"?)\\s*=\\s*[^;]*;\\r?\\n?`, "gm"),
+      "",
+    );
   }
 
   const formatted = `${keyToken} = ${quotePbxValue(String(value))};`;
@@ -26,10 +29,7 @@ function upsertBuildSetting(block, key, value) {
     return block.replace(linePattern, `$1${formatted}`);
   }
 
-  return block.replace(
-    /(buildSettings\s*=\s*\{\r?\n)/,
-    `$1\t\t\t\t${formatted}\n`,
-  );
+  return block.replace(/(buildSettings\s*=\s*\{\r?\n)/, `$1\t\t\t\t${formatted}\n`);
 }
 
 function patchConfigBlock(pbxproj, configId, mutator) {

@@ -114,9 +114,7 @@ export function deriveLiveActivitySnapshot(
 
   const totalApprovals =
     input.pendingApprovalCount ||
-    input.approvals.permissions.length +
-      input.approvals.asks.length +
-      input.approvals.plans.length;
+    input.approvals.permissions.length + input.approvals.asks.length + input.approvals.plans.length;
 
   if (totalApprovals > 0) {
     const firstPerm = input.approvals.permissions[0];

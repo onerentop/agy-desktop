@@ -43,7 +43,9 @@ export function StorageSection() {
   const load = useCallback(async (force = false) => {
     setLoading(true);
     try {
-      const res = await window.agyDesktop.storage.getInfo(force ? { force: true } : undefined).catch(() => null);
+      const res = await window.agyDesktop.storage
+        .getInfo(force ? { force: true } : undefined)
+        .catch(() => null);
       if (mountedRef.current) {
         setInfo(res);
       }
@@ -192,9 +194,7 @@ export function StorageSection() {
       <div className="flex flex-col gap-2.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--ds-tile)] p-4 text-xs">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="min-w-0 flex-1">
-            <div className="font-medium text-[var(--text-primary)]">
-              {t("storageCleanupTitle")}
-            </div>
+            <div className="font-medium text-[var(--text-primary)]">{t("storageCleanupTitle")}</div>
             <p className="mt-0.5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
               {t("storageCleanupDesc")}
             </p>

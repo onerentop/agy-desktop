@@ -1,1 +1,1 @@
-export { parseAskOptionLabel, type ParsedAskOptionLabel } from "@agy-desktop/shared";
+export { type ParsedAskOptionLabel, parseAskOptionLabel } from "@agy-desktop/shared";

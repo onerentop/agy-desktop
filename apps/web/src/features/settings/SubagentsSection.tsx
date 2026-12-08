@@ -310,11 +310,7 @@ export function SubagentsSection({ compact = false }: { compact?: boolean }) {
         });
         const nextModelObj = availableModels.find((m) => m.id === nextModel) ?? nextModel;
         if (isCloudOrchestratorModel(nextModelObj) && editing.thoughtLevel) {
-          await window.agyDesktop.subagents.setThoughtLevel(
-            editing.id,
-            null,
-            effectiveProjectPath,
-          );
+          await window.agyDesktop.subagents.setThoughtLevel(editing.id, null, effectiveProjectPath);
         }
       }
       setEditing(null);

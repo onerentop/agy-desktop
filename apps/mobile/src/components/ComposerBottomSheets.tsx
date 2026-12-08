@@ -129,7 +129,9 @@ export function AttachmentPickerSheet({
             <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-warning-soft)] text-[var(--status-warning-fg)]">
               <FileText className="h-5 w-5" />
             </span>
-            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">代码/文件</span>
+            <span className="text-[12.5px] font-semibold text-[var(--text-primary)]">
+              代码/文件
+            </span>
           </button>
         </div>
 
@@ -356,8 +358,12 @@ export function ModelPickerSheet({
   );
 
   const orchComboOptions = useMemo(() => {
-    const opts: Array<{ key: string; modelId: string; thoughtLevel: string | null; label: string }> =
-      [];
+    const opts: Array<{
+      key: string;
+      modelId: string;
+      thoughtLevel: string | null;
+      label: string;
+    }> = [];
     for (const m of models) {
       if (isAnyOrchestratorModel(m)) continue;
       const efforts = getSupportedEffortsForModel(m, cliModelLabels);
@@ -423,9 +429,7 @@ export function ModelPickerSheet({
         <div className="hairline-b flex items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
             <SlidersHorizontal className="h-4 w-4 text-[var(--accent-brand)]" />
-            <span className="text-[15px] font-bold text-[var(--text-primary)]">
-              模型与思考深度
-            </span>
+            <span className="text-[15px] font-bold text-[var(--text-primary)]">模型与思考深度</span>
           </div>
           <button
             type="button"
@@ -536,7 +540,9 @@ export function ModelPickerSheet({
             </div>
           ) : isCloudOrch ? (
             <div className="space-y-2 rounded-[12px] border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[11.5px] leading-relaxed text-[var(--text-muted)]">
-              <p>云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。</p>
+              <p>
+                云端自动编排模型由 Antigravity 服务端自动调度路由与思考深度，无需单独配置思考等级。
+              </p>
               {supportsCustomOrchestrator ? (
                 <button
                   type="button"

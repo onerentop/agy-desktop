@@ -522,9 +522,9 @@ rl.on("line", (line) => {
     expect(() => validateBackendCommand("//evil-host/share/acp")).toThrow(/UNC/);
     expect(() => validateBackendCommand("acp\n--evil")).toThrow(/控制字符/);
     expect(() => resolveCommandInPath("\\\\evil-host\\share\\acp.exe")).toThrow(/UNC/);
-    expect(() =>
-      buildGenericAcpEnv({ extraEnv: { NODE_OPTIONS: "--require=./evil.js" } }),
-    ).toThrow(/受限环境变量/);
+    expect(() => buildGenericAcpEnv({ extraEnv: { NODE_OPTIONS: "--require=./evil.js" } })).toThrow(
+      /受限环境变量/,
+    );
     expect(() =>
       resolveBackendSpawnSpec({
         id: "bad-unc",
@@ -712,7 +712,9 @@ rl.on("line", (line) => {
     expect(first.runtime).not.toBe(second.runtime);
     expect(first.runtime.isRunning).toBe(true);
     expect(second.runtime.isRunning).toBe(true);
-    expect(events.some((e) => e.type === "runtime_status" && e.sessionId === "desktop-sess-1")).toBe(true);
+    expect(
+      events.some((e) => e.type === "runtime_status" && e.sessionId === "desktop-sess-1"),
+    ).toBe(true);
 
     await pool.closeSessionSlotsByPrefix("desktop-sess-1::orch::");
     expect(first.runtime.isRunning).toBe(true);
@@ -901,7 +903,12 @@ rl.on("line", (line) => {
       backendKind: "cursor",
       mcpServers: [
         { name: "stdio-ok", transport: "stdio", command: "node", args: ["-v"], enabled: true },
-        { name: "http-blocked", transport: "http", url: "http://127.0.0.1:9999/mcp", enabled: true },
+        {
+          name: "http-blocked",
+          transport: "http",
+          url: "http://127.0.0.1:9999/mcp",
+          enabled: true,
+        },
       ],
       spawnOverride: { command: process.execPath, args: [mockScript], env: {} },
       binaryPath: process.execPath,
@@ -950,12 +957,10 @@ rl.on("line", (line) => {
       "utf8",
     );
 
-    expect(
-      resolveCommandInPath("npx", { pathEnv: spacedBinDir, platform: "win32" }),
-    ).toBe(cmdShimPath);
-    expect(
-      resolveCommandInPath(posixShimPath, { platform: "win32" }),
-    ).toBe(cmdShimPath);
+    expect(resolveCommandInPath("npx", { pathEnv: spacedBinDir, platform: "win32" })).toBe(
+      cmdShimPath,
+    );
+    expect(resolveCommandInPath(posixShimPath, { platform: "win32" })).toBe(cmdShimPath);
 
     // Extensionless POSIX-only binary with no .cmd/.exe sibling must NOT match on win32
     const posixOnlyPath = path.join(spacedBinDir, "only-posix-shim");

@@ -166,21 +166,15 @@ describe("P0-2 Git Delivery Loop, Merge Readiness Checks & Security", () => {
       stripRemoteUrlCredentials("https://alice:ghp_secretToken@github.com/acme/demo.git"),
     ).toBe("https://github.com/acme/demo.git");
 
-    expect(
-      deriveComparePrUrl("git@github.com:acme/demo.git", "feat/delivery", "main"),
-    ).toBe("https://github.com/acme/demo/compare/main...feat%2Fdelivery?expand=1");
+    expect(deriveComparePrUrl("git@github.com:acme/demo.git", "feat/delivery", "main")).toBe(
+      "https://github.com/acme/demo/compare/main...feat%2Fdelivery?expand=1",
+    );
 
     expect(
-      deriveComparePrUrl(
-        "https://user:token@github.com/acme/demo.git",
-        "feat/safe",
-        null,
-      ),
+      deriveComparePrUrl("https://user:token@github.com/acme/demo.git", "feat/safe", null),
     ).toBe("https://github.com/acme/demo/compare/feat%2Fsafe?expand=1");
 
-    expect(
-      deriveComparePrUrl("git@gitlab.com:group/sub/project.git", "fix/bug", "develop"),
-    ).toBe(
+    expect(deriveComparePrUrl("git@gitlab.com:group/sub/project.git", "fix/bug", "develop")).toBe(
       "https://gitlab.com/group/sub/project/-/merge_requests/new?merge_request%5Bsource_branch%5D=fix%2Fbug&merge_request%5Btarget_branch%5D=develop",
     );
 
@@ -220,7 +214,9 @@ describe("P0-2 Git Delivery Loop, Merge Readiness Checks & Security", () => {
         state: "OPEN",
         isDraft: false,
         checks: [{ name: "CI / test", status: "COMPLETED", conclusion: "FAILURE" }],
-        feedback: [{ author: "reviewer1", body: "Please add unit tests", state: "CHANGES_REQUESTED" }],
+        feedback: [
+          { author: "reviewer1", body: "Please add unit tests", state: "CHANGES_REQUESTED" },
+        ],
       },
     });
     expect(prPrompt).toContain("#42");
@@ -307,9 +303,7 @@ describe("P0-2 Git Delivery Loop, Merge Readiness Checks & Security", () => {
     expect(() => assertAllowedWorkspaceRoot(repo, [])).toThrow(
       /outside registered workspace roots/i,
     );
-    expect(() => detectWorkspaceChecks(repo, [])).toThrow(
-      /outside registered workspace roots/i,
-    );
+    expect(() => detectWorkspaceChecks(repo, [])).toThrow(/outside registered workspace roots/i);
 
     // 2. Windows runner resolution: JS entrypoint without node.exe injects ELECTRON_RUN_AS_NODE=1
     const fakeBinJsOnly = makeTempDir("agy-win-bin-js-");

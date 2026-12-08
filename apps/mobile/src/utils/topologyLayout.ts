@@ -196,7 +196,8 @@ export function expandDelegationTools(tools: MobileToolEntry[]): MobileToolEntry
     }
 
     const inheritedInput: Record<string, unknown> = {};
-    if (typeof rawIn.permissionMode === "string") inheritedInput.permissionMode = rawIn.permissionMode;
+    if (typeof rawIn.permissionMode === "string")
+      inheritedInput.permissionMode = rawIn.permissionMode;
     if (typeof rawIn.isolation === "string") inheritedInput.isolation = rawIn.isolation;
     if (typeof rawIn.mode === "string") inheritedInput.mode = rawIn.mode;
 
@@ -249,8 +250,7 @@ export function parseMobileDelegation(tool: MobileToolEntry): ParsedMobileDelega
     null;
   const subagentSlug = rawSlug ? rawSlug.trim().toLowerCase() : null;
 
-  const subagentName =
-    (typeof outObj?.subagentName === "string" && outObj.subagentName) || null;
+  const subagentName = (typeof outObj?.subagentName === "string" && outObj.subagentName) || null;
 
   const role =
     (typeof outObj?.role === "string" && outObj.role) ||
@@ -372,7 +372,10 @@ export function assignChildSessionsToDelegations(
     }
   }
 
-  const result = new Map<string, { parsed: ParsedMobileDelegation; childSession: Session | null }>();
+  const result = new Map<
+    string,
+    { parsed: ParsedMobileDelegation; childSession: Session | null }
+  >();
   const consumedIds = new Set<string>();
 
   for (const entry of parsedEntries) {
@@ -662,8 +665,7 @@ export function buildSessionFamilyTree(params: {
       visited.delete(kid.id);
       children.push(childNode);
       descendantCount += 1 + childNode.descendantCount;
-      runningDescendantCount +=
-        (isSessionRunning(kid) ? 1 : 0) + childNode.runningDescendantCount;
+      runningDescendantCount += (isSessionRunning(kid) ? 1 : 0) + childNode.runningDescendantCount;
       pendingApprovalDescendantCount +=
         (pendingApprovalCountBySession[kid.id] ?? 0) + childNode.pendingApprovalDescendantCount;
     }

@@ -184,9 +184,7 @@ export function MobileSessionForestGraph({
                   }`}
                 >
                   <div className="flex items-center gap-1.5">
-                    <span
-                      className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(status)}`}
-                    />
+                    <span className={`h-2 w-2 shrink-0 rounded-full ${statusDotClass(status)}`} />
                     <span className="min-w-0 flex-1 truncate text-[12px] font-semibold text-[var(--text-primary)]">
                       {s.title}
                     </span>

@@ -37,11 +37,7 @@ export function PromptCachePill({
 
   const lastTurnEndedAt = telemetry?.lastTurnEndedAt ?? fallbackEndedAt;
   const ttlMs = resolvePromptCacheTtlMs(modelId);
-  const shouldTick = Boolean(
-    !isRunning &&
-      lastTurnEndedAt &&
-      lastTurnEndedAt + ttlMs > Date.now(),
-  );
+  const shouldTick = Boolean(!isRunning && lastTurnEndedAt && lastTurnEndedAt + ttlMs > Date.now());
   const nowMs = useSharedSecondClock(shouldTick);
 
   if (!shouldTick) {
@@ -62,9 +58,7 @@ export function PromptCachePill({
   }
 
   const cachedTokensText =
-    status.cachedReadTokens > 0
-      ? formatCompactTokens(status.cachedReadTokens)
-      : null;
+    status.cachedReadTokens > 0 ? formatCompactTokens(status.cachedReadTokens) : null;
 
   const tooltip = isZh
     ? `Prompt Cache 热期倒计时 ${status.formatted}${

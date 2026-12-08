@@ -213,7 +213,9 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
     expect(sseBody).toContain("turn_completed");
 
     // Reusing single-use ticket MUST be rejected with 401
-    const replaySse = await fetch(`${proxyBaseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`);
+    const replaySse = await fetch(
+      `${proxyBaseUrl}/api/events?ticket=${encodeURIComponent(ticket)}`,
+    );
     expect(replaySse.status).toBe(401);
 
     // 7b. Preview proxy through Relay tunnel via single-use ?ticket= (no Authorization header)
@@ -228,7 +230,9 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
       `${proxyBaseUrl}/api/preview/proxy/5173/hello?ticket=${encodeURIComponent(previewTicket)}`,
     );
     expect(previewProxyRes.status).toBe(200);
-    expect(await previewProxyRes.text()).toContain("Relay Preview OK: /api/preview/proxy/5173/hello");
+    expect(await previewProxyRes.text()).toContain(
+      "Relay Preview OK: /api/preview/proxy/5173/hello",
+    );
 
     // Reusing the same preview ticket MUST return 401
     const replayPreviewRes = await fetch(
@@ -383,7 +387,12 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
     };
 
     // 1. Multi-chunk reassembly without O(N^2) loss
-    const sock1 = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    const sock1 = new Duplex({
+      read() {},
+      write(_c, _e, cb) {
+        cb();
+      },
+    });
     const ws1 = new SimpleWebSocket(sock1);
     const messages: string[] = [];
     ws1.on("message", (m: string) => messages.push(m));
@@ -396,7 +405,12 @@ describe("AGY Relay End-to-End Tunnel (Auth, Tenant Isolation, HTTP & SSE)", () 
     ws1.close();
 
     // 2. Nested fragmented data frame MUST close with 1002
-    const sock2 = new Duplex({ read() {}, write(_c, _e, cb) { cb(); } });
+    const sock2 = new Duplex({
+      read() {},
+      write(_c, _e, cb) {
+        cb();
+      },
+    });
     const ws2 = new SimpleWebSocket(sock2);
     let closeCode = 0;
     ws2.on("close", (code: number) => {

@@ -8,13 +8,13 @@ import {
   ORCHESTRATOR_EXIT_PLAN_TOOL_NAME,
   selectMcpToolsForSession,
 } from "../../server/src/builtInBrowserMcp.ts";
-import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 import {
   buildEffectivePrompt,
   hasStrictOutputConstraint,
   isTrivialQuickPrompt,
 } from "../../server/src/promptContext.ts";
 import { McpSessionTokenRegistry } from "../../server/src/sessionOrchestrationMcp.ts";
+import type { PreviewBrowserController } from "../electron/main/previewView.ts";
 
 describe("speed optimization helpers", () => {
   const servers: BuiltInBrowserMcpServer[] = [];

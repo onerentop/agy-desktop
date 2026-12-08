@@ -9,9 +9,7 @@ const PLAINTEXT_MAGIC = Buffer.from("AGYSEC1:RAW:", "ascii");
 export interface AsyncSafeStorageAdapter {
   isAsyncEncryptionAvailable: () => Promise<boolean>;
   encryptStringAsync: (plainText: string) => Promise<Buffer>;
-  decryptStringAsync: (
-    encrypted: Buffer,
-  ) => Promise<{ result: string; shouldReEncrypt?: boolean }>;
+  decryptStringAsync: (encrypted: Buffer) => Promise<{ result: string; shouldReEncrypt?: boolean }>;
 }
 
 const DEFAULT_ELECTRON_ASYNC_STORAGE: AsyncSafeStorageAdapter = {
@@ -269,10 +267,7 @@ export class SecretStore {
     this.cacheByFile.set(cacheKey, value);
     if (legacyKey) this.cacheByFile.delete(legacyKey);
     this.bumpVersion(cacheKey);
-    writeRestrictedFileAtomic(
-      file,
-      Buffer.concat([PLAINTEXT_MAGIC, Buffer.from(value, "utf8")]),
-    );
+    writeRestrictedFileAtomic(file, Buffer.concat([PLAINTEXT_MAGIC, Buffer.from(value, "utf8")]));
     if (legacy) {
       try {
         fs.rmSync(legacy, { force: true });
@@ -325,7 +320,8 @@ export class SecretStore {
     if (!legacy) return null;
     const legacyKey = normalizeCacheKey(legacy);
     const cachedLegacy = this.cacheByFile.get(legacyKey);
-    const legacyVal = cachedLegacy !== undefined ? cachedLegacy : this.readPlaintextFileSync(legacy);
+    const legacyVal =
+      cachedLegacy !== undefined ? cachedLegacy : this.readPlaintextFileSync(legacy);
     if (legacyVal !== null) {
       try {
         this.set(name, legacyVal, { preserveWhitespace: true });

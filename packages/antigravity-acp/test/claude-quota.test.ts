@@ -86,9 +86,9 @@ describe("Claude Code OAuth 5h/7d quota adapter", () => {
     if (shadowRes.mode === "oauth") {
       expect(shadowRes.accessToken).toBe("oauth-token-shadow-123");
       expect(shadowRes.subscriptionType).toBe("max");
-      expect(formatClaudeSubscriptionTierName(shadowRes.subscriptionType, shadowRes.rateLimitTier)).toBe(
-        "Claude Max 20x",
-      );
+      expect(
+        formatClaudeSubscriptionTierName(shadowRes.subscriptionType, shadowRes.rateLimitTier),
+      ).toBe("Claude Max 20x");
     }
 
     // 3. Expired OAuth token
@@ -216,7 +216,8 @@ describe("Claude Code OAuth 5h/7d quota adapter", () => {
     // HTTP 401 signals authExpired
     const res401 = await fetchClaudeOAuthQuota({
       accessToken: "tok-bad",
-      fetchImpl: (async () => new Response("unauthorized", { status: 401 })) as unknown as typeof fetch,
+      fetchImpl: (async () =>
+        new Response("unauthorized", { status: 401 })) as unknown as typeof fetch,
     });
     expect(res401.ok).toBe(false);
     expect(res401.authExpired).toBe(true);

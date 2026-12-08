@@ -319,11 +319,9 @@ export class VisualRenderStore {
       sourceDir,
     );
 
-    const title =
-      (typeof input.title === "string" && input.title.trim() ? input.title.trim() : "Visual Reply").slice(
-        0,
-        120,
-      );
+    const title = (
+      typeof input.title === "string" && input.title.trim() ? input.title.trim() : "Visual Reply"
+    ).slice(0, 120);
     const height = clampVisualRenderHeight(input.height);
     const createdAt = Date.now();
     const visualId = `vis_${crypto.randomBytes(12).toString("hex")}`;

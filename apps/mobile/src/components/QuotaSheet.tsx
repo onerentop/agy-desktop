@@ -116,7 +116,8 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
             ) : null}
           </div>
           <div className="mt-0.5 truncate text-[11px] text-[var(--text-muted)]">
-            {data?.summary || (quota.loading ? "正在从桌面端获取最新额度…" : "点击右侧刷新获取官方剩余配额")}
+            {data?.summary ||
+              (quota.loading ? "正在从桌面端获取最新额度…" : "点击右侧刷新获取官方剩余配额")}
           </div>
         </div>
         <button
@@ -217,9 +218,7 @@ export function QuotaSummaryPanel({ compact = false }: { compact?: boolean }) {
               <div className="mt-0.5 font-mono text-[13px] font-bold tabular-nums text-[var(--text-primary)]">
                 {formatCompactTokens((win?.inputTokens ?? 0) + (win?.outputTokens ?? 0))}
               </div>
-              <div className="text-[10px] text-[var(--text-muted)]">
-                {win?.turns ?? 0} 轮对话
-              </div>
+              <div className="text-[10px] text-[var(--text-muted)]">{win?.turns ?? 0} 轮对话</div>
             </div>
           ))}
         </div>
@@ -267,9 +266,7 @@ export function QuotaSheet({ open, onClose }: { open: boolean; onClose: () => vo
         <div className="hairline-b flex items-center justify-between px-4 py-3">
           <div className="flex items-center gap-2">
             <Gauge className="h-4 w-4 text-[var(--accent-brand)]" />
-            <span className="text-[15px] font-bold text-[var(--text-primary)]">
-              模型剩余额度
-            </span>
+            <span className="text-[15px] font-bold text-[var(--text-primary)]">模型剩余额度</span>
           </div>
           <button
             type="button"

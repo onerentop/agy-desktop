@@ -1,7 +1,4 @@
-import type {
-  PendingPermissionRequest,
-  PermissionRuleToolKind,
-} from "@agy-desktop/shared";
+import type { PendingPermissionRequest, PermissionRuleToolKind } from "@agy-desktop/shared";
 
 const TWO_WORD_BINARIES = new Set([
   "git",
@@ -57,7 +54,10 @@ function extractStringField(
 }
 
 function normalizePathPattern(rawPath: string): string {
-  let cleaned = rawPath.trim().replace(/^["']|["']$/g, "").replace(/\\/g, "/");
+  let cleaned = rawPath
+    .trim()
+    .replace(/^["']|["']$/g, "")
+    .replace(/\\/g, "/");
   cleaned = cleaned.replace(/^file:\/\/\/?/i, "");
   if (/^\/[a-zA-Z]:\//.test(cleaned)) {
     cleaned = cleaned.slice(1);
