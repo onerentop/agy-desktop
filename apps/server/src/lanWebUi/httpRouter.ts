@@ -318,8 +318,8 @@ export async function handleLanWebUiRequest(
         }
       }
 
-      // Per-device write rate limit
-      if (isWrite) {
+      // Per-device write rate limit (POST /api/rpc is bucketed inside rpcRoutes by read-only vs write method)
+      if (isWrite && !(method === "POST" && pathname === "/api/rpc")) {
         const rate = deps.auth.checkWriteRateLimit(authed.id);
         if (!rate.allowed) {
           res.setHeader("Retry-After", String(rate.retrySec ?? 1));

@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { ControlPlaneRpcRequestSchema } from "@agy-desktop/shared";
+import { ControlPlaneRpcRequestSchema, isRemoteReadOnlyRpcMethod } from "@agy-desktop/shared";
 import { type ControlPlaneRouter, ControlPlaneRpcError } from "../controlPlaneRouter.ts";
 import { readJsonBody, type StoredDevice, sendJson } from "./httpHelpers.ts";
 
@@ -29,6 +29,8 @@ export interface ControlPlaneRpcRouteParams {
   remoteIp: string;
   router: ControlPlaneRouter | null;
   isRemoteFullAccessAllowed: () => boolean;
+  checkWriteRateLimit?: () => { allowed: boolean; retrySec?: number };
+  checkReadRpcRateLimit?: () => { allowed: boolean; retrySec?: number };
   onAudit?: (
     action: string,
     summary: string,
@@ -75,12 +77,31 @@ export async function handleControlPlaneRpcRoutes(
     const rawBody = await readJsonBody(req);
     const parsed = ControlPlaneRpcRequestSchema.safeParse(rawBody);
     if (!parsed.success) {
+      const writeRate = params.checkWriteRateLimit?.();
+      if (writeRate && !writeRate.allowed) {
+        res.setHeader("Retry-After", String(writeRate.retrySec ?? 1));
+        sendJson(res, 429, { error: "Too many write requests. Please slow down." });
+        return true;
+      }
       sendJson(res, 400, {
         ok: false,
         error: {
           code: "INVALID_RPC_REQUEST",
           message: parsed.error.issues[0]?.message ?? "Invalid RPC request payload",
         },
+      });
+      return true;
+    }
+    const isReadOnlyMethod = isRemoteReadOnlyRpcMethod(parsed.data.method);
+    const rate = isReadOnlyMethod
+      ? params.checkReadRpcRateLimit?.()
+      : params.checkWriteRateLimit?.();
+    if (rate && !rate.allowed) {
+      res.setHeader("Retry-After", String(rate.retrySec ?? 1));
+      sendJson(res, 429, {
+        error: isReadOnlyMethod
+          ? "Too many read RPC requests. Please slow down."
+          : "Too many write requests. Please slow down.",
       });
       return true;
     }

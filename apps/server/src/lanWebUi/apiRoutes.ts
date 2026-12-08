@@ -155,6 +155,8 @@ export async function handleAuthenticatedApiRoutes(ctx: AuthenticatedApiContext)
       remoteIp,
       router: ctx.controlPlaneRouter,
       isRemoteFullAccessAllowed: ctx.isRemoteFullAccessAllowed,
+      checkWriteRateLimit: () => auth.checkWriteRateLimit(authed.id),
+      checkReadRpcRateLimit: () => auth.checkReadRpcRateLimit(authed.id),
       onAudit: delegate.onAudit,
     })
   ) {

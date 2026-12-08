@@ -1,8 +1,11 @@
-import type { IncomingMessage } from "node:http";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { Readable } from "node:stream";
 import { describe, expect, it } from "vitest";
+import { ControlPlaneRouter } from "../src/controlPlaneRouter.ts";
 import { WorkerReusePool } from "../src/fleet/workerReusePool.ts";
 import { formatRecalledMemoriesBlock } from "../src/memory/sanitizeMemoryText.ts";
 import { resolveAllowedCorsOrigin } from "../src/remote/httpHelpers.ts";
+import { handleControlPlaneRpcRoutes } from "../src/remote/rpcRoutes.ts";
 import { normalizeBarkEndpoint } from "../src/remotePushService.ts";
 
 describe("Security audit regression suite", () => {
@@ -81,5 +84,82 @@ describe("Security audit regression suite", () => {
       if (prevRendererUrl !== undefined) process.env.ELECTRON_RENDERER_URL = prevRendererUrl;
       else delete process.env.ELECTRON_RENDERER_URL;
     }
+  });
+
+  it("separates read-only POST /api/rpc bursts from the write rate limit bucket (DEFECT-07)", async () => {
+    const router = new ControlPlaneRouter();
+    router.register("config:get", () => ({ ok: true }));
+    router.register("sessions:create", () => ({ id: "s1" }));
+
+    let readCalls = 0;
+    let writeCalls = 0;
+    const invokeRpc = async (body: unknown) => {
+      const req = Readable.from([
+        Buffer.from(JSON.stringify(body), "utf8"),
+      ]) as unknown as IncomingMessage;
+      req.headers = { "content-type": "application/json" };
+      let statusCode = 0;
+      const headers: Record<string, string> = {};
+      let rawBody = "";
+      const res = {
+        setHeader(k: string, v: string) {
+          headers[k.toLowerCase()] = String(v);
+        },
+        writeHead(code: number, extra?: Record<string, string>) {
+          statusCode = code;
+          if (extra) {
+            for (const [k, v] of Object.entries(extra)) {
+              headers[k.toLowerCase()] = String(v);
+            }
+          }
+        },
+        end(chunk?: string) {
+          if (chunk) rawBody += chunk;
+        },
+      } as unknown as ServerResponse;
+
+      await handleControlPlaneRpcRoutes({
+        method: "POST",
+        pathname: "/api/rpc",
+        req,
+        res,
+        authed: {
+          id: "dev-1",
+          label: "Test Device",
+          pairedAt: Date.now(),
+          lastSeenAt: Date.now(),
+          lastIp: "127.0.0.1",
+          tokenHash: Buffer.alloc(32),
+        },
+        remoteIp: "127.0.0.1",
+        router,
+        isRemoteFullAccessAllowed: () => true,
+        checkReadRpcRateLimit: () => {
+          readCalls += 1;
+          return { allowed: readCalls <= 100 };
+        },
+        checkWriteRateLimit: () => {
+          writeCalls += 1;
+          return writeCalls <= 2 ? { allowed: true } : { allowed: false, retrySec: 5 };
+        },
+      });
+      return { statusCode, headers, body: rawBody ? JSON.parse(rawBody) : null };
+    };
+
+    // 75 read-only RPCs (exceeding the 60-req write cap) must succeed without touching write bucket
+    for (let i = 0; i < 75; i++) {
+      const r = await invokeRpc({ method: "config:get", args: [] });
+      expect(r.statusCode).toBe(200);
+    }
+    expect(readCalls).toBe(75);
+    expect(writeCalls).toBe(0);
+
+    // Real write RPCs remain protected by the strict write bucket
+    expect((await invokeRpc({ method: "sessions:create", args: [] })).statusCode).toBe(200);
+    expect((await invokeRpc({ method: "sessions:create", args: [] })).statusCode).toBe(200);
+    const blockedWrite = await invokeRpc({ method: "sessions:create", args: [] });
+    expect(blockedWrite.statusCode).toBe(429);
+    expect(blockedWrite.headers["retry-after"]).toBe("5");
+    expect(blockedWrite.body?.error).toContain("Too many write requests");
   });
 });

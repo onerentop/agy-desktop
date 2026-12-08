@@ -35,6 +35,7 @@ export const MAX_PREVIEW_PROXY_REDIRECTS = 3;
 export const PREVIEW_PORT_ALLOWLIST_TTL_MS = 30 * 60 * 1000;
 export const WRITE_RATE_WINDOW_MS = 10 * 1000;
 export const MAX_WRITES_PER_WINDOW = 60;
+export const MAX_READ_RPC_PER_WINDOW = 600;
 export const SESSION_COOKIE_NAME = "agy_remote_session";
 export const SESSION_COOKIE_MAX_AGE_SEC = 30 * 24 * 60 * 60;
 export const MAX_RELAY_DEVICES = 32;

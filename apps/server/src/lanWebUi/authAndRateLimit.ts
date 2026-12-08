@@ -11,6 +11,7 @@ import {
   MAX_PAIR_FAILURE_ENTRIES,
   MAX_PREVIEW_PROXY_BYTES,
   MAX_PREVIEW_PROXY_REDIRECTS,
+  MAX_READ_RPC_PER_WINDOW,
   MAX_WRITES_PER_WINDOW,
   normalizeRemoteIp,
   PAIR_FAILURE_WINDOW_MS,
@@ -41,6 +42,7 @@ export class AuthAndRateLimitController {
   >();
   private globalPairFailures = { count: 0, windowStart: 0 };
   private writeRateByDevice = new Map<string, { count: number; windowStart: number }>();
+  private readRpcRateByDevice = new Map<string, { count: number; windowStart: number }>();
 
   private readonly store: DeviceAndPushStore;
   private readonly sseManager: RemoteSseManager;
@@ -75,10 +77,12 @@ export class AuthAndRateLimitController {
 
   clearWriteRateForDevice(deviceId: string): void {
     this.writeRateByDevice.delete(deviceId);
+    this.readRpcRateByDevice.delete(deviceId);
   }
 
   clearAllWriteRates(): void {
     this.writeRateByDevice.clear();
+    this.readRpcRateByDevice.clear();
   }
 
   private consumeSseTicket(ticket: string, remoteIp: string): StoredDevice | null {
@@ -192,21 +196,25 @@ export class AuthAndRateLimitController {
     return isAllowedSameOriginRequest(req, this.allowedCorsOrigins);
   }
 
-  checkWriteRateLimit(deviceId: string): { allowed: boolean; retrySec?: number } {
+  private checkDeviceRateLimit(
+    bucket: Map<string, { count: number; windowStart: number }>,
+    deviceId: string,
+    maxRequests: number,
+  ): { allowed: boolean; retrySec?: number } {
     const now = Date.now();
-    if (this.writeRateByDevice.size > 128) {
-      for (const [k, v] of this.writeRateByDevice.entries()) {
+    if (bucket.size > 128) {
+      for (const [k, v] of bucket.entries()) {
         if (now - v.windowStart >= WRITE_RATE_WINDOW_MS) {
-          this.writeRateByDevice.delete(k);
+          bucket.delete(k);
         }
       }
     }
-    const rec = this.writeRateByDevice.get(deviceId);
+    const rec = bucket.get(deviceId);
     if (!rec || now - rec.windowStart >= WRITE_RATE_WINDOW_MS) {
-      this.writeRateByDevice.set(deviceId, { count: 1, windowStart: now });
+      bucket.set(deviceId, { count: 1, windowStart: now });
       return { allowed: true };
     }
-    if (rec.count >= MAX_WRITES_PER_WINDOW) {
+    if (rec.count >= maxRequests) {
       const retrySec = Math.max(
         1,
         Math.ceil((rec.windowStart + WRITE_RATE_WINDOW_MS - now) / 1000),
@@ -215,6 +223,14 @@ export class AuthAndRateLimitController {
     }
     rec.count += 1;
     return { allowed: true };
+  }
+
+  checkWriteRateLimit(deviceId: string): { allowed: boolean; retrySec?: number } {
+    return this.checkDeviceRateLimit(this.writeRateByDevice, deviceId, MAX_WRITES_PER_WINDOW);
+  }
+
+  checkReadRpcRateLimit(deviceId: string): { allowed: boolean; retrySec?: number } {
+    return this.checkDeviceRateLimit(this.readRpcRateByDevice, deviceId, MAX_READ_RPC_PER_WINDOW);
   }
 
   private matchDeviceByToken(
