@@ -363,7 +363,11 @@ export function SessionDrawer({
 
     const temp = sortSessions(
       filteredRoots.filter(
-        (s) => s.projectId === null && (!s.botId || !validBotIdSet.has(s.botId)) && !s.pinned,
+        (s) =>
+          s.projectId === null &&
+          (!s.botId || !validBotIdSet.has(s.botId)) &&
+          !(s.participantBotIds && s.participantBotIds.length >= 2) &&
+          !s.pinned,
       ),
       sortMode,
     );
@@ -372,6 +376,7 @@ export function SessionDrawer({
     const statsByProj = new Map<string, { runningCount: number; waitingCount: number }>();
     for (const s of filteredRoots) {
       if (!s.projectId || s.pinned) continue;
+      if (s.participantBotIds && s.participantBotIds.length >= 2) continue;
       const list = byProj.get(s.projectId);
       if (list) list.push(s);
       else byProj.set(s.projectId, [s]);

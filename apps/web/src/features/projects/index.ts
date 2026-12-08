@@ -14,5 +14,6 @@ export {
   portableCardToMemoryBot,
 } from "./BotPortabilityActions.tsx";
 export { CreateBotGroupModal } from "./CreateBotGroupModal.tsx";
+export { DeployDevSquadModal } from "./DeployDevSquadModal.tsx";
 export { OpenInAppMenu } from "./OpenInAppMenu.tsx";
 export { InstructionsEditorPane } from "./ProjectModals.tsx";

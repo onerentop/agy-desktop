@@ -107,6 +107,15 @@ export async function finalizeTurnExecution(
   // Wait for all queued streaming writes to settle before finalizing blocks & turn status
   await acc.persistChain.catch(() => {});
 
+  // If config/MCP/plugins/roots changed mid-turn, tear down the stale runtime BEFORE releasing
+  // the session (activeTurns) and BEFORE resolving completion waiters / emitting turn_completed.
+  // Otherwise a follow-up turn started by a waiter would race this teardown and get its freshly
+  // started runtime/::orch:: slots killed ("ACP session runtime stopped").
+  if (deps.staleRuntimeSessions.delete(acc.sessionId)) {
+    await deps.pool.closeSession(acc.sessionId).catch(() => {});
+    await deps.pool.closeSessionSlotsByPrefix(`${acc.sessionId}::orch::`).catch(() => {});
+  }
+
   deps.activeTurns.delete(acc.sessionId);
   deps.clearPendingInteractionsForSession(acc.sessionId);
   const hadOrchState = Boolean(acc.orchestratorState);
@@ -421,12 +430,6 @@ export async function finalizeTurnExecution(
         alwaysRecord: Boolean(sess?.isScheduled || sess?.parentSessionId),
       });
     }
-  }
-
-  // If config/MCP/plugins/roots changed mid-turn, tear down the old runtime now
-  if (deps.staleRuntimeSessions.delete(acc.sessionId)) {
-    await deps.pool.closeSession(acc.sessionId).catch(() => {});
-    await deps.pool.closeSessionSlotsByPrefix(`${acc.sessionId}::orch::`).catch(() => {});
   }
 
   // Drain queued prompts for this session

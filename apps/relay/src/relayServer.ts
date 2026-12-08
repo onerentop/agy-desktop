@@ -2,7 +2,7 @@ import crypto from "node:crypto";
 import http, { type IncomingMessage, type ServerResponse } from "node:http";
 import net from "node:net";
 import type { Duplex } from "node:stream";
-import { RelayAuthStore, type VerifiedRelayToken } from "./authStore.ts";
+import { RelayAuthStore, type RelayHostRecord, type VerifiedRelayToken } from "./authStore.ts";
 import { acceptWebSocketUpgrade, type SimpleWebSocket } from "./wsServer.ts";
 
 export interface RelayServerOptions {
@@ -486,7 +486,7 @@ export class AgyRelayServer {
         const rawE2eePub = typeof msg.e2eePublicKey === "string" ? msg.e2eePublicKey.trim() : "";
         const e2eePublicKey = /^[A-Za-z0-9_-]{40,260}$/.test(rawE2eePub) ? rawE2eePub : undefined;
 
-        let hostRecord;
+        let hostRecord: RelayHostRecord;
         try {
           hostRecord = this.authStore.upsertHost({
             hostId,

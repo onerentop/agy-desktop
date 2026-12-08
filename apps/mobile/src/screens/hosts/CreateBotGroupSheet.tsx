@@ -2,9 +2,10 @@ import {
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_PROFILE,
   type MemoryBotProfile,
+  type PermissionMode,
   type Session,
 } from "@agy-desktop/shared";
-import { Bot, Check, Loader2, Users, X } from "lucide-react";
+import { Bot, Check, FolderGit2, Loader2, ShieldCheck, Users, X } from "lucide-react";
 import { type KeyboardEvent, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { showToast } from "../../components/ToastHost.tsx";
@@ -21,6 +22,7 @@ const MAX_GROUP_BOTS = 5;
 
 export default function CreateBotGroupSheet({ onClose, onCreated }: CreateBotGroupSheetProps) {
   const longTermMemoryConfig = useMobileStore((s) => s.longTermMemoryConfig);
+  const projects = useMobileStore((s) => s.projects);
   const allowRemoteFullAccess = useMobileStore((s) => s.allowRemoteFullAccess);
   const createSession = useMobileStore((s) => s.createSession);
 
@@ -30,10 +32,14 @@ export default function CreateBotGroupSheet({ onClose, onCreated }: CreateBotGro
     return [...list].sort((a, b) => Number(b.pinned) - Number(a.pinned));
   }, [longTermMemoryConfig]);
 
+  const activeProjects = useMemo(() => projects.filter((p) => !p.archived), [projects]);
+
   const [selectedIds, setSelectedIds] = useState<string[]>(() =>
     bots.length >= 2 ? bots.slice(0, 2).map((b) => b.id) : [],
   );
   const [groupTitle, setGroupTitle] = useState("");
+  const [projectId, setProjectId] = useState("");
+  const [permissionMode, setPermissionMode] = useState<PermissionMode>("ask");
   const [creating, setCreating] = useState(false);
 
   useEscapeToClose(true, onClose);
@@ -78,14 +84,16 @@ export default function CreateBotGroupSheet({ onClose, onCreated }: CreateBotGro
     if (!primaryBotId) return;
     const primaryBot = bots.find((b) => b.id === primaryBotId) ?? null;
     const finalTitle = groupTitle.trim() || defaultGroupTitle;
+    const boundProjectId = projectId.trim() || null;
 
     setCreating(true);
     try {
       const created = await createSession({
-        projectId: null,
+        projectId: boundProjectId,
         title: finalTitle,
         botId: primaryBotId,
         participantBotIds: selectedIds,
+        permissionMode: boundProjectId ? permissionMode : "ask",
         backendId: primaryBot?.backendId ?? undefined,
         modelId: primaryBot?.modelId ?? undefined,
       });
@@ -164,6 +172,61 @@ export default function CreateBotGroupSheet({ onClose, onCreated }: CreateBotGro
               placeholder={`留空默认：${defaultGroupTitle}`}
               className="w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
             />
+          </div>
+
+          <div className="grid grid-cols-1 gap-3">
+            <div>
+              <label
+                htmlFor="mobile-bot-group-project"
+                className="mb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+              >
+                <FolderGit2 className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                <span>绑定项目仓库（可选）</span>
+              </label>
+              <select
+                id="mobile-bot-group-project"
+                value={projectId}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setProjectId(next);
+                  if (!next) {
+                    setPermissionMode("ask");
+                  } else if (permissionMode === "ask") {
+                    setPermissionMode("accept-edits");
+                  }
+                }}
+                className="min-h-[44px] w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+              >
+                <option value="">不绑定（纯 Bot 讨论）</option>
+                {activeProjects.map((proj) => (
+                  <option key={proj.id} value={proj.id}>
+                    {proj.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            {projectId ? (
+              <div>
+                <label
+                  htmlFor="mobile-bot-group-permission"
+                  className="mb-1.5 flex items-center gap-1.5 text-[12px] font-medium text-[var(--text-secondary)]"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--text-muted)]" />
+                  <span>项目执行权限</span>
+                </label>
+                <select
+                  id="mobile-bot-group-permission"
+                  value={permissionMode}
+                  onChange={(e) => setPermissionMode(e.target.value as PermissionMode)}
+                  className="min-h-[44px] w-full rounded-[12px] border border-[var(--border-subtle)] bg-[var(--bg-subtle)] px-3 py-2 text-[16px] text-[var(--text-primary)] outline-none transition-colors focus:border-[var(--border-accent)] focus:bg-[var(--bg-surface)]"
+                >
+                  <option value="ask">审慎询问（只读/需确认）</option>
+                  <option value="accept-edits">自动改文件（命令仍确认）</option>
+                  <option value="auto">全自动免审批（持续修 Bug）</option>
+                </select>
+              </div>
+            ) : null}
           </div>
 
           <div className="space-y-2">

@@ -204,6 +204,128 @@ describe("VisualWorkflowService conditional edges, retries, and timeline", () =>
     expect(retryEvents[0]?.detail).toContain("Transient error #1");
     expect(retryEvents[1]?.detail).toContain("Transient error #2");
   });
+
+  it("avoids redundant initial review when handoff and review_loop share source->target", async () => {
+    let fixerRuns = 0;
+    let qaRuns = 0;
+
+    const svc = new VisualWorkflowService({
+      persistPath: null,
+      resolveOrCreateSessionForNode: async (_wf, node) => `sess-${node.id}`,
+      runSessionPrompt: async ({ sessionId }) => {
+        if (sessionId === "sess-n-fixer") {
+          fixerRuns += 1;
+          return { status: "completed", outputText: `Patch v${fixerRuns}` };
+        }
+        if (sessionId === "sess-n-qa") {
+          qaRuns += 1;
+          return {
+            status: "completed",
+            outputText:
+              qaRuns === 1 ? "[CHANGES_REQUESTED] Fix edge case" : "[LGTM] All tests pass",
+          };
+        }
+        return { status: "completed", outputText: "ok" };
+      },
+    });
+
+    const wf = svc.upsert({
+      name: "Handoff + Review Loop Dedup",
+      projectId: "proj-1",
+      executionMode: "manual",
+      nodes: [
+        { id: "n-fixer", kind: "bot", label: "Fixer", sessionId: null, botId: "b-fix", x: 0, y: 0 },
+        { id: "n-qa", kind: "bot", label: "QA", sessionId: null, botId: "b-qa", x: 240, y: 0 },
+      ],
+      edges: [
+        {
+          id: "e-handoff",
+          sourceId: "n-fixer",
+          targetId: "n-qa",
+          relation: "handoff",
+          condition: "on_success",
+          instruction: "Initial verification",
+          maxRounds: 1,
+          maxRetries: 0,
+        },
+        {
+          id: "e-loop",
+          sourceId: "n-fixer",
+          targetId: "n-qa",
+          relation: "review_loop",
+          condition: "on_success",
+          instruction: "Re-verify after rework",
+          maxRounds: 4,
+          maxRetries: 0,
+        },
+      ],
+    });
+
+    const initial = await svc.startRun({ workflowId: wf.id, goal: "Fix bug" });
+    const settled = await waitForRunSettled(svc, wf.id, initial.id);
+
+    expect(settled?.status).toBe("completed");
+    expect(fixerRuns).toBe(2);
+    expect(qaRuns).toBe(2);
+  });
+
+  it("clears a node's failed marker when review_loop re-runs it successfully so the run settles as completed", async () => {
+    let qaRuns = 0;
+
+    const svc = new VisualWorkflowService({
+      persistPath: null,
+      resolveOrCreateSessionForNode: async (_wf, node) => `sess-${node.id}`,
+      runSessionPrompt: async ({ sessionId }) => {
+        if (sessionId === "sess-n-qa") {
+          qaRuns += 1;
+          return qaRuns === 1
+            ? { status: "error", outputText: "", error: "QA transient crash" }
+            : { status: "completed", outputText: "[LGTM] All tests pass" };
+        }
+        return { status: "completed", outputText: "Patch v1" };
+      },
+    });
+
+    const wf = svc.upsert({
+      name: "Review Loop Recovers Failed Reviewer",
+      projectId: "proj-1",
+      executionMode: "manual",
+      nodes: [
+        { id: "n-fixer", kind: "bot", label: "Fixer", sessionId: null, botId: "b-fix", x: 0, y: 0 },
+        { id: "n-qa", kind: "bot", label: "QA", sessionId: null, botId: "b-qa", x: 240, y: 0 },
+      ],
+      edges: [
+        {
+          id: "e-handoff",
+          sourceId: "n-fixer",
+          targetId: "n-qa",
+          relation: "handoff",
+          condition: "on_success",
+          instruction: "Initial verification",
+          maxRounds: 1,
+          maxRetries: 0,
+        },
+        {
+          id: "e-loop",
+          sourceId: "n-fixer",
+          targetId: "n-qa",
+          relation: "review_loop",
+          condition: "on_success",
+          instruction: "Re-verify",
+          maxRounds: 2,
+          maxRetries: 0,
+        },
+      ],
+    });
+
+    const initial = await svc.startRun({ workflowId: wf.id, goal: "Fix bug" });
+    const settled = await waitForRunSettled(svc, wf.id, initial.id);
+
+    expect(qaRuns).toBe(2);
+    expect(settled?.nodeStates["n-qa"]?.status).toBe("completed");
+    expect(settled?.status).toBe("completed");
+    expect(settled?.error).toBeUndefined();
+  });
 });
 
 describe("RemoteSshService writeRemoteFile & bootstrap validation", () => {

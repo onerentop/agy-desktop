@@ -12,6 +12,7 @@ import { EventTriggerService } from "./eventTriggerService.ts";
 import { createFleetGovernorService } from "./fleet/createFleetGovernor.ts";
 import { SwarmBoardService } from "./fleet/swarmBoardService.ts";
 import { VisualWorkflowService } from "./fleet/visualWorkflowService.ts";
+import { resolveWorkflowNodePermissionMode } from "./fleet/workflowNodePermission.ts";
 import {
   assertAllowedWorkspaceRoot,
   cancelAllWorkspaceChecks,
@@ -531,12 +532,19 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
         const existing = await host.call("session.get", { id: node.sessionId }).catch(() => null);
         if (existing && !existing.archived) return existing.id;
       }
+      const cfg = await agent.getConfig().catch(() => null);
+      const botProfile = node.botId
+        ? (cfg?.longTermMemory?.bots?.find((b) => b.id === node.botId) ?? null)
+        : null;
+      const resolvedPermMode = resolveWorkflowNodePermissionMode(botProfile, wf.projectId);
       const created = await host.call("session.create", {
         projectId: wf.projectId ?? null,
         title: `${wf.name} · ${node.label}`.slice(0, 80),
         botId: node.botId ?? null,
         mode: "agent",
-        permissionMode: "accept-edits",
+        permissionMode: resolvedPermMode,
+        backendId: botProfile?.backendId ?? undefined,
+        modelId: botProfile?.modelId ?? undefined,
       });
       return created.id;
     },

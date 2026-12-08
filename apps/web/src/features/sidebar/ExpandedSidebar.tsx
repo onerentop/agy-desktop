@@ -491,6 +491,7 @@ export function ExpandedSidebar() {
     const unpinnedMap = new Map<string, Session[]>();
     for (const s of visibleRegularSessions) {
       if (s.archived || !s.projectId) continue;
+      if (s.participantBotIds && s.participantBotIds.length >= 2) continue;
       const allList = allMap.get(s.projectId);
       if (allList) allList.push(s);
       else allMap.set(s.projectId, [s]);

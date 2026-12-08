@@ -406,6 +406,7 @@ export class VisualWorkflowService {
             st.status = "failed";
             st.error = lastError;
             st.finishedAt = Date.now();
+            completedNodes.delete(node.id);
             failedNodes.add(node.id);
             settledNodes.add(node.id);
             this.appendTimeline(run, node.id, node.label, "failed", lastError);
@@ -419,6 +420,7 @@ export class VisualWorkflowService {
           st.outputPreview = result.outputText.trim().slice(0, MAX_OUTPUT_PREVIEW_CHARS);
           st.finishedAt = Date.now();
           outputsByNode.set(node.id, result.outputText.trim());
+          failedNodes.delete(node.id);
           completedNodes.add(node.id);
           settledNodes.add(node.id);
           this.appendTimeline(run, node.id, node.label, "completed");
@@ -432,6 +434,7 @@ export class VisualWorkflowService {
           st.status = "failed";
           st.error = lastError;
           st.finishedAt = Date.now();
+          completedNodes.delete(node.id);
           failedNodes.add(node.id);
           settledNodes.add(node.id);
           this.appendTimeline(run, node.id, node.label, "failed", lastError);
@@ -525,14 +528,53 @@ export class VisualWorkflowService {
       }
 
       // Bounded review_loop edges (source -> reviewer -> optional rework back to source)
+      const approvalPattern = /\b(lgtm|approved)\b|审核通过|审查通过|无需修改/i;
       for (const rEdge of reviewEdges) {
         if (this.cancelledRunIds.has(run.id)) break;
         const srcNode = nodeMap.get(rEdge.sourceId);
         const tgtNode = nodeMap.get(rEdge.targetId);
         if (!srcNode || !tgtNode) continue;
+        if (failedNodes.has(srcNode.id)) continue;
         const maxRounds = Math.max(1, Math.min(6, rEdge.maxRounds || 2));
         const edgeRetries = rEdge.maxRetries ?? 0;
-        for (let round = 1; round <= maxRounds; round += 1) {
+
+        // If a forward handoff edge already ran an initial review from srcNode -> tgtNode,
+        // avoid re-running the reviewer redundantly: stop immediately on LGTM, or hand the
+        // initial rejection directly back to srcNode for rework before the next review round.
+        const hadForwardReview =
+          completedNodes.has(tgtNode.id) &&
+          forwardEdges.some(
+            (e) =>
+              e.sourceId === srcNode.id &&
+              e.targetId === tgtNode.id &&
+              (e.condition ?? "on_success") !== "on_failure",
+          );
+        let startRound = 1;
+        if (hadForwardReview) {
+          const initialReviewOut = outputsByNode.get(tgtNode.id) ?? "";
+          if (approvalPattern.test(initialReviewOut)) {
+            continue;
+          }
+          if (maxRounds <= 1) {
+            continue;
+          }
+          const reworked = await runSingleNode(
+            srcNode,
+            [
+              {
+                fromLabel: `${tgtNode.label}（审阅意见 · 第 1 轮）`,
+                relation: "review_loop",
+                instruction: "请根据审阅意见修正并输出更新后的最终版本。",
+                output: initialReviewOut,
+              },
+            ],
+            edgeRetries,
+          );
+          if (!reworked) continue;
+          startRound = 2;
+        }
+
+        for (let round = startRound; round <= maxRounds; round += 1) {
           if (this.cancelledRunIds.has(run.id)) break;
           const srcOut = outputsByNode.get(srcNode.id) ?? "";
           if (!srcOut) break;
@@ -552,7 +594,7 @@ export class VisualWorkflowService {
           );
           if (!reviewed) break;
           const reviewOut = outputsByNode.get(tgtNode.id) ?? "";
-          if (/\b(lgtm|approved)\b|审核通过|审查通过|无需修改/i.test(reviewOut)) {
+          if (approvalPattern.test(reviewOut)) {
             break;
           }
           if (round < maxRounds) {

@@ -11,19 +11,25 @@ import {
   Brain,
   ChevronDown,
   ChevronRight,
+  FolderGit2,
   Inbox,
   MoreHorizontal,
   Pencil,
   Plus,
+  Rocket,
   RotateCcw,
   Settings,
   Trash2,
   Users,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
-import { BotActivityInboxModal, CreateBotGroupModal } from "../projects/index.ts";
+import {
+  BotActivityInboxModal,
+  CreateBotGroupModal,
+  DeployDevSquadModal,
+} from "../projects/index.ts";
 import { EMPTY_SESSIONS, MENU_ITEM_CLS } from "./sidebarUtils.ts";
 
 export interface SidebarBotsSectionProps {
@@ -70,10 +76,20 @@ export function SidebarBotsSection({
   const deleteSession = useAppStore((s) => s.deleteSession);
   const updateSession = useAppStore((s) => s.updateSession);
   const updateConfig = useAppStore((s) => s.updateConfig);
+  const projects = useAppStore((s) => s.projects);
   const showToast = useAppStore((s) => s.showToast);
+
+  const projectNameById = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const proj of projects) {
+      map.set(proj.id, proj.name);
+    }
+    return map;
+  }, [projects]);
 
   const [botsSectionExpanded, setBotsSectionExpanded] = useState(true);
   const [createBotGroupOpen, setCreateBotGroupOpen] = useState(false);
+  const [deploySquadOpen, setDeploySquadOpen] = useState(false);
   const [botInboxOpen, setBotInboxOpen] = useState(false);
   const [confirmDeleteBotId, setConfirmDeleteBotId] = useState<string | null>(null);
   const [deletingBotId, setDeletingBotId] = useState<string | null>(null);
@@ -217,6 +233,15 @@ export function SidebarBotsSection({
           <span>{t("ltmSidebarBots")}</span>
         </button>
         <div className="flex items-center gap-0.5">
+          <button
+            type="button"
+            onClick={() => setDeploySquadOpen(true)}
+            title={isZh ? "一键部署软件研发自主战队" : "Deploy Autonomous Dev Squad"}
+            aria-label={isZh ? "一键部署软件研发自主战队" : "Deploy Autonomous Dev Squad"}
+            className="rounded-md p-1 text-[var(--status-accent)] transition-colors hover:bg-[var(--status-accent-soft)]"
+          >
+            <Rocket className="h-3.5 w-3.5" />
+          </button>
           <button
             type="button"
             onClick={() => setCreateBotGroupOpen(true)}
@@ -439,6 +464,9 @@ export function SidebarBotsSection({
                 const isActive = activeSessionId === sess.id;
                 const isRunning = runningSessions[sess.id] === true;
                 const count = sess.participantBotIds?.length ?? 0;
+                const boundProjectName = sess.projectId
+                  ? (projectNameById.get(sess.projectId) ?? null)
+                  : null;
                 const isRenaming = renamingGroupId === sess.id;
                 const isMenuOpen = openGroupMenuId === sess.id;
                 return (
@@ -483,11 +511,24 @@ export function SidebarBotsSection({
                           setConfirmDeleteGroupId(null);
                           setOpenGroupMenuId(sess.id);
                         }}
-                        className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        className="flex min-w-0 flex-1 flex-col items-start text-left"
                       >
-                        <span className="min-w-0 flex-1 truncate font-medium">{sess.title}</span>
-                        {isRunning && (
-                          <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--status-running)]" />
+                        <div className="flex w-full min-w-0 items-center gap-1.5">
+                          <span className="min-w-0 flex-1 truncate font-medium">{sess.title}</span>
+                          {isRunning && (
+                            <span className="h-1.5 w-1.5 shrink-0 animate-pulse rounded-full bg-[var(--status-running)]" />
+                          )}
+                        </div>
+                        {boundProjectName && (
+                          <span className="mt-0.5 inline-flex max-w-full items-center gap-1 truncate text-[10px] text-[var(--text-muted)]">
+                            <FolderGit2 className="h-2.5 w-2.5 shrink-0" />
+                            <span className="truncate">{boundProjectName}</span>
+                            {sess.permissionMode === "auto" && (
+                              <span className="shrink-0 rounded bg-[var(--status-accent-soft)] px-1 font-mono text-[9px] text-[var(--status-accent)]">
+                                AUTO
+                              </span>
+                            )}
+                          </span>
                         )}
                       </button>
                     )}
@@ -577,6 +618,7 @@ export function SidebarBotsSection({
       )}
 
       <CreateBotGroupModal open={createBotGroupOpen} onClose={() => setCreateBotGroupOpen(false)} />
+      <DeployDevSquadModal open={deploySquadOpen} onClose={() => setDeploySquadOpen(false)} />
       <BotActivityInboxModal open={botInboxOpen} onClose={() => setBotInboxOpen(false)} />
     </div>
   );
