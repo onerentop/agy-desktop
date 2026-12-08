@@ -192,7 +192,16 @@ export function createReadCompletionRepair() {
   };
 }
 
-export function extractChangedPaths(rawInput: unknown, locations?: unknown): string[] {
+export function extractChangedPaths(
+  rawInput: unknown,
+  locations?: unknown,
+  toolKind?: string,
+): string[] {
+  // Shell command executions (`execute`) commonly attach their working directory (`cwd`) in
+  // `locations` or `rawInput.path`; never treat command cwd as an edited file path (DEFECT-06).
+  if (typeof toolKind === "string" && toolKind.trim().toLowerCase() === "execute") {
+    return [];
+  }
   const paths = new Set<string>();
   if (Array.isArray(locations)) {
     for (const loc of locations) {

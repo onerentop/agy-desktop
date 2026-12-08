@@ -6,6 +6,7 @@ import {
   AcpProcessHost,
   type AcpSessionSlot,
   buildAgyArgs,
+  extractChangedPaths,
   normalizeProfileBaseDir,
   normalizeRelativeReadPath,
   parseAuthorizationUrl,
@@ -230,5 +231,22 @@ describe("antigravity-acp security hardening", () => {
         "tool_call",
       ),
     ).toBe("other");
+  });
+
+  it("ignores cwd/locations as changedPaths for execute tool calls while keeping edit/read paths (DEFECT-06)", () => {
+    expect(
+      extractChangedPaths(
+        { command: "git status", path: "D:/workspace/sandbox" },
+        [{ path: "D:/workspace/sandbox" }],
+        "execute",
+      ),
+    ).toEqual([]);
+    expect(
+      extractChangedPaths({ command: "echo ok" }, [{ path: "/tmp/worktree" }], "EXECUTE"),
+    ).toEqual([]);
+    expect(
+      extractChangedPaths({ TargetFile: "src/app.ts" }, [{ path: "src/app.ts" }], "edit"),
+    ).toEqual(["src/app.ts"]);
+    expect(extractChangedPaths({ path: "README.md" }, undefined, "read")).toEqual(["README.md"]);
   });
 });

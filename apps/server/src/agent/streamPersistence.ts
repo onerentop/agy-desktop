@@ -771,6 +771,7 @@ export class StreamPersistenceService {
       }
       if (event.changedPaths && event.changedPaths.length > 0) {
         const kindAndTitle = `${nextKind} ${nextTitle}`.toLowerCase();
+        const isCommandTool = nextKind.trim().toLowerCase() === "execute";
         const isReadOnlyTool =
           /\b(read|view|list|search|grep|find|glob|stat|inspect|cat|head|tail|outline|ls)\b/.test(
             kindAndTitle,
@@ -778,7 +779,7 @@ export class StreamPersistenceService {
           !/\b(write|edit|patch|replace|create|delete|remove|move|rename|save)\b/.test(
             kindAndTitle,
           );
-        if (!isReadOnlyTool) {
+        if (!isReadOnlyTool && !isCommandTool) {
           const op = /delete|remove/i.test(nextKind)
             ? "deleted"
             : /create|write/i.test(nextKind)

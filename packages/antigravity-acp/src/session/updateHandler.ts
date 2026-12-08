@@ -198,7 +198,7 @@ export function handleAcpSessionUpdate(
           ? rawStatus
           : "in_progress";
 
-      const changedPaths = extractChangedPaths(rawInput, update.locations);
+      const changedPaths = extractChangedPaths(rawInput, update.locations, kind);
       ctx.streamTimer.onToolCall(toolCallId, status);
       ctx.readRepair.trackToolCall({
         toolCallId,

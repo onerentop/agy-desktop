@@ -183,7 +183,7 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
     const pushPath = (turnId: string, raw: unknown) => {
       if (typeof raw !== "string" || !raw.trim()) return;
       const rel = toProjectRelativePath(raw, effectiveWorkspacePath).replace(/^\.\//, "");
-      if (!rel) return;
+      if (!rel || rel === ".") return;
       let seen = seenByTurn.get(turnId);
       if (!seen) {
         seen = new Set<string>();
@@ -200,10 +200,16 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
       }
     };
 
+    const isNonEditToolItem = (kind: string | undefined, category?: string) => {
+      if (category === "command" || category === "read" || category === "search") return true;
+      return typeof kind === "string" && kind.trim().toLowerCase() === "execute";
+    };
+
     for (const seg of visibleSegments) {
       if (seg.type === "process" && seg.turnId) {
         for (const entry of seg.entries) {
           if (entry.kind === "tool") {
+            if (isNonEditToolItem(entry.item.tool.kind, entry.item.category)) continue;
             const explicit = entry.item.tool.changedPaths ?? [];
             if (explicit.length > 0) {
               for (const p of explicit) pushPath(seg.turnId, p);
@@ -212,12 +218,17 @@ export const TranscriptSegmentList = memo(function TranscriptSegmentList({
             }
           } else if (entry.kind === "tool_batch") {
             for (const item of entry.items) {
+              if (isNonEditToolItem(item.tool.kind, item.category)) continue;
               for (const p of item.tool.changedPaths ?? []) pushPath(seg.turnId, p);
             }
           }
         }
       } else if (seg.type === "block" && seg.block.kind === "tool_call" && seg.block.turnId) {
-        const rawChanged = (seg.block.payload as Record<string, unknown>).changedPaths;
+        const payload = seg.block.payload as Record<string, unknown>;
+        if (isNonEditToolItem(typeof payload.kind === "string" ? payload.kind : undefined)) {
+          continue;
+        }
+        const rawChanged = payload.changedPaths;
         if (Array.isArray(rawChanged)) {
           for (const p of rawChanged) pushPath(seg.block.turnId, p);
         }
