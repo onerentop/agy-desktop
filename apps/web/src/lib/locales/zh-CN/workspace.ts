@@ -423,8 +423,12 @@ export const zhCNWorkspace = {
   // Multi-root Projects, Instructions & Memory
   editProject: "编辑项目…",
   createProjectGroup: "新建多目录项目",
+  openProjectPathTitle: "打开项目目录",
   projectNameLabel: "项目名称",
   projectRootsLabel: "工作区根目录",
+  projectManualPathPlaceholder: "输入本地绝对路径，例如 D:\\workspace\\my-app",
+  projectManualPathHint:
+    "当前为浏览器/远程模式，不支持系统目录选择器，请直接输入目标机器上的本地目录绝对路径。",
   projectPrimaryBadge: "主目录",
   projectSetPrimary: "设为主目录",
   projectAddRoot: "添加目录",

@@ -1,5 +1,6 @@
 import { isCustomOrchestratorModel } from "@agy-desktop/shared";
 import { i18n } from "../../lib/i18n.ts";
+import { getActiveTransportInfo } from "../../lib/transport/agyTransport.ts";
 import { storeRuntime } from "./runtime.ts";
 import type { AppSliceCreator, ProjectSlice } from "./types.ts";
 
@@ -48,6 +49,10 @@ export const createProjectSlice: AppSliceCreator<ProjectSlice> = (set, get) => (
   },
 
   openProjectDialog: async () => {
+    if (getActiveTransportInfo().mode !== "electron") {
+      get().openProjectEditor({ mode: "create" });
+      return;
+    }
     const proj = await window.agyDesktop.projects.pickAndOpen();
     if (!proj) return;
     await get().refreshProjectsAndSessions();

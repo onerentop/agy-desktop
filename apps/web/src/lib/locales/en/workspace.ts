@@ -432,8 +432,12 @@ export const enWorkspace = {
   // Multi-root Projects, Instructions & Memory
   editProject: "Edit project…",
   createProjectGroup: "Create Multi-root Project",
+  openProjectPathTitle: "Open Project Folder",
   projectNameLabel: "Project Name",
   projectRootsLabel: "Workspace Roots",
+  projectManualPathPlaceholder: "Enter an absolute local path, e.g. /workspace/my-app",
+  projectManualPathHint:
+    "Browser/remote mode does not support the native folder picker. Enter an absolute directory path on the target host.",
   projectPrimaryBadge: "Primary",
   projectSetPrimary: "Set Primary",
   projectAddRoot: "Add Folder",

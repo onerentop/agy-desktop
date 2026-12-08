@@ -1,10 +1,42 @@
 import fs from "node:fs";
+import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { cloneGitRepository } from "../gitClone.ts";
 import { assertAllowedWorkspaceRoot } from "../gitDeliveryService.ts";
 import { dialog, shell } from "../hostPlatform.ts";
 import { UNC_PATH_RE } from "../securityPolicy.ts";
 import type { IpcHandlerContext } from "./context.ts";
+
+function createBadRequestError(message: string): Error & { statusCode: number } {
+  const err = new Error(message) as Error & { statusCode: number };
+  err.statusCode = 400;
+  return err;
+}
+
+export function assertExistingLocalDirectory(rawPath: string): string {
+  const trimmed = typeof rawPath === "string" ? rawPath.trim() : "";
+  if (!trimmed || trimmed.includes("\0")) {
+    throw createBadRequestError("Project directory path is required.");
+  }
+  if (UNC_PATH_RE.test(trimmed)) {
+    throw createBadRequestError(
+      "UNC network paths are not supported for local project directories.",
+    );
+  }
+  if (!path.isAbsolute(trimmed)) {
+    throw createBadRequestError(`Project directory path must be an absolute path: ${trimmed}`);
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(trimmed);
+  } catch {
+    throw createBadRequestError(`Project directory does not exist: ${trimmed}`);
+  }
+  if (!stat.isDirectory()) {
+    throw createBadRequestError(`Project path is not a directory: ${trimmed}`);
+  }
+  return path.resolve(trimmed);
+}
 
 export function registerProjectHandlers(ctx: IpcHandlerContext): void {
   const {
@@ -41,9 +73,10 @@ export function registerProjectHandlers(ctx: IpcHandlerContext): void {
     return await host.call("project.openOrCreate", { rootPath: chosen });
   });
   handleTrusted("projects:pickDirectory", () => pickFolderDialog("Select Folder"));
-  handleTrusted("projects:openPath", (_ev, rootPath: string, name?: string) =>
-    host.call("project.openOrCreate", { rootPath, name }),
-  );
+  handleTrusted("projects:openPath", (_ev, rootPath: string, name?: string) => {
+    const validatedPath = assertExistingLocalDirectory(rootPath);
+    return host.call("project.openOrCreate", { rootPath: validatedPath, name });
+  });
   handleTrusted("projects:revealInFolder", async (_ev, rootPath: string) => {
     if (!rootPath) return;
     let resolved = rootPath.trim();
@@ -85,7 +118,8 @@ export function registerProjectHandlers(ctx: IpcHandlerContext): void {
     ) => host.call("project.update", input),
   );
   handleTrusted("projects:addRoot", async (_ev, projectId: string, rootPath: string) => {
-    const updated = await host.call("project.addRoot", { projectId, path: rootPath });
+    const validatedPath = assertExistingLocalDirectory(rootPath);
+    const updated = await host.call("project.addRoot", { projectId, path: validatedPath });
     await agent.invalidateRuntimes();
     return updated;
   });

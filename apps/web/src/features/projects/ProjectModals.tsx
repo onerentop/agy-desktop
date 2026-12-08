@@ -30,6 +30,7 @@ import {
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { estimateTextTokens } from "../../lib/contextUsageMetrics.ts";
+import { getActiveTransportInfo } from "../../lib/transport/agyTransport.ts";
 import { useAppStore } from "../../stores/appStore.ts";
 import { BotMemoryModal } from "./BotMemoryModal.tsx";
 import { CreateBotModal } from "./CreateBotModal.tsx";
@@ -49,7 +50,10 @@ function ProjectEditorModal() {
 
   const [name, setName] = useState("");
   const [draftRoots, setDraftRoots] = useState<string[]>([]);
+  const [manualPath, setManualPath] = useState("");
   const [busy, setBusy] = useState(false);
+  const manualPathInputRef = useRef<HTMLInputElement>(null);
+  const canPickNativeDirectory = getActiveTransportInfo().mode === "electron";
 
   const targetKey =
     target?.mode === "edit"
@@ -67,6 +71,7 @@ function ProjectEditorModal() {
     }
     if (initializedTargetRef.current === targetKey) return;
     initializedTargetRef.current = targetKey;
+    setManualPath("");
     if (targetKey.startsWith("edit:")) {
       setName(existingName);
       setDraftRoots([]);
@@ -74,29 +79,47 @@ function ProjectEditorModal() {
       setName("");
       setDraftRoots([]);
     }
-  }, [targetKey, existingName]);
+    if (!canPickNativeDirectory) {
+      requestAnimationFrame(() => manualPathInputRef.current?.focus());
+    }
+  }, [targetKey, existingName, canPickNativeDirectory]);
 
   if (!target) return null;
+
+  const appendOrBindDirectory = async (dirPath: string) => {
+    const trimmed = dirPath.trim();
+    if (!trimmed) return false;
+    if (target.mode === "edit" && existing) {
+      setBusy(true);
+      try {
+        await window.agyDesktop.projects.addRoot(existing.id, trimmed);
+        await refreshProjectsAndSessions();
+        return true;
+      } catch (err) {
+        showToast(err instanceof Error ? err.message : String(err), "error");
+        return false;
+      } finally {
+        setBusy(false);
+      }
+    }
+    setDraftRoots((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    if (!name.trim()) {
+      const parts = trimmed.replace(/\\/g, "/").split("/").filter(Boolean);
+      setName(parts[parts.length - 1] ?? "Workspace");
+    }
+    return true;
+  };
 
   const handleAddDirectory = async () => {
     const picked = await window.agyDesktop.projects.pickDirectory();
     if (!picked) return;
-    if (target.mode === "edit" && existing) {
-      setBusy(true);
-      try {
-        await window.agyDesktop.projects.addRoot(existing.id, picked);
-        await refreshProjectsAndSessions();
-      } catch (err) {
-        showToast(err instanceof Error ? err.message : String(err), "error");
-      } finally {
-        setBusy(false);
-      }
-    } else {
-      setDraftRoots((prev) => (prev.includes(picked) ? prev : [...prev, picked]));
-      if (!name.trim()) {
-        const parts = picked.replace(/\\/g, "/").split("/").filter(Boolean);
-        setName(parts[parts.length - 1] ?? "Workspace");
-      }
+    await appendOrBindDirectory(picked);
+  };
+
+  const handleAddManualPath = async () => {
+    const added = await appendOrBindDirectory(manualPath);
+    if (added) {
+      setManualPath("");
     }
   };
 
@@ -111,13 +134,19 @@ function ProjectEditorModal() {
         showToast(t("projectSaved"), "success");
         openProjectEditor(null);
       } else if (target.mode === "create") {
-        const primary = draftRoots[0];
+        const pendingManual = manualPath.trim();
+        const rootsToSave = pendingManual
+          ? draftRoots.includes(pendingManual)
+            ? draftRoots
+            : [...draftRoots, pendingManual]
+          : draftRoots;
+        const primary = rootsToSave[0];
         if (!primary) return;
         const created = await window.agyDesktop.projects.openPath(
           primary,
           name.trim() || undefined,
         );
-        for (const extra of draftRoots.slice(1)) {
+        for (const extra of rootsToSave.slice(1)) {
           await window.agyDesktop.projects.addRoot(created.id, extra);
         }
         await refreshProjectsAndSessions();
@@ -147,7 +176,11 @@ function ProjectEditorModal() {
       <div className="relative z-10 w-full max-w-lg rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-5 shadow-[var(--ds-shadow-popover)]">
         <div className="mb-4 flex items-center justify-between">
           <h2 className="text-sm font-semibold text-[var(--text-primary)]">
-            {target.mode === "create" ? t("createProjectGroup") : t("editProject")}
+            {target.mode === "create"
+              ? canPickNativeDirectory
+                ? t("createProjectGroup")
+                : t("openProjectPathTitle")
+              : t("editProject")}
           </h2>
           <button
             type="button"
@@ -172,16 +205,60 @@ function ProjectEditorModal() {
           <div>
             <div className="mb-2 flex items-center justify-between">
               <span className="text-xs text-[var(--text-secondary)]">{t("projectRootsLabel")}</span>
-              <button
-                type="button"
-                disabled={busy}
-                onClick={() => void handleAddDirectory()}
-                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
-              >
-                <FolderPlus className="h-3.5 w-3.5" />
-                <span>{t("projectAddRoot")}</span>
-              </button>
+              {canPickNativeDirectory && (
+                <button
+                  type="button"
+                  disabled={busy}
+                  onClick={() => void handleAddDirectory()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)]"
+                >
+                  <FolderPlus className="h-3.5 w-3.5" />
+                  <span>{t("projectAddRoot")}</span>
+                </button>
+              )}
             </div>
+
+            {!canPickNativeDirectory && (
+              <div className="mb-2.5 flex flex-col gap-1.5">
+                <p className="text-[11px] leading-relaxed text-[var(--text-muted)]">
+                  {t("projectManualPathHint")}
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    ref={manualPathInputRef}
+                    type="text"
+                    data-testid="project-manual-path-input"
+                    value={manualPath}
+                    disabled={busy}
+                    onChange={(e) => setManualPath(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key !== "Enter") return;
+                      e.preventDefault();
+                      if (
+                        target.mode === "create" &&
+                        draftRoots.length === 0 &&
+                        manualPath.trim()
+                      ) {
+                        void handleSave();
+                      } else {
+                        void handleAddManualPath();
+                      }
+                    }}
+                    placeholder={t("projectManualPathPlaceholder")}
+                    className="min-w-0 flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--ds-tile)] px-3 py-1.5 font-mono text-xs text-[var(--text-primary)] outline-none focus:border-[var(--border-strong)]"
+                  />
+                  <button
+                    type="button"
+                    disabled={busy || !manualPath.trim()}
+                    onClick={() => void handleAddManualPath()}
+                    className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-[var(--border-strong)] bg-[var(--ds-tile)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--ds-tile-hover)] disabled:opacity-40"
+                  >
+                    <FolderPlus className="h-3.5 w-3.5" />
+                    <span>{t("projectAddRoot")}</span>
+                  </button>
+                </div>
+              </div>
+            )}
 
             <div className="flex max-h-56 flex-col gap-1.5 overflow-y-auto">
               {target.mode === "edit" && existing ? (
@@ -247,9 +324,11 @@ function ProjectEditorModal() {
                   </div>
                 ))
               ) : draftRoots.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">
-                  {t("projectAddRoot")}
-                </div>
+                canPickNativeDirectory ? (
+                  <div className="rounded-lg border border-dashed border-[var(--border-subtle)] p-4 text-center text-xs text-[var(--text-muted)]">
+                    {t("projectAddRoot")}
+                  </div>
+                ) : null
               ) : (
                 draftRoots.map((p, idx) => (
                   <div
@@ -289,7 +368,9 @@ function ProjectEditorModal() {
             </button>
             <button
               type="button"
-              disabled={busy || (target.mode === "create" && draftRoots.length === 0)}
+              disabled={
+                busy || (target.mode === "create" && draftRoots.length === 0 && !manualPath.trim())
+              }
               onClick={() => void handleSave()}
               className="rounded-lg bg-[var(--accent-neutral)] px-4 py-1.5 text-xs font-medium text-[var(--accent-contrast)] disabled:opacity-40"
             >
