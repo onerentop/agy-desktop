@@ -42,7 +42,7 @@ export interface CdpManagerContext {
 }
 
 export async function getCdpStatus(
-  ctx: Pick<CdpManagerContext, "getCdpSettings">,
+  ctx: Pick<CdpManagerContext, "getCdpSettings" | "getPolicyState">,
   requestedPort?: number,
 ): Promise<ComputerCdpStatus> {
   const { cdpEnabled, cdpPort } = ctx.getCdpSettings();
@@ -51,6 +51,19 @@ export async function getCdpStatus(
       ? clampCdpPort(requestedPort)
       : cdpPort;
   const launchCommand = buildCdpLaunchCommand(port);
+  const policy = await ctx.getPolicyState();
+  if (!policy.enabled) {
+    return {
+      cdpEnabled: false,
+      configuredPort: cdpPort,
+      connected: false,
+      port,
+      tabCount: 0,
+      tabs: [],
+      hint: "Computer Use is disabled in Settings → Computer Use.",
+      launchCommand,
+    };
+  }
   if (!cdpEnabled) {
     return {
       cdpEnabled: false,
@@ -102,6 +115,17 @@ export async function launchCdpBrowser(
     typeof requestedPort === "number" && Number.isFinite(requestedPort)
       ? clampCdpPort(requestedPort)
       : cdpPort;
+  const policy = await ctx.getPolicyState();
+  if (!policy.enabled) {
+    const status = await getCdpStatus(ctx, port);
+    return {
+      ok: false,
+      port,
+      message:
+        "Computer Use is disabled in Settings → Computer Use. Enable Computer Use first before launching External Chrome CDP.",
+      status,
+    };
+  }
   if (!cdpEnabled) {
     ctx.setCdpEnabled(true);
     const latest = await ctx.getPolicyState().catch(() => null);

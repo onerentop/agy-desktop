@@ -93,6 +93,7 @@ export function ComputerUseSection() {
     try {
       await window.agyDesktop.computer.updateSettings({ enabled: !computerPolicy.enabled });
       await refreshComputerPolicy();
+      await refreshCdpStatus();
     } catch (err) {
       showToast(err instanceof Error ? err.message : String(err), "error");
     } finally {
@@ -101,10 +102,10 @@ export function ComputerUseSection() {
   };
 
   const handleToggleCdpEnabled = async () => {
-    if (!computerPolicy) return;
+    if (!computerPolicy?.enabled) return;
     setCdpBusy(true);
     try {
-      const nextEnabled = !(computerPolicy.cdpEnabled ?? true);
+      const nextEnabled = !(computerPolicy.cdpEnabled ?? false);
       const port = parseDraftCdpPort();
       await window.agyDesktop.computer.updateSettings({
         cdpEnabled: nextEnabled,
@@ -145,6 +146,7 @@ export function ComputerUseSection() {
   };
 
   const handleLaunchCdpBrowser = async () => {
+    if (!computerPolicy?.enabled) return;
     setCdpBusy(true);
     try {
       const port = parseDraftCdpPort();
@@ -262,7 +264,8 @@ export function ComputerUseSection() {
   };
 
   const grant = computerPolicy?.activeGrant ?? null;
-  const cdpEnabled = computerPolicy?.cdpEnabled ?? true;
+  const computerEnabled = Boolean(computerPolicy?.enabled);
+  const cdpEnabled = computerEnabled && Boolean(computerPolicy?.cdpEnabled ?? false);
   const effectiveCdpPort = cdpStatus?.port ?? computerPolicy?.cdpPort ?? 9222;
 
   return (
@@ -451,13 +454,13 @@ export function ComputerUseSection() {
           <button
             type="button"
             role="switch"
-            disabled={cdpBusy || !computerPolicy}
+            disabled={cdpBusy || !computerEnabled}
             aria-label={t("computerCdpTitle")}
             aria-checked={cdpEnabled}
             onClick={() => void handleToggleCdpEnabled()}
             className={`relative mt-0.5 h-5 w-9 shrink-0 rounded-full transition-colors ${
               cdpEnabled ? "bg-[var(--status-success)]" : "bg-[var(--border-strong)]"
-            }`}
+            } disabled:opacity-40`}
           >
             <span
               className={`absolute top-0.5 left-0.5 h-4 w-4 rounded-full bg-[var(--status-contrast)] transition-transform ${
@@ -484,7 +487,7 @@ export function ComputerUseSection() {
 
           <button
             type="button"
-            disabled={cdpBusy || !computerPolicy}
+            disabled={cdpBusy || !computerEnabled}
             onClick={() => void handleLaunchCdpBrowser()}
             className="inline-flex items-center gap-1.5 rounded-lg bg-[var(--accent-neutral)] px-3 py-1.5 text-xs font-medium text-[var(--accent-contrast)] hover:opacity-90 disabled:opacity-40"
           >
@@ -494,7 +497,7 @@ export function ComputerUseSection() {
 
           <button
             type="button"
-            disabled={cdpBusy || !computerPolicy}
+            disabled={cdpBusy || !computerEnabled}
             onClick={() => void handleCheckCdp()}
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs text-[var(--text-primary)] hover:bg-[var(--bg-hover)] disabled:opacity-40"
           >

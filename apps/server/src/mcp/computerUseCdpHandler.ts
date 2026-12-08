@@ -26,8 +26,10 @@ export async function executeComputerUseCdpTool(
     const cdpSettings =
       typeof cu.getCdpSettings === "function"
         ? cu.getCdpSettings()
-        : { cdpEnabled: true, cdpPort: undefined };
-    if (!cdpSettings.cdpEnabled) {
+        : { cdpEnabled: false, cdpPort: undefined };
+    const policy =
+      typeof cu.getPolicyState === "function" ? await cu.getPolicyState().catch(() => null) : null;
+    if ((policy && !policy.enabled) || !cdpSettings.cdpEnabled) {
       return {
         content: [
           {
@@ -37,7 +39,10 @@ export async function executeComputerUseCdpTool(
                 cdpEnabled: false,
                 connected: false,
                 port: cdpSettings.cdpPort ?? 9222,
-                message: "External Chrome CDP is disabled in Settings → Computer Use.",
+                message:
+                  policy && !policy.enabled
+                    ? "Computer Use is disabled in Settings → Computer Use."
+                    : "External Chrome CDP is disabled in Settings → Computer Use.",
               },
               null,
               2,

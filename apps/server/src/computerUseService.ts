@@ -71,7 +71,7 @@ export class ComputerUseService {
   private overlayHud: DesktopComputerOverlayPort | null = null;
   private registeredShortcut: string | null = null;
   private leaseExpiryTimer: NodeJS.Timeout | null = null;
-  private cdpEnabled = true;
+  private cdpEnabled = false;
   private cdpPort = DEFAULT_CDP_PORT;
 
   constructor(deps: {
@@ -266,7 +266,10 @@ export class ComputerUseService {
 
   async getCdpStatus(requestedPort?: number): Promise<ComputerCdpStatus> {
     return await getExternalCdpStatus(
-      { getCdpSettings: () => this.getCdpSettings() },
+      {
+        getCdpSettings: () => this.getCdpSettings(),
+        getPolicyState: () => this.getPolicyState(),
+      },
       requestedPort,
     );
   }
