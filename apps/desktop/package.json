@@ -32,7 +32,7 @@
     "@agy-desktop/shared": "workspace:*",
     "@agy-desktop/web": "workspace:*",
     "opencc-js": "^1.4.2",
-    "transcribe-cpp": "0.2.2",
+    "transcribe-cpp": "0.2.4",
     "zod": "^4.0.0"
   },
   "devDependencies": {

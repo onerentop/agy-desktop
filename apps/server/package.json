@@ -25,7 +25,7 @@
     "@larksuiteoapi/node-sdk": "^1.77.0",
     "msedge-tts": "^2.1.1",
     "opencc-js": "^1.4.2",
-    "transcribe-cpp": "0.2.2",
+    "transcribe-cpp": "0.2.4",
     "zod": "^4.0.0"
   },
   "devDependencies": {
