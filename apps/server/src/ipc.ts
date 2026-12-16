@@ -6,6 +6,7 @@ import {
   type Session,
 } from "@agy-desktop/shared";
 import { ModelPricingSyncService } from "./agent/modelPricingSync.ts";
+import { wakeAssignedBotForTask } from "./agentBridge/botWakeupService.ts";
 import { BotGatewayService } from "./botGatewayService.ts";
 import { ControlPlaneRouter } from "./controlPlaneRouter.ts";
 import { EventTriggerService } from "./eventTriggerService.ts";
@@ -58,6 +59,7 @@ import {
 import { buildTriggeredIssuePrompt, IssueTriggerService } from "./issueTriggerService.ts";
 import { McpRugPullGuard } from "./mcpRugPullGuard.ts";
 import { LongTermMemoryService } from "./memory/longTermMemoryService.ts";
+import { SleepTimeDreamerService } from "./memory/sleepTimeDreamerService.ts";
 import { PrAutoFixService } from "./prAutoFixService.ts";
 import { ReviewQueueService } from "./reviewQueueService.ts";
 import { SecretStore } from "./secrets.ts";
@@ -111,6 +113,23 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
 
   const mcpRugPullGuard = new McpRugPullGuard(activeDataDir);
   extensions.setMcpRugPullGuard(mcpRugPullGuard);
+
+  // Paperclip-inspired Wake-on-Assignment: automatically wake assigned Bots when a ticket is
+  // created/assigned or when all its `blockedBy` dependencies complete.
+  teamCoordination.setTaskWakeupHandler((readyTasks, trigger) => {
+    for (const readyTask of readyTasks) {
+      void wakeAssignedBotForTask(
+        {
+          host,
+          teamCoordination,
+          getConfig: () => agent.getConfig(),
+          sendPrompt: (p) => agent.sendPrompt(p),
+          emitEvent: (ev) => agent.emitSessionsUpdated(ev.sessionId),
+        },
+        { task: readyTask, trigger },
+      ).catch(() => {});
+    }
+  });
 
   const prAutoFix = new PrAutoFixService({
     activeDataDir,
@@ -421,6 +440,15 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
       getAppConfig: () => agent.getConfig(),
       logger: diagnosticsLogger,
     });
+
+  const sleepTimeDreamer = new SleepTimeDreamerService({
+    host,
+    teamCoordination,
+    longTermMemory,
+    getAppConfig: () => agent.getConfig(),
+    hasActiveSessions: () => agent.listActiveSessionIds().length > 0,
+  });
+  sleepTimeDreamer.start();
   agent.setLongTermMemoryService(longTermMemory);
 
   const ctx: IpcHandlerContext = {
@@ -471,6 +499,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     issueTracker,
     issueTriggerService,
     reviewQueueService,
+    sleepTimeDreamer,
     approvedImageAttachmentPaths,
     approvedFileAttachmentPaths,
     handleTrusted,
@@ -599,6 +628,10 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
       ? agent.onTurnFinished((ev) => {
           if (ev.status !== "completed") return;
           void (async () => {
+            const sess = await host.call("session.get", { id: ev.sessionId }).catch(() => null);
+            if (sess?.projectId) {
+              sleepTimeDreamer.recordProjectTurnCompleted(sess.projectId);
+            }
             const blocks = await host
               .call("transcript.list", { sessionId: ev.sessionId })
               .catch(() => []);
@@ -626,6 +659,7 @@ export function registerIpcHandlers(deps: RegisterIpcHandlersDeps): {
     disposed = true;
     unsubIssueTriggerTurnFinished();
     unsubWorkflowWatch();
+    sleepTimeDreamer.stop();
     issueTriggerService.stop();
     terminalService.disposeAll();
     cancelAllWorkspaceChecks();

@@ -214,6 +214,49 @@ fn plan_mode_allows_pure_readonly_inspection_commands_and_blocks_all_mutations()
 }
 
 #[test]
+fn agent_mode_auto_allows_pure_readonly_inspection_commands_but_asks_on_mutations() {
+    let db = Database::open_in_memory().expect("db");
+    for perm_mode in ["accept-edits", "auto"] {
+        let sess = db
+            .session_create(
+                None,
+                Some("AgentInspect"),
+                Some("agent"),
+                Some(perm_mode),
+                None,
+                None,
+            )
+            .expect("session");
+
+        for safe_cmd in ["git status", "git diff --stat", "rg -n foo src"] {
+            let res = evaluate(
+                &db,
+                &sess.id,
+                "execute",
+                "run_command",
+                Some(&json!({ "CommandLine": safe_cmd })),
+            )
+            .expect("eval safe agent cmd");
+            assert_eq!(
+                res.decision, "allow",
+                "expected read-only command to auto-allow in agent/{perm_mode}: {safe_cmd}"
+            );
+            assert_eq!(res.reason, "read-only inspection command");
+        }
+
+        let mutating = evaluate(
+            &db,
+            &sess.id,
+            "execute",
+            "run_command",
+            Some(&json!({ "CommandLine": "rm -rf build" })),
+        )
+        .expect("eval mutating cmd");
+        assert_eq!(mutating.decision, "ask");
+    }
+}
+
+#[test]
 fn goal_mode_allows_edits_according_to_permission_mode() {
     let db = Database::open_in_memory().expect("db");
     let ask_sess = db

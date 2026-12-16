@@ -26,6 +26,7 @@ mod handlers;
 mod network_proxy;
 mod permissions;
 mod pty;
+mod repomap;
 mod review;
 mod rpc;
 mod workspace;

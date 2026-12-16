@@ -470,6 +470,17 @@ export function registerFileHandlers(ctx: IpcHandlerContext): void {
   handleTrusted("files:searchDirs", (_ev, projectPath: string, query: string, limit?: number) =>
     host.call("files.searchDirs", { projectPath, query, limit }),
   );
+  handleTrusted(
+    "files:repoMap",
+    async (_ev, input: { projectPath: string; focusFiles?: string[]; maxTokens?: number }) => {
+      const verifiedPath = await resolveVerifiedDeliveryWorkspace(input.projectPath);
+      return host.call("files.repoMap", {
+        projectPath: verifiedPath,
+        focusFiles: input.focusFiles,
+        maxTokens: input.maxTokens,
+      });
+    },
+  );
 
   const MAX_GENUI_HTML_BYTES = 2 * 1024 * 1024;
   const MAX_GENUI_TEMP_FILES = 20;

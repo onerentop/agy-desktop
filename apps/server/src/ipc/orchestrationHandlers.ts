@@ -231,6 +231,11 @@ export function registerOrchestrationHandlers(ctx: IpcHandlerContext): void {
         files?: string[];
         blockedBy?: string[];
         ownerSessionId?: string | null;
+        goalSummary?: string;
+        parentGoalId?: string | null;
+        assigneeBotId?: string | null;
+        autoWakeOnAssign?: boolean;
+        verificationCommand?: string;
       },
     ) => {
       let ownerTitle: string | null = null;
@@ -248,6 +253,11 @@ export function registerOrchestrationHandlers(ctx: IpcHandlerContext): void {
         blockedBy: input.blockedBy,
         ownerSessionId: null,
         ownerTitle: null,
+        goalSummary: input.goalSummary,
+        parentGoalId: input.parentGoalId,
+        assigneeBotId: input.assigneeBotId,
+        autoWakeOnAssign: input.autoWakeOnAssign,
+        verificationCommand: input.verificationCommand,
       });
       if (input.ownerSessionId && task.status !== "blocked") {
         const claimRes = teamCoordination.claimTask({
@@ -290,6 +300,11 @@ export function registerOrchestrationHandlers(ctx: IpcHandlerContext): void {
         files?: string[];
         blockedBy?: string[];
         ownerSessionId?: string | null;
+        goalSummary?: string;
+        parentGoalId?: string | null;
+        assigneeBotId?: string | null;
+        autoWakeOnAssign?: boolean;
+        verificationCommand?: string;
       },
     ) => {
       let ownerTitle: string | null | undefined;

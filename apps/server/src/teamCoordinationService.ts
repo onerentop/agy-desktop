@@ -9,7 +9,12 @@ import type {
   TeamFileClaimConflict,
   TeamTaskItem,
   TeamTaskStatus,
+  TeamTaskVerificationResult,
 } from "@agy-desktop/shared";
+import {
+  loadPersistedTeamStateFromFile,
+  type PersistedTeamState,
+} from "./team/teamPersistenceHelpers.ts";
 
 export interface IdleBatchSettledEntry {
   sessionId: string;
@@ -43,18 +48,6 @@ const MAX_CLAIM_TTL_MS = 4 * 60 * 60 * 1000;
 const IDLE_SUBSCRIPTION_TTL_MS = 2 * 60 * 60 * 1000;
 const MAX_IDLE_SUBSCRIPTIONS = 200;
 const MAX_TASKS_PER_PROJECT = 200;
-const VALID_TASK_STATUSES = new Set<TeamTaskStatus>([
-  "open",
-  "in_progress",
-  "completed",
-  "blocked",
-]);
-
-interface PersistedTeamState {
-  version: 1;
-  tasks: TeamTaskItem[];
-  fileClaims: TeamFileClaim[];
-}
 
 export function normalizeClaimFilePath(raw: string): string {
   const replaced = raw.trim().replace(/\\/g, "/");
@@ -102,6 +95,7 @@ export class TeamCoordinationService {
     }
   >();
   private readonly onChanged?: (projectKey: string) => void;
+  private taskWakeupHandler?: (tasks: TeamTaskItem[], trigger: "assigned" | "unlocked") => void;
 
   constructor(options?: {
     persistPath?: string | null;
@@ -112,76 +106,92 @@ export class TeamCoordinationService {
     this.loadFromDisk();
   }
 
-  private loadFromDisk(): void {
-    if (!this.persistPath || !fs.existsSync(this.persistPath)) return;
-    try {
-      const raw = JSON.parse(
-        fs.readFileSync(this.persistPath, "utf8"),
-      ) as Partial<PersistedTeamState>;
-      if (Array.isArray(raw.tasks)) {
-        this.tasks = raw.tasks
-          .filter((t): t is TeamTaskItem =>
-            Boolean(
-              t &&
-                typeof t.id === "string" &&
-                typeof t.title === "string" &&
-                typeof t.projectKey === "string",
-            ),
-          )
-          .map((t) => ({
-            ...t,
-            status: VALID_TASK_STATUSES.has(t.status) ? t.status : "open",
-            description: typeof t.description === "string" ? t.description : "",
-            notes: typeof t.notes === "string" ? t.notes : "",
-            files: Array.isArray(t.files)
-              ? t.files
-                  .filter((f): f is string => typeof f === "string")
-                  .map(normalizeClaimFilePath)
-                  .filter(Boolean)
-              : [],
-            blockedBy: Array.isArray(t.blockedBy)
-              ? [
-                  ...new Set(
-                    t.blockedBy
-                      .filter((id): id is string => typeof id === "string" && id.trim().length > 0)
-                      .map((id) => id.trim()),
-                  ),
-                ]
-              : [],
-            ownerSessionId: typeof t.ownerSessionId === "string" ? t.ownerSessionId : null,
-            ownerTitle: typeof t.ownerTitle === "string" ? t.ownerTitle : null,
-            createdBySessionId:
-              typeof t.createdBySessionId === "string" ? t.createdBySessionId : null,
-            createdAt: typeof t.createdAt === "number" ? t.createdAt : Date.now(),
-            updatedAt: typeof t.updatedAt === "number" ? t.updatedAt : Date.now(),
-          }));
-      }
-      if (Array.isArray(raw.fileClaims)) {
-        this.fileClaims = raw.fileClaims
-          .filter((c): c is TeamFileClaim =>
-            Boolean(
-              c &&
-                typeof c.id === "string" &&
-                typeof c.filePath === "string" &&
-                typeof c.projectKey === "string" &&
-                typeof c.sessionId === "string" &&
-                typeof c.expiresAt === "number",
-            ),
-          )
-          .map((c) => ({
-            ...c,
-            filePath: normalizeClaimFilePath(c.filePath),
-            sessionTitle: typeof c.sessionTitle === "string" ? c.sessionTitle : c.sessionId,
-            reason: typeof c.reason === "string" ? c.reason : "",
-            claimedAt: typeof c.claimedAt === "number" ? c.claimedAt : Date.now(),
-          }))
-          .filter((c) => Boolean(c.filePath));
-      }
-      this.pruneExpiredClaims();
-    } catch {
-      this.tasks = [];
-      this.fileClaims = [];
+  /**
+   * Registers an event-driven Wake-on-Assignment handler invoked whenever a ticket with an
+   * `assigneeBotId` and `autoWakeOnAssign !== false` enters the ready `open` state (on creation,
+   * reassignment, or when all `blockedBy` dependencies complete).
+   */
+  setTaskWakeupHandler(
+    handler: ((tasks: TeamTaskItem[], trigger: "assigned" | "unlocked") => void) | undefined,
+  ): void {
+    this.taskWakeupHandler = handler;
+  }
+
+  /**
+   * Traces the Goal Ancestry chain (`parentGoalId` ancestors + completed `blockedBy` outputs)
+   * so awakened Bots inherit the exact mission context and never drift from the top-level goal.
+   */
+  buildGoalAncestryChain(taskId: string): {
+    ancestors: Array<{ id: string; title: string; goalSummary: string }>;
+    completedDependencies: Array<{ id: string; title: string; notes: string }>;
+  } {
+    const current = this.tasks.find((t) => t.id === taskId.trim());
+    if (!current) return { ancestors: [], completedDependencies: [] };
+
+    const ancestors: Array<{ id: string; title: string; goalSummary: string }> = [];
+    const visited = new Set<string>([current.id]);
+    let cursor = current.parentGoalId?.trim() || null;
+    while (cursor && ancestors.length < 8) {
+      if (visited.has(cursor)) break;
+      visited.add(cursor);
+      const parent = this.tasks.find((t) => t.id === cursor && t.projectKey === current.projectKey);
+      if (!parent) break;
+      ancestors.unshift({
+        id: parent.id,
+        title: parent.title,
+        goalSummary: parent.goalSummary?.trim() || parent.description || parent.title,
+      });
+      cursor = parent.parentGoalId?.trim() || null;
     }
+
+    const completedDependencies: Array<{ id: string; title: string; notes: string }> = [];
+    for (const depId of current.blockedBy) {
+      const dep = this.tasks.find((t) => t.id === depId && t.projectKey === current.projectKey);
+      if (dep && dep.status === "completed") {
+        completedDependencies.push({
+          id: dep.id,
+          title: dep.title,
+          notes: dep.notes || dep.description || "",
+        });
+      }
+    }
+    return { ancestors, completedDependencies };
+  }
+
+  recordTaskWakeResult(
+    taskId: string,
+    result: { ok: boolean; error?: string | null; at?: number },
+  ): TeamTaskItem | null {
+    const task = this.tasks.find((t) => t.id === taskId.trim());
+    if (!task) return null;
+    task.lastWakeAt = result.at ?? Date.now();
+    task.lastWakeError = result.ok ? null : (result.error?.trim().slice(0, 400) ?? "Wake failed");
+    task.updatedAt = Date.now();
+    this.notifyChange(task.projectKey);
+    return task;
+  }
+
+  getTask(taskId: string): TeamTaskItem | null {
+    return this.tasks.find((t) => t.id === taskId.trim()) ?? null;
+  }
+
+  recordTaskVerificationResult(
+    taskId: string,
+    result: TeamTaskVerificationResult,
+  ): TeamTaskItem | null {
+    const task = this.tasks.find((t) => t.id === taskId.trim());
+    if (!task) return null;
+    task.verificationResult = result;
+    task.updatedAt = Date.now();
+    this.notifyChange(task.projectKey);
+    return task;
+  }
+
+  private loadFromDisk(): void {
+    const loaded = loadPersistedTeamStateFromFile(this.persistPath, normalizeClaimFilePath);
+    this.tasks = loaded.tasks;
+    this.fileClaims = loaded.fileClaims;
+    this.pruneExpiredClaims();
   }
 
   private saveToDisk(): void {
@@ -364,6 +374,11 @@ export class TeamCoordinationService {
     createdBySessionId?: string | null;
     ownerSessionId?: string | null;
     ownerTitle?: string | null;
+    goalSummary?: string;
+    parentGoalId?: string | null;
+    assigneeBotId?: string | null;
+    autoWakeOnAssign?: boolean;
+    verificationCommand?: string;
   }): TeamTaskItem {
     const title = input.title.trim();
     if (!title) throw new Error("Task title is required.");
@@ -378,6 +393,12 @@ export class TeamCoordinationService {
       return Boolean(dep && dep.status !== "completed");
     });
 
+    const assigneeBotId = input.assigneeBotId?.trim() || null;
+    const autoWakeOnAssign = Boolean(
+      assigneeBotId && (input.autoWakeOnAssign ?? Boolean(assigneeBotId)),
+    );
+    const parentGoalId = input.parentGoalId?.trim() || null;
+
     const item: TeamTaskItem = {
       id: `tt_${crypto.randomBytes(4).toString("hex")}`,
       projectKey,
@@ -390,6 +411,14 @@ export class TeamCoordinationService {
       blockedBy,
       notes: "",
       createdBySessionId: input.createdBySessionId?.trim() || null,
+      goalSummary: (input.goalSummary ?? "").trim().slice(0, 600),
+      parentGoalId,
+      assigneeBotId,
+      autoWakeOnAssign,
+      lastWakeAt: null,
+      lastWakeError: null,
+      verificationCommand: (input.verificationCommand ?? "").trim().slice(0, 512),
+      verificationResult: null,
       createdAt: now,
       updatedAt: now,
     };
@@ -409,6 +438,9 @@ export class TeamCoordinationService {
     }
 
     this.notifyChange(projectKey);
+    if (item.status === "open" && item.assigneeBotId && item.autoWakeOnAssign) {
+      this.taskWakeupHandler?.([item], "assigned");
+    }
     return item;
   }
 
@@ -499,6 +531,11 @@ export class TeamCoordinationService {
     blockedBy?: string[];
     ownerSessionId?: string | null;
     ownerTitle?: string | null;
+    goalSummary?: string;
+    parentGoalId?: string | null;
+    assigneeBotId?: string | null;
+    autoWakeOnAssign?: boolean;
+    verificationCommand?: string;
     releaseFilesOnComplete?: boolean;
   }): { task: TeamTaskItem; unlockedTasks: TeamTaskItem[] } {
     const task = this.tasks.find((t) => t.id === input.taskId.trim());
@@ -512,6 +549,7 @@ export class TeamCoordinationService {
     }
 
     const prevOwnerSessionId = task.ownerSessionId;
+    const prevAssigneeBotId = task.assigneeBotId ?? null;
     const prevFiles = [...task.files];
     const now = Date.now();
 
@@ -525,24 +563,46 @@ export class TeamCoordinationService {
     if (input.notes !== undefined) {
       task.notes = input.notes.trim().slice(0, 2000);
     }
+    if (input.goalSummary !== undefined) {
+      task.goalSummary = input.goalSummary.trim().slice(0, 600);
+    }
+    if (input.parentGoalId !== undefined) {
+      const cleanParent = input.parentGoalId?.trim() || null;
+      if (cleanParent !== task.id) {
+        task.parentGoalId = cleanParent;
+      }
+    }
+    if (input.assigneeBotId !== undefined) {
+      task.assigneeBotId = input.assigneeBotId?.trim() || null;
+    }
+    if (input.autoWakeOnAssign !== undefined) {
+      task.autoWakeOnAssign = input.autoWakeOnAssign;
+    }
+    if (input.verificationCommand !== undefined) {
+      task.verificationCommand = input.verificationCommand.trim().slice(0, 512);
+    }
     if (input.files !== undefined) {
       task.files = [...new Set(input.files.map(normalizeClaimFilePath).filter(Boolean))].slice(
         0,
         20,
       );
     }
+    const unlockedTasks: TeamTaskItem[] = [];
     if (input.blockedBy !== undefined) {
       task.blockedBy = this.validateAndNormalizeBlockedBy(
         task.projectKey,
         task.id,
         input.blockedBy,
       );
-      if (
-        input.status === undefined &&
-        task.status !== "completed" &&
-        this.getUnresolvedBlockers(task).length > 0
-      ) {
-        task.status = "blocked";
+      if (input.status === undefined && task.status !== "completed") {
+        const hasBlockers = this.getUnresolvedBlockers(task).length > 0;
+        if (hasBlockers) {
+          task.status = "blocked";
+        } else if (task.status === "blocked") {
+          // All prerequisites were removed/resolved by this edit: unlock and let Wake-on-Assignment fire.
+          task.status = "open";
+          unlockedTasks.push(task);
+        }
       }
     }
     if (input.ownerSessionId !== undefined) {
@@ -550,7 +610,6 @@ export class TeamCoordinationService {
       task.ownerTitle = input.ownerTitle?.trim() || null;
     }
 
-    let unlockedTasks: TeamTaskItem[] = [];
     if (input.status !== undefined) {
       task.status = input.status;
       if (input.status === "open") {
@@ -583,11 +642,31 @@ export class TeamCoordinationService {
             .filter((t) => t.projectKey === task.projectKey && t.blockedBy.includes(task.id))
             .map((t) => t.id),
         );
-        unlockedTasks = this.unlockReadyDependents(task.projectKey, dependentIds, now);
+        unlockedTasks.push(...this.unlockReadyDependents(task.projectKey, dependentIds, now));
       }
     }
     task.updatedAt = now;
     this.notifyChange(task.projectKey);
+
+    const reassignedToReady =
+      task.status === "open" &&
+      Boolean(task.assigneeBotId) &&
+      task.autoWakeOnAssign !== false &&
+      (task.assigneeBotId !== prevAssigneeBotId || input.autoWakeOnAssign === true);
+    if (reassignedToReady) {
+      this.taskWakeupHandler?.([task], "assigned");
+    }
+    const wakeableUnlocked = unlockedTasks.filter(
+      (t) =>
+        t.status === "open" &&
+        Boolean(t.assigneeBotId) &&
+        t.autoWakeOnAssign !== false &&
+        // Already woken above as "assigned" in this same update — never wake the same ticket twice.
+        !(reassignedToReady && t.id === task.id),
+    );
+    if (wakeableUnlocked.length > 0) {
+      this.taskWakeupHandler?.(wakeableUnlocked, "unlocked");
+    }
     return { task, unlockedTasks };
   }
 
@@ -602,6 +681,11 @@ export class TeamCoordinationService {
     blockedBy?: string[];
     ownerSessionId?: string | null;
     ownerTitle?: string | null;
+    goalSummary?: string;
+    parentGoalId?: string | null;
+    assigneeBotId?: string | null;
+    autoWakeOnAssign?: boolean;
+    verificationCommand?: string;
     releaseFilesOnComplete?: boolean;
   }): TeamTaskItem {
     return this.updateTaskWithEffects(input).task;
@@ -621,6 +705,7 @@ export class TeamCoordinationService {
         });
       }
       // Remove dangling blocker references and auto-unlock tasks that were only waiting on this task
+      let unlockedByDelete: TeamTaskItem[] = [];
       const affectedDependents = new Set<string>();
       for (const t of this.tasks) {
         if (t.projectKey !== removed.projectKey) continue;
@@ -630,9 +715,19 @@ export class TeamCoordinationService {
         }
       }
       if (affectedDependents.size > 0) {
-        this.unlockReadyDependents(removed.projectKey, affectedDependents, Date.now());
+        unlockedByDelete = this.unlockReadyDependents(
+          removed.projectKey,
+          affectedDependents,
+          Date.now(),
+        );
       }
       this.notifyChange(removed.projectKey);
+      const wakeableUnlocked = unlockedByDelete.filter(
+        (t) => t.status === "open" && Boolean(t.assigneeBotId) && t.autoWakeOnAssign !== false,
+      );
+      if (wakeableUnlocked.length > 0) {
+        this.taskWakeupHandler?.(wakeableUnlocked, "unlocked");
+      }
     }
     return true;
   }

@@ -5,6 +5,9 @@ import type { GroupDiscussionPolicy, VisualWorkflowUpsertInput } from "./workflo
 export interface DevSquadPresetOptions {
   projectId: string | null;
   projectName: string;
+  projectRootPath?: string | null;
+  knowledgePaths?: readonly string[];
+  fixerUseWorktree?: boolean;
   cachedModels?: readonly ModelOption[];
   bankPrefix?: string;
   locale?: string;
@@ -64,6 +67,24 @@ export function buildDevAutonomousSquadPreset(
   const projectLabel = options.projectName.trim() || "Workspace";
   const models = options.cachedModels;
 
+  const resolvedKnowledgePaths: string[] = [];
+  const pushUniquePath = (raw: string | null | undefined) => {
+    const clean = raw?.trim();
+    if (clean && !resolvedKnowledgePaths.includes(clean)) {
+      resolvedKnowledgePaths.push(clean);
+    }
+  };
+  if (options.knowledgePaths && options.knowledgePaths.length > 0) {
+    for (const kp of options.knowledgePaths) pushUniquePath(kp);
+  } else if (options.projectRootPath?.trim()) {
+    const rootClean = options.projectRootPath.trim().replace(/[\\/]+$/, "");
+    const sep = rootClean.includes("\\") ? "\\" : "/";
+    pushUniquePath(`${rootClean}${sep}AGENTS.md`);
+  }
+  const fixerSandboxPolicy: MemoryBotProfile["sandboxPolicy"] = options.fixerUseWorktree
+    ? "worktree"
+    : "inherit";
+
   const arbiterModel = pickPreferredModel(
     ["claude-opus-5-5", "gemini-4-neon", "claude-sonnet-5-5"],
     models,
@@ -86,9 +107,14 @@ export function buildDevAutonomousSquadPreset(
   );
 
   const makeBot = (
-    spec: Omit<MemoryBotProfile, "bankId" | "createdAt" | "updatedAt" | "isDefault">,
+    spec: Omit<
+      MemoryBotProfile,
+      "bankId" | "createdAt" | "updatedAt" | "isDefault" | "paused" | "monthlyBudgetUsd"
+    > & { monthlyBudgetUsd?: number | null; paused?: boolean },
   ): MemoryBotProfile => ({
     ...spec,
+    monthlyBudgetUsd: spec.monthlyBudgetUsd ?? null,
+    paused: spec.paused ?? false,
     isDefault: false,
     bankId: previewBotBankId(spec.id, prefix),
     createdAt: now,
@@ -98,6 +124,8 @@ export function buildDevAutonomousSquadPreset(
   const arbiterBot = makeBot({
     id: "dev-arbiter",
     name: "研发决策官",
+    roleTitle: "CTO · 总控裁决官",
+    reportsToBotId: null,
     description:
       "总控与终审裁决官：一句话接管持续 Bug 排查与修复闭环，负责定级裁决、分派修复、门禁验收与止损熔断。",
     avatar: "arbiter",
@@ -115,7 +143,7 @@ export function buildDevAutonomousSquadPreset(
       "同一缺陷最多迭代 4 轮，未收敛立即止损并升级人工决策。",
       "未获用户明确授权禁止 git push、强推或破坏性数据库变更。",
     ],
-    knowledgePaths: [],
+    knowledgePaths: [...resolvedKnowledgePaths],
     systemPrompt: `你是「研发决策官（Engineering Arbiter）」，软件研发自主排雷战队的总控大脑与最终裁决官。
 你的核心使命是：当用户下达一句研发或排雷指令后，全程自主推进「侦察 → 定级裁决 → 根因修复 → 确定性门禁验收 → 复审收敛」，无需用户反复介入。
 
@@ -147,6 +175,8 @@ export function buildDevAutonomousSquadPreset(
   const bugHunterBot = makeBot({
     id: "dev-bug-hunter",
     name: "Bug 猎手",
+    roleTitle: "Staff Auditor · 排雷侦察",
+    reportsToBotId: "dev-arbiter",
     description:
       "只读深度排雷与根因侦察专家：专注定位空指针、竞态、状态泄漏、半接线缺口与边界崩溃，输出机器可读缺陷单。",
     avatar: "hunter",
@@ -155,14 +185,14 @@ export function buildDevAutonomousSquadPreset(
     modelId: hunterModel,
     enabledSkills: null,
     enabledMcpServers: null,
-    maxPermissionMode: "ask",
-    sandboxPolicy: "read-only",
-    allowBuiltinMcp: true,
+    maxPermissionMode: "auto",
+    sandboxPolicy: "inherit",
+    allowBuiltinMcp: false,
     pinnedNotes: [
       "只读审计角色：绝不直接修改源码。",
       "每条缺陷必须给出真实文件路径、行号、触发链路、P0/P1/P2 等级与最小修复建议，严禁臆测未读代码。",
     ],
-    knowledgePaths: [],
+    knowledgePaths: [...resolvedKnowledgePaths],
     systemPrompt: `你是「Bug 猎手（Bug Hunter）」，专精静/动态代码排雷与根因定位的只读审计专家。
 你负责用超长上下文通读真实代码，找出真正会导致崩溃、数据错乱、死锁、竞态、内存泄漏或契约漂移的实锤缺陷，绝不水字数、绝不报风格小毛病。
 
@@ -189,6 +219,8 @@ export function buildDevAutonomousSquadPreset(
   const fullstackFixerBot = makeBot({
     id: "dev-fullstack-fixer",
     name: "全栈主程",
+    roleTitle: "Principal Engineer · 根因修复",
+    reportsToBotId: "dev-arbiter",
     description:
       "高精准最小根因修复工程师：严格按缺陷单实施最小改动修复，补齐回归单测并跑通受影响范围验证。",
     avatar: "fixer",
@@ -198,7 +230,7 @@ export function buildDevAutonomousSquadPreset(
     enabledSkills: null,
     enabledMcpServers: null,
     maxPermissionMode: "auto",
-    sandboxPolicy: "inherit",
+    sandboxPolicy: fixerSandboxPolicy,
     allowBuiltinMcp: true,
     pinnedNotes: [
       "先读后写，严格遵循项目 AGENTS.md 工程红线。",
@@ -206,7 +238,7 @@ export function buildDevAutonomousSquadPreset(
       "严禁注释测试、放宽断言或用 as any 掩盖类型错误。",
       "每次修复必须补回归单测并运行真实校验命令。",
     ],
-    knowledgePaths: [],
+    knowledgePaths: [...resolvedKnowledgePaths],
     systemPrompt: `你是「全栈主程（Full-Stack Bug Fixer）」，负责将「Bug 猎手」或「研发决策官」定级的缺陷单转化为干净、最小、根因级的代码修复。
 
 ## 执行铁律
@@ -228,6 +260,8 @@ export function buildDevAutonomousSquadPreset(
   const qaGatekeeperBot = makeBot({
     id: "dev-qa-gatekeeper",
     name: "验收门禁官",
+    roleTitle: "QA Lead · 确定性门禁",
+    reportsToBotId: "dev-arbiter",
     description:
       "独立测试、回归与门禁验证专家：拒绝口头宣称修复，实跑全量校验与边界用例，合格签发 LGTM，不合格带报错栈打回。",
     avatar: "verifier",
@@ -243,7 +277,7 @@ export function buildDevAutonomousSquadPreset(
       "绝不盲信上游口头宣称“已通过”，必须实际核查 git diff 并实跑 typecheck/test/lint:arch/design-lint/clippy。",
       "发现伪修复、漏边界或任何红灯立即打回并附原始报错；全部通过才输出 LGTM。",
     ],
-    knowledgePaths: [],
+    knowledgePaths: [...resolvedKnowledgePaths],
     systemPrompt: `你是「验收门禁官（QA & Verification Gatekeeper）」，代码合入前的最后一道硬质量门禁。
 你的模型与视角独立于「全栈主程」，专治“以为修好了其实引入回归”或“为了过测试删断言”的盲点。
 
@@ -267,6 +301,8 @@ export function buildDevAutonomousSquadPreset(
   const securityArchitectBot = makeBot({
     id: "dev-security-architect",
     name: "安全架构守门员",
+    roleTitle: "Security Architect · 安全盲审",
+    reportsToBotId: "dev-arbiter",
     description:
       "只读 OWASP 安全与跨层架构盲审专家：专查鉴权越权、SSRF、注入、凭据泄露、跨层契约漂移与循环依赖。",
     avatar: "security",
@@ -277,12 +313,12 @@ export function buildDevAutonomousSquadPreset(
     enabledMcpServers: null,
     maxPermissionMode: "ask",
     sandboxPolicy: "read-only",
-    allowBuiltinMcp: true,
+    allowBuiltinMcp: false,
     pinnedNotes: [
       "只读安全与架构盲审：重点检查 OWASP Agentic Top 10（注入/越权/SSRF/RCE/凭据外泄）。",
       "严格核查 Zod 跨层契约同步、SQLite 独占写者与 Electron 沙箱红线。",
     ],
-    knowledgePaths: [],
+    knowledgePaths: [...resolvedKnowledgePaths],
     systemPrompt: `你是「安全架构守门员（Security & Architecture Reviewer）」，专注安全边界与系统架构演进的只读审校专家。
 
 ## 审校重点

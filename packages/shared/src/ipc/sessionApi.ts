@@ -113,7 +113,14 @@ export interface AgyDesktopSessionApi {
       turnId: string;
       title?: string;
       createWorktree?: boolean;
-    }) => Promise<{ session: Session; worktreeApplied?: boolean; warning?: string }>;
+      snapshotTarget?: "pre_turn" | "post_turn";
+    }) => Promise<{
+      session: Session;
+      worktreeApplied?: boolean;
+      restoredTreeOid?: string | null;
+      rewoundPrompt?: string | null;
+      warning?: string;
+    }>;
     branchAndTruncate: (input: {
       sessionId: string;
       fromBlockId?: string | null;
@@ -342,6 +349,11 @@ export interface AgyDesktopSessionApi {
       files?: string[];
       blockedBy?: string[];
       ownerSessionId?: string | null;
+      goalSummary?: string;
+      parentGoalId?: string | null;
+      assigneeBotId?: string | null;
+      autoWakeOnAssign?: boolean;
+      verificationCommand?: string;
     }) => Promise<TeamTaskItem>;
     claimTask: (input: {
       taskId: string;
@@ -363,6 +375,11 @@ export interface AgyDesktopSessionApi {
       files?: string[];
       blockedBy?: string[];
       ownerSessionId?: string | null;
+      goalSummary?: string;
+      parentGoalId?: string | null;
+      assigneeBotId?: string | null;
+      autoWakeOnAssign?: boolean;
+      verificationCommand?: string;
     }) => Promise<TeamTaskItem>;
     deleteTask: (taskId: string) => Promise<{ ok: boolean }>;
     claimFiles: (input: {

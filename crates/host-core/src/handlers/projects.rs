@@ -116,8 +116,15 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
 
         "memory.list" => {
             let project_id = param_str(params, "projectId")?;
-            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.memory_list(project_id)?)?)
+            let include_invalidated = params
+                .get("includeInvalidated")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let db = ctx.read_db();
+            Ok(serde_json::to_value(db.memory_list_filtered(
+                project_id,
+                include_invalidated,
+            )?)?)
         }
 
         "memory.create" => {
@@ -128,9 +135,10 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
                 .get("enabled")
                 .and_then(Value::as_bool)
                 .unwrap_or(true);
+            let category = params.get("category").and_then(Value::as_str);
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(db.memory_create(
-                project_id, title, content, enabled,
+            Ok(serde_json::to_value(db.memory_create_ext(
+                project_id, title, content, enabled, category,
             )?)?)
         }
 
@@ -139,10 +147,35 @@ pub(super) fn handle(ctx: &HostContext, method: &str, params: &Value) -> Result<
             let title = params.get("title").and_then(Value::as_str);
             let content = params.get("content").and_then(Value::as_str);
             let enabled = params.get("enabled").and_then(Value::as_bool);
+            let category = params.get("category").and_then(Value::as_str);
+            let invalidated_at = params.get("invalidatedAt").map(|v| v.as_i64());
             let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
-            Ok(serde_json::to_value(
-                db.memory_update(id, title, content, enabled)?,
-            )?)
+            Ok(serde_json::to_value(db.memory_update_ext(
+                id,
+                title,
+                content,
+                enabled,
+                category,
+                invalidated_at,
+            )?)?)
+        }
+
+        "memory.supersede" => {
+            let old_id = param_str(params, "oldId")?;
+            let title = param_str(params, "title")?;
+            let content = params.get("content").and_then(Value::as_str).unwrap_or("");
+            let category = params.get("category").and_then(Value::as_str);
+            let enabled = params
+                .get("enabled")
+                .and_then(Value::as_bool)
+                .unwrap_or(true);
+            let db = ctx.db.lock().unwrap_or_else(|e| e.into_inner());
+            let (superseded, created) =
+                db.memory_supersede(old_id, title, content, category, enabled)?;
+            Ok(json!({
+                "superseded": superseded,
+                "created": created,
+            }))
         }
 
         "memory.delete" => {

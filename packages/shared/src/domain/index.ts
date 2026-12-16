@@ -1,5 +1,6 @@
 export * from "./agent.ts";
 export * from "./common.ts";
+export * from "./companyBlueprints.ts";
 export * from "./config.ts";
 export * from "./devTeamPresets.ts";
 export * from "./enterprise.ts";

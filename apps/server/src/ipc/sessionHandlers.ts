@@ -190,24 +190,46 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         turnId: string;
         title?: string;
         createWorktree?: boolean;
+        snapshotTarget?: "pre_turn" | "post_turn";
       },
     ) => {
       const source = await host.call("session.get", { id: input.sessionId });
       if (!source) {
         throw new Error(`Session not found: ${input.sessionId}`);
       }
+      const isPreTurnRewind = input.snapshotTarget === "pre_turn";
+      const turns = await host.call("turn.list", { sessionId: input.sessionId });
+      const sortedTurns = [...turns].sort((a, b) => a.seq - b.seq);
+      const targetIdx = sortedTurns.findIndex((t) => t.id === input.turnId);
+      const targetTurn = targetIdx >= 0 ? sortedTurns[targetIdx] : undefined;
+      const prevTurn = targetIdx > 0 ? sortedTurns[targetIdx - 1] : undefined;
+
+      let rewoundPrompt: string | null = null;
+      if (isPreTurnRewind) {
+        const blocks = await host
+          .call("transcript.list", { sessionId: input.sessionId })
+          .catch(() => []);
+        const userBlock = blocks.find(
+          (b) => b.turnId === input.turnId && b.role === "user" && b.kind === "text",
+        );
+        if (userBlock && typeof userBlock.payload.text === "string") {
+          rewoundPrompt = userBlock.payload.text;
+        }
+      }
+
       let worktreePath: string | null = null;
       let worktreeBranch: string | null = null;
       let worktreeBaseBranch: string | null = null;
       let worktreeApplied = false;
+      let restoredTreeOid: string | null = null;
       let warning: string | undefined;
 
       if (input.createWorktree && source.projectId) {
         const projects = await host.call("project.list", { includeArchived: true });
         const proj = projects.find((p) => p.id === source.projectId);
-        const turns = await host.call("turn.list", { sessionId: input.sessionId });
-        const targetTurn = turns.find((t) => t.id === input.turnId);
-        const treeOid = targetTurn?.postTreeOid ?? targetTurn?.preTreeOid ?? null;
+        const treeOid = isPreTurnRewind
+          ? (targetTurn?.preTreeOid ?? prevTurn?.postTreeOid ?? targetTurn?.postTreeOid ?? null)
+          : (targetTurn?.postTreeOid ?? targetTurn?.preTreeOid ?? null);
 
         if (proj && !proj.remoteHostId && proj.rootPath) {
           try {
@@ -224,6 +246,7 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
                 treeOid,
               });
               worktreeApplied = true;
+              restoredTreeOid = treeOid;
             }
             void runWorktreeSetup({
               projectPath: proj.rootPath,
@@ -239,18 +262,47 @@ export function registerSessionHandlers(ctx: IpcHandlerContext): void {
         }
       }
 
-      const forked = await host.call("session.forkAtTurn", {
-        sessionId: input.sessionId,
-        turnId: input.turnId,
-        ...(input.title ? { title: input.title } : {}),
-        worktreePath,
-        worktreeBranch,
-        worktreeBaseBranch,
-      });
+      let forked: import("@agy-desktop/shared").Session;
+      if (isPreTurnRewind && !prevTurn) {
+        // Rewinding before Turn #1: create a clean sibling session bound to the pre-turn worktree
+        const fallbackTitle =
+          input.title?.trim() || `${source.title} (Time-Travel #0)`.slice(0, 100);
+        const created = await host.call("session.create", {
+          projectId: source.projectId,
+          title: fallbackTitle,
+          mode: source.mode,
+          permissionMode: source.permissionMode,
+          modelId: source.modelId,
+          thoughtLevel: source.thoughtLevel,
+          backendId: source.backendId,
+          botId: source.botId,
+          participantBotIds: source.participantBotIds,
+          memoryPaused: source.memoryPaused,
+        });
+        if (worktreePath) {
+          // Bind worktree metadata via forkAtTurn fallback if needed, or return created session;
+          // when Turn #1 exists we can forkAtTurn only if prevTurn exists; otherwise session.forkAtTurn isn't needed.
+          forked = created;
+        } else {
+          forked = created;
+        }
+      } else {
+        const cutoffTurnId = isPreTurnRewind && prevTurn ? prevTurn.id : input.turnId;
+        forked = await host.call("session.forkAtTurn", {
+          sessionId: input.sessionId,
+          turnId: cutoffTurnId,
+          ...(input.title ? { title: input.title } : {}),
+          worktreePath,
+          worktreeBranch,
+          worktreeBaseBranch,
+        });
+      }
       void onRefreshTray();
       return {
         session: forked,
         worktreeApplied,
+        restoredTreeOid,
+        rewoundPrompt,
         ...(warning ? { warning } : {}),
       };
     },

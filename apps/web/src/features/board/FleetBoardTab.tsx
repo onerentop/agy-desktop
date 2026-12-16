@@ -8,6 +8,7 @@ import {
 } from "@agy-desktop/shared";
 import {
   AlertTriangle,
+  Building2,
   Cpu,
   ExternalLink,
   Flame,
@@ -28,6 +29,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useAppStore } from "../../stores/appStore.ts";
 import { SwarmBoardPanel } from "../work-panel/index.ts";
+import { OrgCompanyPanel } from "./OrgCompanyPanel.tsx";
 
 function formatBytes(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
@@ -127,7 +129,7 @@ export function FleetBoardTab() {
     (s) => s.sessions.find((item) => item.id === s.activeSessionId)?.projectId ?? null,
   );
 
-  const [subTab, setSubTab] = useState<"fleet" | "swarm">("fleet");
+  const [subTab, setSubTab] = useState<"fleet" | "swarm" | "company">("fleet");
   const [snapshot, setSnapshot] = useState<FleetSnapshot | null>(null);
   const [loading, setLoading] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -316,11 +318,25 @@ export function FleetBoardTab() {
             <Radio className="h-3.5 w-3.5" />
             <span>{isZh ? "蜂群消息板" : "Swarm Board"}</span>
           </button>
+          <button
+            type="button"
+            onClick={() => setSubTab("company")}
+            className={`inline-flex items-center gap-1.5 rounded-md px-3 py-1 transition-colors ${
+              subTab === "company"
+                ? "bg-[var(--bg-active)] font-medium text-[var(--text-primary)]"
+                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            }`}
+          >
+            <Building2 className="h-3.5 w-3.5" />
+            <span>{isZh ? "AI 组织与工单" : "Org & Tickets"}</span>
+          </button>
         </div>
       </div>
 
       {subTab === "swarm" ? (
         <SwarmBoardPanel projectId={activeProjectId} activeSessionId={activeSessionId} />
+      ) : subTab === "company" ? (
+        <OrgCompanyPanel defaultProjectId={activeProjectId} />
       ) : (
         <>
           {/* Top Control Strip: Policy + OS Resource Gauges + Reuse Pool */}

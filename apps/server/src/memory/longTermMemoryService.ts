@@ -897,8 +897,13 @@ export class LongTermMemoryService {
       return { ok: false, syncedCount: 0, bankId: "", error: "Project not found" };
     }
     const bankId = resolveProjectBankId(project, cfg.bankPrefix || "agy");
-    const memories = await this.host.call("memory.list", { projectId });
-    const enabled = memories.filter((m) => m.enabled && (m.title.trim() || m.content.trim()));
+    const memories = await this.host.call("memory.list", {
+      projectId,
+      includeInvalidated: false,
+    });
+    const enabled = memories.filter(
+      (m) => m.enabled && !m.invalidatedAt && (m.title.trim() || m.content.trim()),
+    );
     if (enabled.length === 0) {
       return { ok: true, syncedCount: 0, bankId };
     }

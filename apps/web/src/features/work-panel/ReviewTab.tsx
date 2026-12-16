@@ -435,7 +435,11 @@ export function ReviewTab({
     }
   };
 
-  const handleForkTurn = async (turnId: string, createWorktree: boolean) => {
+  const handleForkTurn = async (
+    turnId: string,
+    createWorktree: boolean,
+    snapshotTarget: "pre_turn" | "post_turn" = "post_turn",
+  ) => {
     if (!sessionId) return;
     setBusy(true);
     try {
@@ -443,18 +447,26 @@ export function ReviewTab({
         sessionId,
         turnId,
         createWorktree,
+        snapshotTarget,
       });
       await refreshProjectsAndSessions();
+      if (res.rewoundPrompt) {
+        useAppStore.getState().setSessionDraft(res.session.id, { text: res.rewoundPrompt });
+      }
       await selectSession(res.session.id);
       if (res.warning) {
         showToast(res.warning, "info");
       } else {
         showToast(
-          createWorktree
+          snapshotTarget === "pre_turn"
             ? res.worktreeApplied
-              ? "已从检查点分叉并创建隔离 Worktree（已还原当时代码树）"
-              : "已从检查点分叉并创建隔离 Worktree"
-            : "已从检查点分叉新会话",
+              ? "已时光回拨至本轮前（独立 Worktree 代码树已还原，原提问已回填输入框）"
+              : "已时光回拨分叉至本轮前（原提问已回填输入框）"
+            : createWorktree
+              ? res.worktreeApplied
+                ? "已从检查点分叉并创建隔离 Worktree（已还原当时代码树）"
+                : "已从检查点分叉并创建隔离 Worktree"
+              : "已从检查点分叉新会话",
           "success",
         );
       }
@@ -648,7 +660,9 @@ export function ReviewTab({
       inlineCommentsCount={inlineComments.length}
       onDispatchInlineReview={(sendImmediately) => void handleDispatchInlineReview(sendImmediately)}
       onClearInlineComments={handleClearInlineComments}
-      onForkTurn={(turnId, createWorktree) => void handleForkTurn(turnId, createWorktree)}
+      onForkTurn={(turnId, createWorktree, snapshotTarget) =>
+        void handleForkTurn(turnId, createWorktree, snapshotTarget)
+      }
       onRollbackTurn={(turnId) => void handleRollbackTurn(turnId)}
       onRollbackSnapshot={(snap) => void handleRollbackSnapshot(snap)}
       showFloatingCommitDock={showFloatingCommitDock}

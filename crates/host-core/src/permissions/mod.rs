@@ -89,8 +89,7 @@ fn evaluate_core(
 ) -> Result<PermissionEvaluation> {
     let kind = canonicalize_tool_kind(tool_kind, tool_title, raw_input);
     let tool_key = derive_tool_key(&kind, tool_title, raw_input);
-    let safe_readonly_plan_exec =
-        session_mode == "plan" && is_safe_readonly_plan_execute(&kind, raw_input);
+    let safe_readonly_exec = is_safe_readonly_plan_execute(&kind, raw_input);
 
     // 1. Plan mode is strictly read-only: block workspace edits, mutating/arbitrary shell execution,
     //    and mutating proxied tools regardless of permission mode, declarative allow rules, or prior
@@ -178,15 +177,17 @@ fn evaluate_core(
         }
     }
 
-    // 4b. Pure read-only inspection commands in Plan mode (already cleared by declarative rules
-    //     and session deny grants) are auto-allowed so planning & read-only explorer subagents
-    //     can search the codebase without stalling or aborting the turn.
-    if safe_readonly_plan_exec {
-        return Ok(PermissionEvaluation::simple(
-            "allow",
-            tool_key,
-            "read-only inspection command in plan mode",
-        ));
+    // 4b. Pure read-only inspection commands in Plan mode (or non-ask execution modes) are
+    //     auto-allowed (already cleared by declarative rules and session deny grants) so planning,
+    //     accept-edits, and auto modes can inspect the repository without noisy prompts while
+    //     strict `ask` mode preserves explicit approval for every shell execution.
+    if safe_readonly_exec && (session_mode == "plan" || matches!(perm_mode, "accept-edits" | "auto")) {
+        let reason = if session_mode == "plan" {
+            "read-only inspection command in plan mode"
+        } else {
+            "read-only inspection command"
+        };
+        return Ok(PermissionEvaluation::simple("allow", tool_key, reason));
     }
 
     // 5. Fallback to session permission mode.

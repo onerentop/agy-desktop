@@ -21,6 +21,46 @@ import type { RustHostClient } from "../hostClient.ts";
 import { sanitizePersonaField } from "../memory/sanitizeMemoryText.ts";
 
 const BUILTIN_MCP_SERVER_NAMES = new Set(["agy-browser"]);
+const CONTINUE_SIGNAL_RE = /\[(?:CONTINUE_FIX|CHANGES_REQUESTED)\]/i;
+const ESCALATE_SIGNAL_RE = /\[ESCALATE_HUMAN\]/i;
+const NO_BUGS_SIGNAL_RE = /\[NO_BLOCKING_BUGS\]/i;
+const LGTM_BRACKET_RE = /\[LGTM\]/i;
+const LGTM_CONCLUSION_LINE_RE =
+  /^(?:[-*#>\s]*)(?:(?:终审|验收|审查|裁决|结论|状态)[^:\n：]{0,12}[:：]\s*)?(?:LGTM|APPROVED|审核通过|审查通过|无需继续修改|无需修改)(?:[\s.!！。]*)$/im;
+
+export interface RoundtableConvergenceResult {
+  converged: boolean;
+  /** Immediate stop even mid-round (e.g. human escalation or zero blocking bugs). */
+  stopImmediately: boolean;
+  signal: string | null;
+}
+
+/**
+ * Inspects a roundtable speaker's reply for explicit convergence or escalation markers so
+ * multi-round Bot group discussions stop early instead of burning tokens on redundant rounds.
+ */
+export function detectRoundtableConvergence(replyText: string): RoundtableConvergenceResult {
+  const clean = replyText.trim();
+  if (!clean) {
+    return { converged: false, stopImmediately: false, signal: null };
+  }
+  if (ESCALATE_SIGNAL_RE.test(clean)) {
+    return { converged: true, stopImmediately: true, signal: "[ESCALATE_HUMAN]" };
+  }
+  if (CONTINUE_SIGNAL_RE.test(clean)) {
+    return { converged: false, stopImmediately: false, signal: null };
+  }
+  if (NO_BUGS_SIGNAL_RE.test(clean)) {
+    return { converged: true, stopImmediately: true, signal: "[NO_BLOCKING_BUGS]" };
+  }
+  if (LGTM_BRACKET_RE.test(clean)) {
+    return { converged: true, stopImmediately: false, signal: "[LGTM]" };
+  }
+  if (LGTM_CONCLUSION_LINE_RE.test(clean)) {
+    return { converged: true, stopImmediately: false, signal: "LGTM" };
+  }
+  return { converged: false, stopImmediately: false, signal: null };
+}
 
 /**
  * Builds the authoritative Bot Persona system prompt block with explicit identity override
@@ -342,12 +382,137 @@ function extractTurnAssistantText(blocks: TranscriptBlock[], turnId: string): st
     .trim();
 }
 
+export interface MirrorGroupReplyInput {
+  groupSession: Session;
+  bot: MemoryBotProfile;
+  userPromptText: string;
+  assistantReplyText: string;
+  roundLabel?: string;
+  isZh: boolean;
+}
+
+const mirrorQueueByBotId = new Map<string, Promise<unknown>>();
+
+/**
+ * Mirrors a Bot's completed group-chat exchange into that Bot's dedicated top-level direct dialog
+ * session (creating one if it does not yet exist) so opening any individual Bot in the sidebar
+ * displays its group-chat tasks and replies alongside direct conversations.
+ *
+ * Strictly ignores child/worker sessions (`parentSessionId` / `workerRole`, e.g. hidden parallel
+ * blind-review workers) so mirrored messages are always visible in the Bot's sidebar dialog.
+ */
+export async function mirrorGroupTurnToBotDialog(
+  deps: {
+    host: RustHostClient;
+    emitEvent?: (event: { type: "sessions_updated"; sessionId?: string }) => void;
+  },
+  entry: MirrorGroupReplyInput,
+): Promise<string | null> {
+  const replyText = entry.assistantReplyText.trim();
+  if (!replyText) return null;
+
+  const runMirror = async (): Promise<string | null> => {
+    try {
+      const allSessions = await deps.host.call("session.list", { includeArchived: false });
+      const botDialogs = allSessions
+        .filter(
+          (s) =>
+            !s.archived &&
+            !s.isScheduled &&
+            !s.parentSessionId &&
+            !s.workerRole &&
+            s.id !== entry.groupSession.id &&
+            s.botId === entry.bot.id &&
+            (!s.participantBotIds || s.participantBotIds.length < 2),
+        )
+        .sort((a, b) => b.updatedAt - a.updatedAt);
+
+      let targetDialog = botDialogs[0] ?? null;
+      if (!targetDialog) {
+        targetDialog = await deps.host.call("session.create", {
+          projectId: null,
+          title: entry.bot.name,
+          botId: entry.bot.id,
+          mode: "agent",
+          permissionMode: clampPermissionMode(
+            entry.groupSession.permissionMode,
+            resolveBotPermissionCeiling(entry.bot),
+          ),
+          backendId: entry.bot.backendId ?? undefined,
+          modelId: entry.bot.modelId ?? undefined,
+        });
+      }
+
+      const groupTitle =
+        entry.groupSession.title?.trim() || (entry.isZh ? "Bot 群聊" : "Group Chat");
+      const header = entry.isZh
+        ? `[群聊同步 · ${groupTitle}${entry.roundLabel ? ` · ${entry.roundLabel}` : ""}]`
+        : `[Group Sync · ${groupTitle}${entry.roundLabel ? ` · ${entry.roundLabel}` : ""}]`;
+      const userText = `${header}\n${entry.userPromptText.trim()}`;
+
+      await deps.host.call("transcript.appendBlock", {
+        sessionId: targetDialog.id,
+        turnId: null,
+        role: "user",
+        kind: "text",
+        payload: {
+          text: userText,
+          groupSourceSessionId: entry.groupSession.id,
+          groupSourceTitle: groupTitle,
+        },
+      });
+      await deps.host.call("transcript.appendBlock", {
+        sessionId: targetDialog.id,
+        turnId: null,
+        role: "assistant",
+        kind: "text",
+        payload: {
+          text: replyText,
+          speakerBotId: entry.bot.id,
+          speakerBotName: entry.bot.name,
+          groupSourceSessionId: entry.groupSession.id,
+          groupSourceTitle: groupTitle,
+        },
+      });
+
+      deps.emitEvent?.({ type: "sessions_updated", sessionId: targetDialog.id });
+      return targetDialog.id;
+    } catch {
+      return null;
+    }
+  };
+
+  const botKey = entry.bot.id;
+  const prev = mirrorQueueByBotId.get(botKey) ?? Promise.resolve();
+  const next = prev.then(runMirror, runMirror);
+  mirrorQueueByBotId.set(botKey, next);
+  try {
+    return await next;
+  } finally {
+    if (mirrorQueueByBotId.get(botKey) === next) {
+      mirrorQueueByBotId.delete(botKey);
+    }
+  }
+}
+
 export async function dispatchMultiBotGroupPrompt(args: {
   input: SendPromptInput;
   session: Session;
   cfg: AppConfig;
   getSession: (id: string) => Promise<Session | null>;
   listTranscript: (sessionId: string) => Promise<TranscriptBlock[]>;
+  onBotReplyMirror?: (entry: MirrorGroupReplyInput) => Promise<unknown>;
+  onRoundtableConverged?: (info: {
+    round: number;
+    maxRounds: number;
+    speakerName: string;
+    signal: string;
+  }) => Promise<void>;
+  runParallelBlindPeers?: (
+    peers: readonly MemoryBotProfile[],
+    buildPrefix: (bot: MemoryBotProfile) => string,
+    meta: { round: number; totalRounds: number; roundLabel?: string; signal?: AbortSignal },
+  ) => Promise<Array<{ bot: MemoryBotProfile; ok: boolean; replyText: string }>>;
   executeTurn: (
     input: SendPromptInput,
     onComplete?: (res: { status: "completed" | "cancelled" | "error"; error?: string }) => void,
@@ -384,6 +549,34 @@ export async function dispatchMultiBotGroupPrompt(args: {
 
   const isZh = (args.cfg.locale ?? "zh-CN") === "zh-CN";
 
+  const readReply = async (turnId: string): Promise<string> => {
+    const blocks = await args.listTranscript(args.session.id).catch(() => []);
+    return extractTurnAssistantText(blocks, turnId);
+  };
+
+  const mirrorReply = async (
+    bot: MemoryBotProfile,
+    assistantReplyText: string,
+    roundLabel?: string,
+  ): Promise<void> => {
+    if (!args.onBotReplyMirror || !assistantReplyText.trim()) return;
+    await args
+      .onBotReplyMirror({
+        groupSession: args.session,
+        bot,
+        userPromptText: args.input.text,
+        assistantReplyText,
+        roundLabel,
+        isZh,
+      })
+      .catch(() => {});
+  };
+
+  const formatRoundLabel = (round: number, totalRounds: number): string | undefined => {
+    if (totalRounds <= 1) return undefined;
+    return isZh ? `第 ${round}/${totalRounds} 轮` : `Round ${round}/${totalRounds}`;
+  };
+
   if (targets.length === 1) {
     const singlePrefix = buildGroupRelayPrefix({
       speaker: firstTarget,
@@ -392,15 +585,28 @@ export async function dispatchMultiBotGroupPrompt(args: {
       isZh,
       mode: "relay",
     });
-    return await args.executeTurn(
+    let resolveSingle!: (res: { status: "completed" | "cancelled" | "error" }) => void;
+    const singleDone = new Promise<{ status: "completed" | "cancelled" | "error" }>((r) => {
+      resolveSingle = r;
+    });
+    const singleResult = await args.executeTurn(
       args.input,
-      undefined,
+      (res) => resolveSingle(res),
       { overrideBotId: firstTarget.id, extraPromptPrefix: singlePrefix },
       args.session,
     );
+    void (async () => {
+      const status = await singleDone;
+      if (status.status === "cancelled") return;
+      const replyText = await readReply(singleResult.turnId);
+      await mirrorReply(firstTarget, replyText);
+    })();
+    return singleResult;
   }
 
   const firstBlind = mode === "parallel" || mode === "independent_review";
+  const firstTotalRounds =
+    mode === "roundtable" ? maxRounds : mode === "independent_review" ? 2 : 1;
   const firstPrefix = buildGroupRelayPrefix({
     speaker: firstTarget,
     participants,
@@ -408,7 +614,7 @@ export async function dispatchMultiBotGroupPrompt(args: {
     isZh,
     mode,
     round: 1,
-    maxRounds: mode === "roundtable" ? maxRounds : mode === "independent_review" ? 2 : 1,
+    maxRounds: firstTotalRounds,
     blindRound: firstBlind,
   });
 
@@ -423,16 +629,45 @@ export async function dispatchMultiBotGroupPrompt(args: {
     args.session,
   );
 
+  // Launch parallel blind peers IMMEDIATELY alongside the first speaker when supported so
+  // `parallel` and `independent_review` Round 1 run truly concurrently (1x latency instead of Nx).
+  const remainingPeers = targets.slice(1);
+  // Aborted when the primary speaker's turn is cancelled so concurrently launched blind peers stop
+  // burning tokens and never append ghost replies into the cancelled group room.
+  const blindAbort = new AbortController();
+  const parallelBlindPromise =
+    firstBlind && args.runParallelBlindPeers && remainingPeers.length > 0
+      ? args.runParallelBlindPeers(
+          remainingPeers,
+          (peerBot) =>
+            buildGroupRelayPrefix({
+              speaker: peerBot,
+              participants,
+              priorReplies: [],
+              isZh,
+              mode,
+              round: 1,
+              maxRounds: firstTotalRounds,
+              blindRound: true,
+            }),
+          {
+            round: 1,
+            totalRounds: firstTotalRounds,
+            roundLabel: formatRoundLabel(1, firstTotalRounds),
+            signal: blindAbort.signal,
+          },
+        )
+      : null;
+
   void (async () => {
     const status0 = await firstDone;
-    if (status0.status === "cancelled") return;
-
-    const readReply = async (turnId: string): Promise<string> => {
-      const blocks = await args.listTranscript(args.session.id).catch(() => []);
-      return extractTurnAssistantText(blocks, turnId);
-    };
+    if (status0.status === "cancelled") {
+      blindAbort.abort();
+      return;
+    }
 
     const firstReplyText = await readReply(firstResult.turnId);
+    await mirrorReply(firstTarget, firstReplyText, formatRoundLabel(1, firstTotalRounds));
     const round1Replies: Array<{ botName: string; text: string }> = firstReplyText
       ? [{ botName: firstTarget.name, text: firstReplyText }]
       : [];
@@ -474,6 +709,7 @@ export async function dispatchMultiBotGroupPrompt(args: {
           return { ok: false, replyText: "" };
         }
         const replyText = await readReply(step.turnId);
+        await mirrorReply(bot, replyText, formatRoundLabel(opts.round, opts.totalRounds));
         return { ok: true, replyText };
       } catch {
         return { ok: false, replyText: "" };
@@ -481,7 +717,11 @@ export async function dispatchMultiBotGroupPrompt(args: {
     };
 
     if (mode === "parallel") {
-      for (const nextBot of targets.slice(1)) {
+      if (parallelBlindPromise) {
+        await parallelBlindPromise.catch(() => []);
+        return;
+      }
+      for (const nextBot of remainingPeers) {
         const step = await runStep(nextBot, {
           priorReplies: [],
           round: 1,
@@ -495,16 +735,25 @@ export async function dispatchMultiBotGroupPrompt(args: {
 
     if (mode === "independent_review") {
       // Round 1: all remaining members answer blind without seeing each other's Round 1 output
-      for (const nextBot of targets.slice(1)) {
-        const step = await runStep(nextBot, {
-          priorReplies: [],
-          round: 1,
-          totalRounds: 2,
-          blindRound: true,
-        });
-        if (!step.ok) return;
-        if (step.replyText) {
-          round1Replies.push({ botName: nextBot.name, text: step.replyText });
+      if (parallelBlindPromise) {
+        const peerResults = await parallelBlindPromise.catch(() => []);
+        for (const item of peerResults) {
+          if (item.ok && item.replyText) {
+            round1Replies.push({ botName: item.bot.name, text: item.replyText });
+          }
+        }
+      } else {
+        for (const nextBot of remainingPeers) {
+          const step = await runStep(nextBot, {
+            priorReplies: [],
+            round: 1,
+            totalRounds: 2,
+            blindRound: true,
+          });
+          if (!step.ok) return;
+          if (step.replyText) {
+            round1Replies.push({ botName: nextBot.name, text: step.replyText });
+          }
         }
       }
       // Round 2: reveal all blind Round 1 answers and run structured cross-critique
@@ -525,8 +774,27 @@ export async function dispatchMultiBotGroupPrompt(args: {
     }
 
     if (mode === "roundtable") {
+      // Track latest convergence signal per round so we stop early once the team reaches LGTM,
+      // NO_BLOCKING_BUGS, or ESCALATE_HUMAN instead of burning remaining rounds.
+      let roundConvergence: { speakerName: string; signal: string } | null = null;
+      const firstConv = detectRoundtableConvergence(firstReplyText);
+      if (firstConv.converged && firstConv.signal) {
+        if (firstConv.stopImmediately) {
+          await args
+            .onRoundtableConverged?.({
+              round: 1,
+              maxRounds,
+              speakerName: firstTarget.name,
+              signal: firstConv.signal,
+            })
+            .catch(() => {});
+          return;
+        }
+        roundConvergence = { speakerName: firstTarget.name, signal: firstConv.signal };
+      }
+
       // Complete Round 1 for remaining participants, then run rounds 2..maxRounds
-      for (const nextBot of targets.slice(1)) {
+      for (const nextBot of remainingPeers) {
         const step = await runStep(nextBot, {
           priorReplies: cumulativeReplies,
           round: 1,
@@ -536,9 +804,41 @@ export async function dispatchMultiBotGroupPrompt(args: {
         if (!step.ok) return;
         if (step.replyText) {
           cumulativeReplies.push({ botName: nextBot.name, text: step.replyText });
+          const conv = detectRoundtableConvergence(step.replyText);
+          if (conv.converged && conv.signal) {
+            if (conv.stopImmediately) {
+              await args
+                .onRoundtableConverged?.({
+                  round: 1,
+                  maxRounds,
+                  speakerName: nextBot.name,
+                  signal: conv.signal,
+                })
+                .catch(() => {});
+              return;
+            }
+            roundConvergence = { speakerName: nextBot.name, signal: conv.signal };
+          } else if (/\[(?:CONTINUE_FIX|CHANGES_REQUESTED)\]/i.test(step.replyText)) {
+            roundConvergence = null;
+          }
         }
       }
+      if (roundConvergence) {
+        if (maxRounds > 1) {
+          await args
+            .onRoundtableConverged?.({
+              round: 1,
+              maxRounds,
+              speakerName: roundConvergence.speakerName,
+              signal: roundConvergence.signal,
+            })
+            .catch(() => {});
+        }
+        return;
+      }
+
       for (let round = 2; round <= maxRounds; round += 1) {
+        roundConvergence = null;
         for (const bot of targets) {
           const step = await runStep(bot, {
             priorReplies: cumulativeReplies.slice(-8),
@@ -549,7 +849,37 @@ export async function dispatchMultiBotGroupPrompt(args: {
           if (!step.ok) return;
           if (step.replyText) {
             cumulativeReplies.push({ botName: `${bot.name} (R${round})`, text: step.replyText });
+            const conv = detectRoundtableConvergence(step.replyText);
+            if (conv.converged && conv.signal) {
+              if (conv.stopImmediately) {
+                await args
+                  .onRoundtableConverged?.({
+                    round,
+                    maxRounds,
+                    speakerName: bot.name,
+                    signal: conv.signal,
+                  })
+                  .catch(() => {});
+                return;
+              }
+              roundConvergence = { speakerName: bot.name, signal: conv.signal };
+            } else if (/\[(?:CONTINUE_FIX|CHANGES_REQUESTED)\]/i.test(step.replyText)) {
+              roundConvergence = null;
+            }
           }
+        }
+        if (roundConvergence) {
+          if (round < maxRounds) {
+            await args
+              .onRoundtableConverged?.({
+                round,
+                maxRounds,
+                speakerName: roundConvergence.speakerName,
+                signal: roundConvergence.signal,
+              })
+              .catch(() => {});
+          }
+          return;
         }
       }
       return;

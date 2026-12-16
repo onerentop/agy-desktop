@@ -8,14 +8,9 @@ import type {
   BackgroundTaskOutput,
   BackgroundTaskSummary,
   ComputerDisplayMetrics,
-  ComputerRect,
-  ComputerUiInvokeAction,
-  ComputerUiNode,
-  ComputerUiTreeSnapshot,
   ComputerUseCheckResult,
   ComputerUseGrant,
   ComputerUsePolicyState,
-  ComputerWindowInfo,
   ContextCheckpoint,
   CustomMode,
   CustomSubagent,
@@ -34,7 +29,6 @@ import type {
   McpServer,
   McpTransport,
   ModeRun,
-  PermissionDecision,
   PermissionDryRunInput,
   PermissionEvaluationResult,
   PermissionGrant,
@@ -47,6 +41,7 @@ import type {
   PluginState,
   Project,
   ProjectMemory,
+  ProjectMemoryCategory,
   ProxyValidationResult,
   PtyCreateParams,
   PtyCreateResult,
@@ -56,6 +51,7 @@ import type {
   QuotaSummaryStats,
   RemoteHost,
   RemoteHostAuthKind,
+  RepoMapResult,
   ReviewSnapshot,
   ScheduledRun,
   ScheduledRunStatus,
@@ -86,6 +82,12 @@ import type {
   WorktreeStatus,
   WorktreeSyncResult,
 } from "./domain.ts";
+import type {
+  ComputerNativeExecuteParams,
+  ComputerNativeExecuteResult,
+} from "./rpcPayloadTypes.ts";
+
+export type { ComputerNativeExecuteParams, ComputerNativeExecuteResult };
 
 export const RpcErrorSchema = z.object({
   code: z.number().int(),
@@ -389,6 +391,10 @@ export interface HostRpcMethods {
     params: { projectPath: string; query: string; limit?: number };
     result: string[];
   };
+  "files.repoMap": {
+    params: { projectPath: string; focusFiles?: string[]; maxTokens?: number };
+    result: RepoMapResult;
+  };
 
   "review.status": { params: { projectPath: string }; result: ReviewStatusResult };
   "review.capturePreTurn": {
@@ -510,14 +516,40 @@ export interface HostRpcMethods {
   "subagent.toggle": { params: { id: string; enabled: boolean }; result: CustomSubagent };
   "subagent.delete": { params: { id: string }; result: { ok: true } };
 
-  "memory.list": { params: { projectId: string }; result: ProjectMemory[] };
+  "memory.list": {
+    params: { projectId: string; includeInvalidated?: boolean };
+    result: ProjectMemory[];
+  };
   "memory.create": {
-    params: { projectId: string; title: string; content: string; enabled?: boolean };
+    params: {
+      projectId: string;
+      title: string;
+      content: string;
+      enabled?: boolean;
+      category?: ProjectMemoryCategory;
+    };
     result: ProjectMemory;
   };
   "memory.update": {
-    params: { id: string; title?: string; content?: string; enabled?: boolean };
+    params: {
+      id: string;
+      title?: string;
+      content?: string;
+      enabled?: boolean;
+      category?: ProjectMemoryCategory;
+      invalidatedAt?: number | null;
+    };
     result: ProjectMemory;
+  };
+  "memory.supersede": {
+    params: {
+      oldId: string;
+      title: string;
+      content: string;
+      category?: ProjectMemoryCategory;
+      enabled?: boolean;
+    };
+    result: { superseded: ProjectMemory; created: ProjectMemory };
   };
   "memory.delete": { params: { id: string }; result: { ok: true } };
 
@@ -987,78 +1019,8 @@ export interface HostRpcMethods {
     result: ComputerDisplayMetrics;
   };
   "computer.nativeExecute": {
-    params: {
-      actionKind: string;
-      sessionId?: string | null;
-      selfPid?: number | null;
-      x?: number;
-      y?: number;
-      fromX?: number;
-      fromY?: number;
-      toX?: number;
-      toY?: number;
-      button?: string;
-      clicks?: number;
-      modifiers?: string[];
-      deltaX?: number;
-      deltaY?: number;
-      text?: string;
-      submit?: boolean;
-      key?: string;
-      windowTitle?: string;
-      targetProcess?: string;
-      refId?: string;
-      uiAction?: ComputerUiInvokeAction;
-      maxDepth?: number;
-      maxNodes?: number;
-      query?: string;
-      value?: string;
-      srcRect?: ComputerRect;
-      dstWidth?: number;
-      dstHeight?: number;
-      maxEdge?: number;
-      annotate?: boolean;
-      maxWaitMs?: number;
-      settleMs?: number;
-      minWaitMs?: number;
-      pollIntervalMs?: number;
-      expectTitleChange?: boolean;
-    };
-    result: {
-      ok: boolean;
-      check: ComputerUseCheckResult;
-      message: string;
-      displayMetrics?: ComputerDisplayMetrics;
-      activeWindow?: ComputerWindowInfo | null;
-      targetWindow?: ComputerWindowInfo | null;
-      resolvedPoint?: { x: number; y: number };
-      cornerAbortTriggered?: boolean;
-      uiTree?: ComputerUiTreeSnapshot;
-      uiNode?: ComputerUiNode;
-      executedPattern?: string;
-      blockedWindow?: string | null;
-      somSkippedReason?: string | null;
-      settle?: {
-        settled: boolean;
-        elapsedMs: number;
-        samples: number;
-        changed: boolean;
-        titleChanged: boolean;
-        finalTitle: string;
-        lastDiffScore: number;
-        backend: string;
-      };
-      nativeCapture?: {
-        bgraPath: string;
-        width: number;
-        height: number;
-        region: ComputerRect;
-        elapsedMs: number;
-        backend?: string;
-        dirtyRects?: number;
-        reusedCachedFrame?: boolean;
-      };
-    };
+    params: ComputerNativeExecuteParams;
+    result: ComputerNativeExecuteResult;
   };
 
   "issueTrigger.list": {

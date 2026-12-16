@@ -1,5 +1,5 @@
 use super::{param_str, MethodNotFound};
-use crate::{workspace, HostContext};
+use crate::{repomap, workspace, HostContext};
 use anyhow::Result;
 use serde_json::{json, Value};
 
@@ -66,6 +66,29 @@ pub(super) fn handle(_ctx: &HostContext, method: &str, params: &Value) -> Result
                 project_path,
                 query,
                 limit,
+            )?)?)
+        }
+
+        "files.repoMap" => {
+            let project_path = param_str(params, "projectPath")?;
+            let focus_files: Vec<String> = params
+                .get("focusFiles")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_str)
+                        .map(|s| s.to_string())
+                        .collect()
+                })
+                .unwrap_or_default();
+            let max_tokens = params
+                .get("maxTokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(1200) as usize;
+            Ok(serde_json::to_value(repomap::build_repo_map(
+                project_path,
+                &focus_files,
+                max_tokens,
             )?)?)
         }
 

@@ -347,13 +347,28 @@ impl Database {
         })
     }
 
-    // --- Project Memories ---
+    // --- Project Memories (Bi-Temporal Validity) ---
 
+    #[cfg(test)]
     pub fn memory_list(&self, project_id: &str) -> Result<Vec<ProjectMemoryRow>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id, project_id, title, content, enabled, created_at, updated_at
-             FROM project_memories WHERE project_id = ?1 ORDER BY updated_at DESC",
-        )?;
+        self.memory_list_filtered(project_id, true)
+    }
+
+    pub fn memory_list_filtered(
+        &self,
+        project_id: &str,
+        include_invalidated: bool,
+    ) -> Result<Vec<ProjectMemoryRow>> {
+        let sql = if include_invalidated {
+            "SELECT id, project_id, title, content, enabled, created_at, updated_at, category, valid_from, invalidated_at, superseded_by_id
+             FROM project_memories WHERE project_id = ?1
+             ORDER BY (invalidated_at IS NOT NULL) ASC, updated_at DESC"
+        } else {
+            "SELECT id, project_id, title, content, enabled, created_at, updated_at, category, valid_from, invalidated_at, superseded_by_id
+             FROM project_memories WHERE project_id = ?1 AND invalidated_at IS NULL
+             ORDER BY updated_at DESC"
+        };
+        let mut stmt = self.conn.prepare(sql)?;
         let rows = stmt.query_map(params![project_id], map_memory_row)?;
         let mut out = Vec::new();
         for r in rows {
@@ -366,7 +381,7 @@ impl Database {
         let row = self
             .conn
             .query_row(
-                "SELECT id, project_id, title, content, enabled, created_at, updated_at
+                "SELECT id, project_id, title, content, enabled, created_at, updated_at, category, valid_from, invalidated_at, superseded_by_id
                  FROM project_memories WHERE id = ?1",
                 params![id],
                 map_memory_row,
@@ -375,6 +390,7 @@ impl Database {
         Ok(row)
     }
 
+    #[cfg(test)]
     pub fn memory_create(
         &self,
         project_id: &str,
@@ -382,20 +398,33 @@ impl Database {
         content: &str,
         enabled: bool,
     ) -> Result<ProjectMemoryRow> {
+        self.memory_create_ext(project_id, title, content, enabled, None)
+    }
+
+    pub fn memory_create_ext(
+        &self,
+        project_id: &str,
+        title: &str,
+        content: &str,
+        enabled: bool,
+        category: Option<&str>,
+    ) -> Result<ProjectMemoryRow> {
         let clean_title = title.trim();
         if clean_title.is_empty() {
             anyhow::bail!("memory title is required");
         }
+        let cat = normalize_memory_category(category);
         let id = Uuid::new_v4().to_string();
         let ts = now_ms();
         self.conn.execute(
-            "INSERT INTO project_memories(id, project_id, title, content, enabled, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?6)",
-            params![id, project_id, clean_title, content, i32::from(enabled), ts],
+            "INSERT INTO project_memories(id, project_id, title, content, enabled, category, valid_from, invalidated_at, superseded_by_id, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?7, ?7)",
+            params![id, project_id, clean_title, content, i32::from(enabled), cat, ts],
         )?;
         self.memory_get(&id)?.context("memory creation failed")
     }
 
+    #[cfg(test)]
     pub fn memory_update(
         &self,
         id: &str,
@@ -403,16 +432,96 @@ impl Database {
         content: Option<&str>,
         enabled: Option<bool>,
     ) -> Result<ProjectMemoryRow> {
+        self.memory_update_ext(id, title, content, enabled, None, None)
+    }
+
+    pub fn memory_update_ext(
+        &self,
+        id: &str,
+        title: Option<&str>,
+        content: Option<&str>,
+        enabled: Option<bool>,
+        category: Option<&str>,
+        invalidated_at: Option<Option<i64>>,
+    ) -> Result<ProjectMemoryRow> {
         let cur = self.memory_get(id)?.context("memory not found")?;
         let new_title = title.map(str::trim).filter(|s| !s.is_empty()).unwrap_or(&cur.title);
         let new_content = content.unwrap_or(&cur.content);
         let new_enabled = enabled.unwrap_or(cur.enabled);
+        let new_cat = category
+            .map(|c| normalize_memory_category(Some(c)))
+            .unwrap_or_else(|| cur.category.clone());
+        let new_invalidated = match invalidated_at {
+            Some(v) => v,
+            None => cur.invalidated_at,
+        };
         let ts = now_ms();
         self.conn.execute(
-            "UPDATE project_memories SET title = ?1, content = ?2, enabled = ?3, updated_at = ?4 WHERE id = ?5",
-            params![new_title, new_content, i32::from(new_enabled), ts, id],
+            "UPDATE project_memories
+             SET title = ?1, content = ?2, enabled = ?3, category = ?4, invalidated_at = ?5, updated_at = ?6
+             WHERE id = ?7",
+            params![
+                new_title,
+                new_content,
+                i32::from(new_enabled),
+                new_cat,
+                new_invalidated,
+                ts,
+                id
+            ],
         )?;
         self.memory_get(id)?.context("memory disappeared")
+    }
+
+    pub fn memory_supersede(
+        &self,
+        old_id: &str,
+        title: &str,
+        content: &str,
+        category: Option<&str>,
+        enabled: bool,
+    ) -> Result<(ProjectMemoryRow, ProjectMemoryRow)> {
+        let old_mem = self
+            .memory_get(old_id)?
+            .context("target memory to supersede not found")?;
+        let clean_title = title.trim();
+        if clean_title.is_empty() {
+            anyhow::bail!("new memory title is required");
+        }
+        let cat = category
+            .map(|c| normalize_memory_category(Some(c)))
+            .unwrap_or_else(|| old_mem.category.clone());
+        let new_id = Uuid::new_v4().to_string();
+        let ts = now_ms();
+        self.with_savepoint("memory_supersede", || {
+            self.conn.execute(
+                "INSERT INTO project_memories(id, project_id, title, content, enabled, category, valid_from, invalidated_at, superseded_by_id, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?7, ?7)",
+                params![
+                    new_id,
+                    old_mem.project_id,
+                    clean_title,
+                    content,
+                    i32::from(enabled),
+                    cat,
+                    ts
+                ],
+            )?;
+            self.conn.execute(
+                "UPDATE project_memories
+                 SET enabled = 0, invalidated_at = ?1, superseded_by_id = ?2, updated_at = ?1
+                 WHERE id = ?3",
+                params![ts, new_id, old_id],
+            )?;
+            Ok(())
+        })?;
+        let superseded = self
+            .memory_get(old_id)?
+            .context("superseded memory disappeared")?;
+        let created = self
+            .memory_get(&new_id)?
+            .context("newly superseding memory disappeared")?;
+        Ok((superseded, created))
     }
 
     pub fn memory_delete(&self, id: &str) -> Result<()> {
@@ -471,14 +580,35 @@ fn map_project_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectRow> {
 }
 
 
+fn normalize_memory_category(category: Option<&str>) -> String {
+    match category.map(str::trim) {
+        Some("architecture") => "architecture".to_string(),
+        Some("pitfall") => "pitfall".to_string(),
+        Some("status") => "status".to_string(),
+        _ => "convention".to_string(),
+    }
+}
+
 fn map_memory_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectMemoryRow> {
+    let created_at: i64 = row.get(5)?;
+    let valid_from: i64 = row.get::<_, i64>(8).unwrap_or(created_at);
     Ok(ProjectMemoryRow {
         id: row.get(0)?,
         project_id: row.get(1)?,
         title: row.get(2)?,
         content: row.get(3)?,
         enabled: row.get::<_, i32>(4)? != 0,
-        created_at: row.get(5)?,
+        category: row
+            .get::<_, String>(7)
+            .unwrap_or_else(|_| "convention".to_string()),
+        valid_from: if valid_from > 0 {
+            valid_from
+        } else {
+            created_at
+        },
+        invalidated_at: row.get(9).unwrap_or(None),
+        superseded_by_id: row.get(10).unwrap_or(None),
+        created_at,
         updated_at: row.get(6)?,
     })
 }

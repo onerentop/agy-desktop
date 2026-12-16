@@ -1528,6 +1528,35 @@ fn v11_to_v12_migration_and_cached_read_tokens_stats() {
 }
 
 #[test]
+fn stats_token_usage_aggregates_per_bot_clear_metrics() {
+    let db = Database::open_in_memory().expect("db");
+    let sess = db
+        .session_create(None, Some("BotClear"), Some("agent"), Some("auto"), Some("claude-sonnet-5-5"), None)
+        .expect("create session");
+    db.conn
+        .execute("UPDATE sessions SET bot_id = ?1 WHERE id = ?2", params!["dev-fixer", sess.id])
+        .expect("bind bot_id");
+
+    let t1 = db.turn_start(&sess.id, None).expect("t1");
+    db.turn_finish(&t1.id, "completed", None, 4_000, 800, 200, 2_000, Some(300), Some(1_200))
+        .expect("finish t1");
+    let t2 = db.turn_start(&sess.id, None).expect("t2");
+    db.turn_finish(&t2.id, "error", None, 2_000, 100, 0, 0, Some(500), Some(600))
+        .expect("finish t2");
+
+    let stats = db.stats_token_usage(30, None).expect("stats");
+    assert_eq!(stats.by_bot.len(), 1);
+    let bot_row = &stats.by_bot[0];
+    assert_eq!(bot_row.bot_id.as_deref(), Some("dev-fixer"));
+    assert_eq!(bot_row.turns, 2);
+    assert_eq!(bot_row.completed_turns, 1);
+    assert_eq!(bot_row.failed_turns, 1);
+    assert_eq!(bot_row.cancelled_turns, 0);
+    assert_eq!(bot_row.avg_ttft_ms, Some(400));
+    assert!(bot_row.avg_duration_ms.is_some());
+}
+
+#[test]
 fn v13_session_fork_at_turn_preserves_source_and_truncates_fork() {
     let db = Database::open_in_memory().expect("db");
     let sess = db
@@ -2195,6 +2224,82 @@ fn migration_v16_to_v17_bot_routines_and_group_chat_idempotent() {
         let tasks = db.schedule_list().expect("list tasks");
         assert_eq!(tasks.len(), 1);
         assert_eq!(tasks[0].bot_id.as_deref(), Some("default-assistant"));
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_v17_to_v18_bitemporal_project_memories_idempotent() {
+    let dir = std::env::temp_dir().join(format!(
+        "agy-host-core-v18-test-{}",
+        uuid::Uuid::new_v4()
+    ));
+    let _ = std::fs::create_dir_all(&dir);
+    let db_path = dir.join("state.db");
+
+    {
+        let db = Database::open(&db_path).expect("open fresh db");
+        let proj = db
+            .project_open_or_create(&dir.to_string_lossy(), Some("BiTemporal Repo"))
+            .expect("create project");
+        let v1 = db
+            .memory_create_ext(
+                &proj.id,
+                "State Store Rule",
+                "Use Redux Toolkit for global UI state",
+                true,
+                Some("architecture"),
+            )
+            .expect("create v1 memory");
+        assert_eq!(v1.category, "architecture");
+        assert!(v1.valid_from > 0);
+        assert_eq!(v1.invalidated_at, None);
+        assert_eq!(v1.superseded_by_id, None);
+
+        let (superseded, created) = db
+            .memory_supersede(
+                &v1.id,
+                "State Store Rule",
+                "Use Zustand v5 atomic selectors for global UI state",
+                Some("architecture"),
+                true,
+            )
+            .expect("supersede v1 memory");
+        assert!(!superseded.enabled);
+        assert!(superseded.invalidated_at.is_some());
+        assert_eq!(superseded.superseded_by_id.as_deref(), Some(created.id.as_str()));
+        assert!(created.enabled);
+        assert_eq!(created.invalidated_at, None);
+
+        let active_only = db
+            .memory_list_filtered(&proj.id, false)
+            .expect("list active memories");
+        assert_eq!(active_only.len(), 1);
+        assert_eq!(active_only[0].id, created.id);
+
+        let full_timeline = db
+            .memory_list_filtered(&proj.id, true)
+            .expect("list full timeline");
+        assert_eq!(full_timeline.len(), 2);
+
+        db.conn
+            .execute_batch("PRAGMA user_version = 17;")
+            .expect("downgrade version to 17");
+    }
+
+    {
+        let db = Database::open(&db_path).expect("reopen v17 -> v18");
+        let ver: i32 = db
+            .conn
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(ver, CURRENT_SCHEMA_VERSION);
+        let projects = db.project_list(true).expect("list projects");
+        let timeline = db
+            .memory_list_filtered(&projects[0].id, true)
+            .expect("list timeline after reopen");
+        assert_eq!(timeline.len(), 2);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

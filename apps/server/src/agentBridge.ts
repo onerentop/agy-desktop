@@ -523,6 +523,7 @@ export class AgentBridge {
       emitEvent: (event) => this.emitEvent(event),
       notifyTurnFinished: (event) => this.notifyTurnFinished(event),
       isSessionRunning: (sessionId) => this.isSessionRunning(sessionId),
+      cancelTurn: (sessionId) => this.cancelTurn(sessionId),
       getActiveTurnRuntime: (sessionId) => this.getActiveTurnRuntime(sessionId),
       recordAccountTier: (slug, tier) => this.quotaService.recordAccountTier(slug, tier),
       recordRateLimitHit: (...args) => this.quotaService.recordRateLimitHit(...args),
@@ -1163,6 +1164,12 @@ export class AgentBridge {
     visualRender: { visualId: string; title: string; height: number },
   ): void {
     this.streamPersistence.recordRenderedVisual(sessionId, visualRender);
+  }
+
+  emitSessionsUpdated(sessionId?: string): void {
+    this.emitEvent(
+      sessionId ? { type: "sessions_updated", sessionId } : { type: "sessions_updated" },
+    );
   }
 
   private makeCallbacks(...args: Parameters<StreamPersistenceService["makeCallbacks"]>) {

@@ -324,31 +324,102 @@ export function UsageQuotaSection() {
               </div>
               {usageStats.byBot && usageStats.byBot.length > 0 && (
                 <div className="mt-3 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3">
-                  <div className="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-                    {isZh ? "按 Bot 消耗分布" : "Usage by Bot"}
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-medium text-[var(--text-secondary)]">
+                      {isZh
+                        ? "Bot CLEAR 效能看板（Cost · Latency · Reliability）"
+                        : "Bot CLEAR Performance (Cost · Latency · Reliability)"}
+                    </span>
+                    <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                      {usageStats.byBot.length} {isZh ? "位活跃 Bot" : "active"}
+                    </span>
                   </div>
-                  <div className="flex flex-col gap-1 text-[11px]">
-                    {usageStats.byBot.map((b) => {
-                      const matched = (configuredBots ?? []).find((x) => x.id === b.botId);
-                      const label = matched?.name ?? b.botId ?? (isZh ? "未命名 Bot" : "Bot");
-                      return (
-                        <div
-                          key={b.botId ?? "__unknown_bot__"}
-                          className="flex items-center justify-between gap-2"
-                        >
-                          <span className="truncate text-[var(--text-primary)]">
-                            {label}{" "}
-                            <span className="font-mono text-[10px] text-[var(--text-muted)]">
-                              ({b.turns} {isZh ? "轮" : "turns"})
-                            </span>
-                          </span>
-                          <span className="shrink-0 font-mono text-[var(--text-muted)]">
-                            {(b.inputTokens + b.outputTokens + b.thinkingTokens).toLocaleString()} ·
-                            ${b.estimatedCostUsd.toFixed(3)}
-                          </span>
-                        </div>
-                      );
-                    })}
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-[11px]">
+                      <thead>
+                        <tr className="border-b border-[var(--border-subtle)] text-left text-[10px] text-[var(--text-muted)]">
+                          <th className="py-1 pr-2 font-medium">Bot</th>
+                          <th className="py-1 px-2 font-medium">{isZh ? "完成率" : "Pass"}</th>
+                          <th className="py-1 px-2 font-medium">
+                            {isZh ? "首字 / 均耗" : "TTFT / Avg"}
+                          </th>
+                          <th className="py-1 px-2 font-medium">{isZh ? "缓存命中" : "Cache"}</th>
+                          <th className="py-1 pl-2 text-right font-medium">
+                            {isZh ? "Token / 费用" : "Tokens / Cost"}
+                          </th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {usageStats.byBot.map((b) => {
+                          const matched = (configuredBots ?? []).find((x) => x.id === b.botId);
+                          const label = matched?.name ?? b.botId ?? (isZh ? "未命名 Bot" : "Bot");
+                          const settled =
+                            (b.completedTurns ?? 0) +
+                            (b.failedTurns ?? 0) +
+                            (b.cancelledTurns ?? 0);
+                          const passRate =
+                            settled > 0
+                              ? Math.round(((b.completedTurns ?? 0) / settled) * 100)
+                              : null;
+                          const cachePct =
+                            b.inputTokens > 0 && (b.cachedReadTokens ?? 0) > 0
+                              ? Math.min(
+                                  100,
+                                  Math.round(((b.cachedReadTokens ?? 0) / b.inputTokens) * 100),
+                                )
+                              : 0;
+                          const ttftLabel =
+                            typeof b.avgTtftMs === "number"
+                              ? `${(b.avgTtftMs / 1000).toFixed(1)}s`
+                              : "—";
+                          const durLabel =
+                            typeof b.avgDurationMs === "number"
+                              ? `${(b.avgDurationMs / 1000).toFixed(1)}s`
+                              : "—";
+                          const passCls =
+                            passRate === null
+                              ? "text-[var(--text-muted)]"
+                              : passRate >= 90
+                                ? "text-[var(--status-success)]"
+                                : passRate >= 75
+                                  ? "text-[var(--status-warning)]"
+                                  : "text-[var(--status-error)]";
+                          return (
+                            <tr
+                              key={b.botId ?? "__unknown_bot__"}
+                              className="border-b border-[var(--border-subtle)]/60 last:border-none"
+                            >
+                              <td className="py-1.5 pr-2">
+                                <span className="font-medium text-[var(--text-primary)]">
+                                  {label}
+                                </span>{" "}
+                                <span className="font-mono text-[10px] text-[var(--text-muted)]">
+                                  ({b.turns}
+                                  {isZh ? "轮" : "t"})
+                                </span>
+                              </td>
+                              <td className={`py-1.5 px-2 font-mono font-medium ${passCls}`}>
+                                {passRate === null ? "—" : `${passRate}%`}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono text-[var(--text-muted)]">
+                                {ttftLabel} / {durLabel}
+                              </td>
+                              <td className="py-1.5 px-2 font-mono text-[var(--text-muted)]">
+                                {cachePct > 0 ? `${cachePct}%` : "—"}
+                              </td>
+                              <td className="py-1.5 pl-2 text-right font-mono text-[var(--text-muted)]">
+                                {(
+                                  b.inputTokens +
+                                  b.outputTokens +
+                                  b.thinkingTokens
+                                ).toLocaleString()}{" "}
+                                · ${b.estimatedCostUsd.toFixed(3)}
+                              </td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
               )}

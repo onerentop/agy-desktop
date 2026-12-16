@@ -4,7 +4,7 @@ use anyhow::Result;
 use rusqlite::params;
 use serde_json::{json, Value};
 
-pub(super) const CURRENT_SCHEMA_VERSION: i32 = 17;
+pub(super) const CURRENT_SCHEMA_VERSION: i32 = 18;
 
 fn table_exists(tx: &rusqlite::Transaction<'_>, table: &str) -> Result<bool> {
     let exists: bool = tx.query_row(
@@ -804,6 +804,40 @@ impl Database {
                 )?;
             }
             tx.execute_batch("PRAGMA user_version = 17;")?;
+        }
+        if version < 18 {
+            add_column_if_missing(
+                &tx,
+                "project_memories",
+                "category",
+                "ALTER TABLE project_memories ADD COLUMN category TEXT NOT NULL DEFAULT 'convention'",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "project_memories",
+                "valid_from",
+                "ALTER TABLE project_memories ADD COLUMN valid_from INTEGER NOT NULL DEFAULT 0",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "project_memories",
+                "invalidated_at",
+                "ALTER TABLE project_memories ADD COLUMN invalidated_at INTEGER NULL",
+            )?;
+            add_column_if_missing(
+                &tx,
+                "project_memories",
+                "superseded_by_id",
+                "ALTER TABLE project_memories ADD COLUMN superseded_by_id TEXT NULL",
+            )?;
+            if table_exists(&tx, "project_memories")? {
+                tx.execute_batch(
+                    "UPDATE project_memories SET valid_from = created_at WHERE valid_from = 0;
+                     CREATE INDEX IF NOT EXISTS idx_memories_project_active
+                         ON project_memories(project_id, invalidated_at, updated_at DESC);",
+                )?;
+            }
+            tx.execute_batch("PRAGMA user_version = 18;")?;
         }
         tx.commit()?;
         Ok(())

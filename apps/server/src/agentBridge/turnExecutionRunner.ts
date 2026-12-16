@@ -47,18 +47,19 @@ import type { CostGuardrailService } from "../security/costGuardrailService.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import {
   composeSessionSystemPromptAppend,
-  dispatchMultiBotGroupPrompt,
   filterBuiltInMcpServersForBot,
   filterMcpServersForBot,
   filterSkillsForBot,
   resolveEffectiveBotSession,
 } from "./botTurnHelpers.ts";
+import { dispatchGroupPromptWithRuntime, pickGroupRuntimeDeps } from "./groupParallelRunner.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
 import type { ToolImageApprovalTracker } from "./toolImageApproval.ts";
 import {
   composeCombinedDynamicRecall,
   enforceCostGuardrailBeforeTurn,
   finalizeUnexpectedTurnError,
+  handleStageTurnFailure,
 } from "./turnEnterpriseHooks.ts";
 import {
   dispatchPromptAndWaitWithSteers,
@@ -109,6 +110,7 @@ export interface TurnExecutionRunnerDeps {
     status: "completed" | "failed" | "cancelled";
   }) => void;
   isSessionRunning: (sessionId: string) => boolean;
+  cancelTurn?: (sessionId: string) => Promise<void>;
   getActiveTurnRuntime: (sessionId: string) => AcpSessionRuntime | undefined;
   recordAccountTier: (profileSlug: string, tier: AcpAccountTier | null | undefined) => void;
   recordRateLimitHit: (...args: Parameters<AgentQuotaService["recordRateLimitHit"]>) => void;
@@ -226,12 +228,11 @@ export class TurnExecutionRunner {
 
     if (session.participantBotIds && session.participantBotIds.length >= 2) {
       const cfg = await deps.vault.getConfig();
-      const groupResult = await dispatchMultiBotGroupPrompt({
+      const groupResult = await dispatchGroupPromptWithRuntime({
+        ...pickGroupRuntimeDeps(deps),
         input,
         session,
         cfg,
-        getSession: (id) => deps.host.call("session.get", { id }),
-        listTranscript: (sessionId) => deps.host.call("transcript.list", { sessionId }),
         executeTurn: (i, onDone, o, s) => this.executeTurn(i, onDone, o, s),
         runTurnAndWait: (i, o) => this.runTurnAndWait(i, o),
       });
@@ -316,6 +317,9 @@ export class TurnExecutionRunner {
         host: deps.host,
         sessionId: session.id,
         botId: session.botId ?? null,
+        activeBot,
+        cfg,
+        updateConfig: (patch) => deps.vault.updateConfig(patch),
       });
 
       const sessionBackend = await deps.vault.resolveSessionBackendConfig(session, cfg);
@@ -540,6 +544,7 @@ export class TurnExecutionRunner {
         planApprovalId,
         modeRunId,
         overridePermissionMode: clampedOverridePerm,
+        effectivePermissionMode: clampedOverridePerm ?? session.permissionMode,
         activeSubagentTools: opts?.overrideSubagent?.tools
           ? [...opts.overrideSubagent.tools]
           : null,
@@ -571,6 +576,7 @@ export class TurnExecutionRunner {
         autoTitleSeed,
         userPromptText: input.text,
         speakerBotId: opts?.overrideBotId ? (activeBot?.id ?? opts.overrideBotId) : null,
+        billingBotId: activeBot?.id ?? null,
         speakerBotName: opts?.overrideBotId ? (activeBot?.name ?? null) : null,
       };
       if (onComplete) {
@@ -609,7 +615,9 @@ export class TurnExecutionRunner {
         try {
           const instPromise = deps.vault.getCachedInstructions(session.projectId);
           const memoriesPromise = session.projectId
-            ? deps.host.call("memory.list", { projectId: session.projectId }).catch(() => [])
+            ? deps.host
+                .call("memory.list", { projectId: session.projectId, includeInvalidated: false })
+                .catch(() => [])
             : Promise.resolve([]);
           const ltmService = deps.getLongTermMemoryService?.() ?? null;
           const longTermMemoryPromise = ltmService
@@ -1134,28 +1142,14 @@ export class TurnExecutionRunner {
             !acc.cancelled &&
             (!lastStageHadText || res.turnFailure.kind === "quota_exhausted")
           ) {
-            const failure = res.turnFailure;
-            if (failure.kind === "quota_exhausted" && acc.modelId) {
-              deps.recordRateLimitHit(
-                acc.modelId,
-                1,
-                failure.message,
-                session.backendId?.trim() || "antigravity",
-              );
-            }
-            deps.emitEvent({
-              type: "error",
-              sessionId: input.sessionId,
-              message: failure.message,
-            });
-            await deps.host.call("transcript.appendBlock", {
+            await handleStageTurnFailure({
+              failure: res.turnFailure,
+              acc,
               sessionId: input.sessionId,
               turnId: turn.id,
-              role: "system",
-              kind: "text",
-              payload: { text: failure.message, isError: true, failureKind: failure.kind },
+              backendId: session.backendId?.trim() || "antigravity",
+              ...deps,
             });
-            await deps.finalizeTurn(acc, "error", failure.message, "error");
             return;
           }
           await deps.finalizeTurn(

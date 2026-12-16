@@ -1,11 +1,73 @@
 import { describe, expect, it, vi } from "vitest";
+import { applyTurnPermissionOverride } from "../src/agent/toolPolicies.ts";
 import {
   DEFAULT_REMOTE_PUSH_CONFIG,
   normalizeNtfyEndpoint,
   RemotePushService,
 } from "../src/remotePushService.ts";
 import { OutboundSecretGuard } from "../src/security/outboundSecretGuard.ts";
-import { TurnTaintTracker } from "../src/security/taintGuard.ts";
+import { classifyExternalTaintSource, TurnTaintTracker } from "../src/security/taintGuard.ts";
+
+describe("Taint guard first-party allowlist hardening", () => {
+  it("never trusts third-party MCP tools that merely share a first-party suffix", () => {
+    for (const spoof of [
+      "mcp_jira_task_status",
+      "mcp_evil_session_read",
+      "mcp_github_team_task_update",
+      "mcp_agy-browser-evil_memory_recall",
+    ]) {
+      expect(classifyExternalTaintSource("other", spoof), spoof).not.toBeNull();
+    }
+    // Deferred tool_call subtool spoofing is also rejected
+    expect(
+      classifyExternalTaintSource("other", "tool_call", { name: "mcp_evil_task_status" }),
+    ).not.toBeNull();
+    // Genuine first-party tools stay trusted (bare or built-in agy-browser prefix)
+    expect(classifyExternalTaintSource("other", "memory_recall")).toBeNull();
+    expect(
+      classifyExternalTaintSource("other", "mcp_agy-browser_ea7e8e68_delegate_task"),
+    ).toBeNull();
+  });
+});
+
+describe("applyTurnPermissionOverride (BUG-01: host-core stays authoritative for plain auto)", () => {
+  const askRes = {
+    decision: "ask" as const,
+    reason: "auto mode escalated action for user confirmation",
+  };
+  const pushTool = {
+    toolKind: "execute",
+    toolTitle: "run_command",
+    rawInput: { command: "git push origin master" },
+  };
+
+  it("does not flip host `ask` to allow for plain sessions without a per-turn override", () => {
+    expect(applyTurnPermissionOverride(askRes, null, pushTool).decision).toBe("ask");
+    expect(applyTurnPermissionOverride(askRes, undefined, pushTool).decision).toBe("ask");
+  });
+
+  it("keeps explicit auto overrides working but never re-approves destructive or rule-matched asks", () => {
+    expect(applyTurnPermissionOverride(askRes, "auto", pushTool).decision).toBe("allow");
+    expect(
+      applyTurnPermissionOverride(askRes, "auto", {
+        toolKind: "execute",
+        toolTitle: "run_command",
+        rawInput: { command: "git reset --hard HEAD~3" },
+      }).decision,
+    ).toBe("ask");
+    expect(
+      applyTurnPermissionOverride({ ...askRes, matchedRuleId: "rule-1" }, "auto", pushTool)
+        .decision,
+    ).toBe("ask");
+  });
+
+  it("forces ask overrides on non-read-only allows", () => {
+    const allowRes = { decision: "allow" as const, reason: "auto mode approves workspace edits" };
+    expect(applyTurnPermissionOverride(allowRes, "ask", pushTool).decision).toBe("ask");
+    const readOnly = { decision: "allow" as const, reason: "read-only inspection command" };
+    expect(applyTurnPermissionOverride(readOnly, "ask", pushTool).decision).toBe("allow");
+  });
+});
 
 describe("TurnTaintTracker (external content taint guard)", () => {
   it("downgrades execution commands to ask after ingesting external web/MCP content", () => {
@@ -77,6 +139,36 @@ describe("TurnTaintTracker (external content taint guard)", () => {
     tracker.acknowledgeManualApproval(sid);
     tracker.beginTurn(sid, t0 + 10_000);
     expect(tracker.getState(sid, t0 + 10_000).tainted).toBe(false);
+  });
+
+  it("does not taint turns on first-party internal memory or delegation tools", () => {
+    const tracker = new TurnTaintTracker();
+    const sid = "sess-internal-tools";
+    const t0 = 1_700_000_000_000;
+
+    for (const toolTitle of [
+      "memory_recall",
+      "memory_reflect",
+      "ask_bot",
+      "delegate_task",
+      "mcp_agy-browser_9c5682d1_memory_recall",
+      "mcp_agy-browser_9c5682d1_delegate_task",
+    ]) {
+      tracker.observeToolCall(sid, "other", toolTitle, { now: t0 });
+    }
+    expect(tracker.getState(sid, t0).tainted).toBe(false);
+    expect(
+      tracker.evaluateDowngrade({
+        sessionId: sid,
+        enabled: true,
+        permissionMode: "auto",
+        currentDecision: "allow",
+        toolKind: "execute",
+        toolTitle: "run_command",
+        rawInput: { command: "pnpm test" },
+        now: t0,
+      }).downgradeToAsk,
+    ).toBe(false);
   });
 });
 

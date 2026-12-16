@@ -1,23 +1,33 @@
 import {
-  buildDevAutonomousSquadPreset,
+  buildCompanyBlueprintPreset,
+  COMPANY_BLUEPRINT_CATALOG,
+  type CompanyBlueprintId,
   DEFAULT_LONG_TERM_MEMORY_CONFIG,
   DEFAULT_MEMORY_BOT_ID,
   DEFAULT_MEMORY_BOT_PROFILE,
+  DEFAULT_SECURITY_PRIVACY_CONFIG,
+  type DevAutonomousSquadBundle,
+  exportCompanyBlueprintJson,
   type MemoryBotProfile,
+  parseCompanyBlueprintJson,
 } from "@agy-desktop/shared";
 import {
+  BookOpen,
   Bot,
   CalendarClock,
   CheckCircle2,
+  Download,
   FolderGit2,
   GitBranch,
   Loader2,
   Rocket,
   ShieldAlert,
+  ShieldCheck,
+  Upload,
   Users,
   X,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type ChangeEvent, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useFocusTrap } from "../../hooks/useFocusTrap.ts";
 import { useAppStore } from "../../stores/appStore.ts";
@@ -61,20 +71,35 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
     return activeProjects[0]?.id ?? "";
   }, [activeSessionId, sessions, activeProjects]);
 
+  const [selectedBlueprintId, setSelectedBlueprintId] =
+    useState<CompanyBlueprintId>("dev-autonomous-squad");
+  const [importedBlueprint, setImportedBlueprint] = useState<{
+    name: string;
+    bundle: DevAutonomousSquadBundle;
+  } | null>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
   const [selectedProjectId, setSelectedProjectId] = useState("");
   const [replaceExisting, setReplaceExisting] = useState(true);
   const [createGroups, setCreateGroups] = useState(true);
   const [createWorkflow, setCreateWorkflow] = useState(true);
   const [createRoutine, setCreateRoutine] = useState(true);
+  const [mountAgentsKnowledge, setMountAgentsKnowledge] = useState(true);
+  const [fixerUseWorktree, setFixerUseWorktree] = useState(false);
+  const [enableTaintGuard, setEnableTaintGuard] = useState(true);
   const [deploying, setDeploying] = useState(false);
 
   useEffect(() => {
     if (!open) return;
+    setSelectedBlueprintId("dev-autonomous-squad");
+    setImportedBlueprint(null);
     setSelectedProjectId(defaultProjectId);
     setReplaceExisting(true);
     setCreateGroups(true);
     setCreateWorkflow(true);
     setCreateRoutine(true);
+    setMountAgentsKnowledge(true);
+    setFixerUseWorktree(false);
+    setEnableTaintGuard(true);
     setDeploying(false);
   }, [open, defaultProjectId]);
 
@@ -88,24 +113,83 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
     return config.cachedModels ?? [];
   }, [models, config.cachedModels]);
 
-  const previewBundle = useMemo(
-    () =>
-      buildDevAutonomousSquadPreset({
-        projectId: selectedProject?.id ?? null,
-        projectName: selectedProject?.name ?? (isZh ? "当前工作区" : "Workspace"),
-        cachedModels,
-        bankPrefix: config.longTermMemory?.bankPrefix ?? "agy",
-        locale: i18n.resolvedLanguage ?? i18n.language,
-      }),
-    [
-      selectedProject,
+  const previewBundle = useMemo(() => {
+    if (importedBlueprint) return importedBlueprint.bundle;
+    return buildCompanyBlueprintPreset(selectedBlueprintId, {
+      projectId: selectedProject?.id ?? null,
+      projectName: selectedProject?.name ?? (isZh ? "当前工作区" : "Workspace"),
+      projectRootPath: mountAgentsKnowledge ? (selectedProject?.rootPath ?? null) : null,
+      fixerUseWorktree,
       cachedModels,
-      config.longTermMemory?.bankPrefix,
-      i18n.resolvedLanguage,
-      i18n.language,
-      isZh,
-    ],
+      bankPrefix: config.longTermMemory?.bankPrefix ?? "agy",
+      locale: i18n.resolvedLanguage ?? i18n.language,
+    });
+  }, [
+    importedBlueprint,
+    selectedBlueprintId,
+    selectedProject,
+    mountAgentsKnowledge,
+    fixerUseWorktree,
+    cachedModels,
+    config.longTermMemory?.bankPrefix,
+    i18n.resolvedLanguage,
+    i18n.language,
+    isZh,
+  ]);
+
+  const activeBlueprintMeta = useMemo(
+    () =>
+      COMPANY_BLUEPRINT_CATALOG.find((item) => item.id === selectedBlueprintId) ??
+      COMPANY_BLUEPRINT_CATALOG[0],
+    [selectedBlueprintId],
   );
+
+  const handleExportBlueprint = () => {
+    const json = exportCompanyBlueprintJson(previewBundle, {
+      name:
+        importedBlueprint?.name ??
+        (isZh
+          ? (activeBlueprintMeta?.nameZh ?? "AI 蓝图")
+          : (activeBlueprintMeta?.nameEn ?? "AI Blueprint")),
+      description: isZh
+        ? (activeBlueprintMeta?.taglineZh ?? "")
+        : (activeBlueprintMeta?.taglineEn ?? ""),
+    });
+    const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `agy-blueprint-${selectedBlueprintId}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    showToast(isZh ? "已导出整套公司蓝图 JSON" : "Exported company blueprint JSON", "success");
+  };
+
+  const handleImportBlueprintFile = async (ev: ChangeEvent<HTMLInputElement>) => {
+    const file = ev.target.files?.[0];
+    ev.target.value = "";
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const parsed = parseCompanyBlueprintJson(text, {
+        projectId: selectedProject?.id ?? null,
+        bankPrefix: config.longTermMemory?.bankPrefix ?? "agy",
+      });
+      if (!parsed.ok) {
+        showToast(parsed.error, "error");
+        return;
+      }
+      setImportedBlueprint({ name: parsed.name, bundle: parsed.bundle });
+      showToast(
+        isZh
+          ? `已导入蓝图「${parsed.name}」（${parsed.bundle.bots.length} 位 Bot），点击下方一键部署生效`
+          : `Imported "${parsed.name}" (${parsed.bundle.bots.length} Bots)`,
+        "success",
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err), "error");
+    }
+  };
 
   const removableBotCount = useMemo(() => {
     const existingBots = config.longTermMemory?.bots ?? [];
@@ -135,13 +219,31 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
       const latestSessions = useAppStore.getState().sessions;
       const latestRunning = useAppStore.getState().runningSessions;
 
-      const bundle = buildDevAutonomousSquadPreset({
-        projectId: selectedProject?.id ?? null,
-        projectName: selectedProject?.name ?? (isZh ? "当前工作区" : "Workspace"),
-        cachedModels,
-        bankPrefix: latestLtm.bankPrefix || "agy",
-        locale: i18n.resolvedLanguage ?? i18n.language,
-      });
+      const bundle = importedBlueprint
+        ? {
+            ...importedBlueprint.bundle,
+            groups: importedBlueprint.bundle.groups.map((g) => ({
+              ...g,
+              projectId: selectedProject?.id ?? null,
+            })),
+            workflow: {
+              ...importedBlueprint.bundle.workflow,
+              projectId: selectedProject?.id ?? null,
+            },
+            routine: {
+              ...importedBlueprint.bundle.routine,
+              projectId: selectedProject?.id ?? null,
+            },
+          }
+        : buildCompanyBlueprintPreset(selectedBlueprintId, {
+            projectId: selectedProject?.id ?? null,
+            projectName: selectedProject?.name ?? (isZh ? "当前工作区" : "Workspace"),
+            projectRootPath: mountAgentsKnowledge ? (selectedProject?.rootPath ?? null) : null,
+            fixerUseWorktree,
+            cachedModels,
+            bankPrefix: latestLtm.bankPrefix || "agy",
+            locale: i18n.resolvedLanguage ?? i18n.language,
+          });
 
       const squadBotIdSet = new Set(bundle.bots.map((b) => b.id));
       const existingBots =
@@ -165,6 +267,14 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
           defaultBotId: defaultBot.id,
           bots: nextBots,
         },
+        ...(enableTaintGuard
+          ? {
+              securityPrivacy: {
+                ...(latestConfig.securityPrivacy ?? DEFAULT_SECURITY_PRIVACY_CONFIG),
+                taintGuardEnabled: true,
+              },
+            }
+          : {}),
       });
 
       const nextGroupPolicies = { ...(useAppStore.getState().config.groupChatPolicies ?? {}) };
@@ -339,6 +449,83 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
         </div>
 
         <div className="flex flex-1 flex-col gap-4 overflow-y-auto p-5">
+          {/* Company Blueprint Template Selector + JSON Import/Export */}
+          <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                {isZh ? "选择 AI 公司/战队蓝图模板" : "Choose Company Blueprint"}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <input
+                  ref={fileInputRef}
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={(e) => void handleImportBlueprintFile(e)}
+                  className="hidden"
+                />
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Upload className="h-3 w-3" />
+                  <span>{isZh ? "导入蓝图 JSON" : "Import JSON"}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleExportBlueprint}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                >
+                  <Download className="h-3 w-3" />
+                  <span>{isZh ? "导出蓝图 JSON" : "Export JSON"}</span>
+                </button>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {COMPANY_BLUEPRINT_CATALOG.map((bp) => {
+                const active = !importedBlueprint && selectedBlueprintId === bp.id;
+                return (
+                  <button
+                    key={bp.id}
+                    type="button"
+                    onClick={() => {
+                      setImportedBlueprint(null);
+                      setSelectedBlueprintId(bp.id);
+                    }}
+                    className={`rounded-lg border p-2.5 text-left transition-colors ${
+                      active
+                        ? "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)]"
+                        : "border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-[var(--border-strong)]"
+                    }`}
+                  >
+                    <div className="truncate text-xs font-semibold text-[var(--text-primary)]">
+                      {isZh ? bp.nameZh : bp.nameEn}
+                    </div>
+                    <div className="mt-0.5 line-clamp-2 text-[10.5px] leading-snug text-[var(--text-muted)]">
+                      {isZh ? bp.taglineZh : bp.taglineEn}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            {importedBlueprint && (
+              <div className="mt-2 flex items-center justify-between rounded-lg border border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] px-2.5 py-1.5 text-[11px] text-[var(--status-accent)]">
+                <span>
+                  {isZh
+                    ? `当前使用自定义导入蓝图：${importedBlueprint.name}（${importedBlueprint.bundle.bots.length} 位 Bot）`
+                    : `Using imported blueprint: ${importedBlueprint.name}`}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setImportedBlueprint(null)}
+                  className="underline hover:opacity-80"
+                >
+                  {isZh ? "恢复内置模板" : "Reset"}
+                </button>
+              </div>
+            )}
+          </div>
+
           <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-elevated)] p-3.5">
             <label
               htmlFor="dev-squad-project"
@@ -391,6 +578,12 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {previewBundle.bots.map((bot) => {
                 const isReadOnly = bot.sandboxPolicy === "read-only";
+                const isWorktree = bot.sandboxPolicy === "worktree";
+                const badgeLabel = isReadOnly
+                  ? "read-only"
+                  : isWorktree
+                    ? "worktree"
+                    : (bot.maxPermissionMode ?? "auto");
                 return (
                   <div
                     key={bot.id}
@@ -400,25 +593,39 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
                       <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
                         {bot.name}
                       </span>
-                      <span
-                        className={`shrink-0 rounded-full border px-1.5 py-px font-mono text-[9.5px] ${
-                          isReadOnly
-                            ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                            : "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] text-[var(--status-accent)]"
-                        }`}
-                      >
-                        {isReadOnly ? "read-only" : (bot.maxPermissionMode ?? "auto")}
-                      </span>
+                      <div className="flex shrink-0 items-center gap-1">
+                        {bot.allowBuiltinMcp === false && (
+                          <span className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-1.5 py-px font-mono text-[9px] text-[var(--text-muted)]">
+                            min-tools
+                          </span>
+                        )}
+                        <span
+                          className={`rounded-full border px-1.5 py-px font-mono text-[9.5px] ${
+                            isReadOnly
+                              ? "border-[var(--border-strong)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+                              : "border-[var(--status-accent-border)] bg-[var(--status-accent-soft)] text-[var(--status-accent)]"
+                          }`}
+                        >
+                          {badgeLabel}
+                        </span>
+                      </div>
                     </div>
                     <p className="mt-1 line-clamp-2 text-[11px] leading-relaxed text-[var(--text-muted)]">
                       {bot.description}
                     </p>
-                    <div className="mt-1.5 truncate font-mono text-[10px] text-[var(--text-secondary)]">
-                      {bot.modelId
-                        ? `Model: ${bot.modelId}`
-                        : isZh
-                          ? "Model: 跟随全局默认"
-                          : "Model: Default"}
+                    <div className="mt-1.5 flex items-center justify-between gap-2 font-mono text-[10px] text-[var(--text-secondary)]">
+                      <span className="truncate">
+                        {bot.modelId
+                          ? `Model: ${bot.modelId}`
+                          : isZh
+                            ? "Model: 跟随全局默认"
+                            : "Model: Default"}
+                      </span>
+                      {bot.knowledgePaths.length > 0 && (
+                        <span className="shrink-0 text-[var(--status-success)]">
+                          KB:{bot.knowledgePaths.length}
+                        </span>
+                      )}
                     </div>
                   </div>
                 );
@@ -516,6 +723,78 @@ export function DeployDevSquadModal({ open, onClose }: DeployDevSquadModalProps)
                   {isZh
                     ? "无 Bug 时回复 NO_REPLY 零打扰；有实质修复时写入动态收件箱并推送简报。"
                     : "Silent NO_REPLY when healthy; reports only verified fixes."}
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={mountAgentsKnowledge}
+                onChange={(e) => setMountAgentsKnowledge(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--status-accent)]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <BookOpen className="h-3.5 w-3.5 text-[var(--status-accent)]" />
+                  <span>
+                    {isZh
+                      ? "自动为 5 位研发 Bot 挂载项目 AGENTS.md 规范知识库"
+                      : "Auto-mount project AGENTS.md knowledge base for all 5 dev Bots"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {isZh
+                    ? "直接通过本地 RAG 注入仓库红线与构建命令，减少每轮重复探索 Token 消耗。"
+                    : "Injects repository guidelines via local KB retrieval."}
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={fixerUseWorktree}
+                onChange={(e) => setFixerUseWorktree(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--status-accent)]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <GitBranch className="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>
+                    {isZh
+                      ? "全栈主程启用独立 Git Worktree 沙箱（Devin 隔离分支范式，可选）"
+                      : "Isolate Full-Stack Fixer in dedicated Git Worktree (optional)"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {isZh
+                    ? "开启后全栈主程在独立 Worktree 分支修改并验证，不直接改动主工作区。"
+                    : "Edits happen in an isolated worktree branch instead of main workspace."}
+                </div>
+              </div>
+            </label>
+
+            <label className="flex cursor-pointer items-start gap-2.5">
+              <input
+                type="checkbox"
+                checked={enableTaintGuard}
+                onChange={(e) => setEnableTaintGuard(e.target.checked)}
+                className="mt-0.5 h-3.5 w-3.5 accent-[var(--status-accent)]"
+              />
+              <div className="min-w-0 flex-1">
+                <div className="flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
+                  <ShieldCheck className="h-3.5 w-3.5 text-[var(--status-success)]" />
+                  <span>
+                    {isZh
+                      ? "同步开启外读污点护栏（OWASP ASI06 · 已豁免内部记忆与委派）"
+                      : "Enable External Taint Guard (OWASP ASI06 · internal tools exempt)"}
+                  </span>
+                </div>
+                <div className="text-[11px] text-[var(--text-muted)]">
+                  {isZh
+                    ? "日常开发命令与记忆检索零弹窗，仅在读取外部网页/第三方 MCP 后拦截高危执行。"
+                    : "Zero prompts for normal dev/memory tools; protects against external injection."}
                 </div>
               </div>
             </label>

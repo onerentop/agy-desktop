@@ -27,6 +27,7 @@ import {
   executeTeamTaskCreate,
   executeTeamTaskList,
   executeTeamTaskUpdate,
+  executeWorkspaceRepoMap,
   type OrchestrationTeamContext,
 } from "./mcp/orchestrationTeamHandlers.ts";
 import {
@@ -286,6 +287,10 @@ export class SessionOrchestrationMcpService {
         case "team_release_files":
           return this.ok(
             await executeTeamReleaseFiles(this.getTeamContext(), callerSessionId, args),
+          );
+        case "workspace_repo_map":
+          return this.ok(
+            await executeWorkspaceRepoMap(this.getTeamContext(), callerSessionId, args),
           );
         case "fleet_status": {
           await this.requireLiveCaller(callerSessionId);

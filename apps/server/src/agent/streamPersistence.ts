@@ -16,8 +16,10 @@ import { evaluateSubagentToolPolicy } from "../builtinSubagents.ts";
 import type { DiagnosticsLogger } from "../diagnosticsLogger.ts";
 import type { RustHostClient } from "../hostClient.ts";
 import { runLifecycleHooks } from "../lifecycleHooksService.ts";
+import { sharedCamelProvenanceGuard } from "../security/camelProvenanceGuard.ts";
 import { sharedOutboundSecretGuard } from "../security/outboundSecretGuard.ts";
 import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
+import { sharedAgentLoopDiagnostics } from "../telemetry/agentLoopDiagnostics.ts";
 import {
   MAX_ORCHESTRATOR_HANDOFFS,
   ORCHESTRATOR_REVIEW_CADENCE_CALLS,
@@ -28,10 +30,10 @@ import {
   isOrchestratorPlanBlockedTool,
 } from "./orchestratorHelpers.ts";
 import {
+  applyTurnPermissionOverride,
   applyUsageUpdatedToTurnAccumulator,
-  isAcceptEditsAllowedToolCall,
-  isDangerousAutoToolCall,
   isMutatingToolCall,
+  isSafeReadOnlyApproval,
 } from "./toolPolicies.ts";
 import type {
   PendingAskEntry,
@@ -407,48 +409,67 @@ export class StreamPersistenceService {
           };
         }
         const turnOverride = activeTurn?.overridePermissionMode;
-        const isSafeReadOnlyApproval =
-          res.decision === "allow" &&
-          (res.reason === "read-only tool" ||
-            res.reason === "read-only inspection command in plan mode");
-        let finalDecision = res;
-        if (turnOverride === "ask" && res.decision === "allow" && !isSafeReadOnlyApproval) {
-          finalDecision = {
-            ...res,
-            decision: "ask" as const,
-            reason: "Active subagent/mode requires ask permission",
-          };
-        } else if (turnOverride === "accept-edits" && res.decision === "ask") {
-          if (isAcceptEditsAllowedToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
-            finalDecision = {
-              ...res,
-              decision: "allow" as const,
-              reason: "Active subagent/mode accept-edits policy",
-            };
-          }
-        } else if (turnOverride === "auto" && res.decision === "ask") {
-          if (!isDangerousAutoToolCall(input.toolKind, input.toolTitle, input.rawInput)) {
-            finalDecision = {
-              ...res,
-              decision: "allow" as const,
-              reason: "Active subagent/mode auto policy",
-            };
-          }
-        } else if (turnOverride === "full-access" && res.decision === "ask") {
-          finalDecision = {
-            ...res,
-            decision: "allow" as const,
-            reason: "Active subagent/mode full-access policy",
-          };
-        }
+        const effectivePerm = turnOverride ?? activeTurn?.effectivePermissionMode ?? null;
+        const isSafeReadOnly = isSafeReadOnlyApproval(res);
+        // Only explicit per-turn overrides (Bot ceiling / subagent / custom mode) may re-approve host
+        // `ask` decisions; plain `auto` sessions keep Rust host-core as the single audited authority.
+        let finalDecision = applyTurnPermissionOverride(res, turnOverride, input);
 
         const cachedCfg = this.ctx.getCachedConfig();
         const taintGuardEnabled = cachedCfg?.securityPrivacy?.taintGuardEnabled ?? true;
-        if (finalDecision.decision === "allow" && !isSafeReadOnlyApproval) {
+
+        // 1. Loop Stall Circuit Breaker: stop runaway identical unproductive tool calls early
+        if (finalDecision.decision !== "deny") {
+          const loopCheck = sharedAgentLoopDiagnostics.evaluatePreToolCircuitBreaker({
+            sessionId: input.sessionId,
+            toolKind: input.toolKind,
+            toolTitle: input.toolTitle,
+            rawInput: input.rawInput,
+          });
+          if (loopCheck.trip && loopCheck.reason) {
+            finalDecision = {
+              ...finalDecision,
+              decision: "deny" as const,
+              reason: loopCheck.reason,
+            };
+          }
+        }
+
+        // 2. CaMeL Data-Flow Provenance Policy: block/confirm untrusted external hosts in sink args
+        if (finalDecision.decision !== "deny" && !isSafeReadOnly) {
+          const camelEval = sharedCamelProvenanceGuard.evaluateCapabilityPolicy({
+            sessionId: input.sessionId,
+            enabled: taintGuardEnabled,
+            permissionMode: effectivePerm,
+            toolKind: input.toolKind,
+            toolTitle: input.toolTitle,
+            rawInput: input.rawInput,
+          });
+          if (camelEval.action === "deny" && camelEval.reason) {
+            finalDecision = {
+              ...finalDecision,
+              decision: "deny" as const,
+              reason: camelEval.reason,
+            };
+          } else if (
+            camelEval.action === "ask" &&
+            finalDecision.decision === "allow" &&
+            camelEval.reason
+          ) {
+            finalDecision = {
+              ...finalDecision,
+              decision: "ask" as const,
+              reason: camelEval.reason,
+            };
+          }
+        }
+
+        // 3. Session-level External Taint Downgrade
+        if (finalDecision.decision === "allow" && !isSafeReadOnly) {
           const taintDowngrade = sharedTurnTaintTracker.evaluateDowngrade({
             sessionId: input.sessionId,
             enabled: taintGuardEnabled,
-            permissionMode: turnOverride ?? null,
+            permissionMode: effectivePerm,
             currentDecision: finalDecision.decision,
             toolKind: input.toolKind,
             toolTitle: input.toolTitle,
@@ -707,6 +728,24 @@ export class StreamPersistenceService {
         output: resolvedOutput,
         changedPaths: mergedPaths.size > 0 ? [...mergedPaths] : undefined,
       };
+      if (payload.status === "completed" || payload.status === "failed") {
+        sharedCamelProvenanceGuard.ingestToolOutput({
+          sessionId: acc.sessionId,
+          toolKind: payload.kind,
+          toolTitle: payload.title,
+          rawInput: payload.rawInput,
+          output: payload.output,
+        });
+        sharedAgentLoopDiagnostics.observeSettledToolCall({
+          sessionId: acc.sessionId,
+          toolCallId: payload.toolCallId,
+          toolKind: payload.kind,
+          toolTitle: payload.title,
+          status: payload.status,
+          rawInput: payload.rawInput,
+          output: payload.output,
+        });
+      }
       if (payload.status === "failed" && acc.failedToolsInStage.length < 8) {
         acc.failedToolsInStage.push({
           toolTitle: payload.title,

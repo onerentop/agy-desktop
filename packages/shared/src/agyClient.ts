@@ -86,9 +86,12 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
       saveInstructions: (input) => transport.invoke("projects:saveInstructions", [input]),
     },
     memories: {
-      list: (projectId) => transport.invoke("memories:list", [projectId]),
+      list: (projectId, includeInvalidated) =>
+        transport.invoke("memories:list", [projectId, includeInvalidated]),
       create: (input) => transport.invoke("memories:create", [input]),
       update: (input) => transport.invoke("memories:update", [input]),
+      supersede: (input) => transport.invoke("memories:supersede", [input]),
+      dreamNow: (projectId) => transport.invoke("memories:dreamNow", [projectId]),
       delete: (id) => transport.invoke("memories:delete", [id]),
     },
     mcp: {
@@ -225,6 +228,7 @@ export function createAgyClient(transport: AgyTransport): AgyDesktopApi {
         transport.invoke("files:searchNames", [projectPath, query, limit]),
       searchDirs: (projectPath, query, limit) =>
         transport.invoke("files:searchDirs", [projectPath, query, limit]),
+      repoMap: (input) => transport.invoke("files:repoMap", [input]),
       getPathForFile: (file) => (transport.getPathForFile ? transport.getPathForFile(file) : ""),
     },
     modes: {

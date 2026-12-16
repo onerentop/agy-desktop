@@ -1,6 +1,14 @@
 export type TeamTaskStatus = "open" | "in_progress" | "completed" | "blocked";
 export type IdleNotifyMode = "all" | "each";
 
+export interface TeamTaskVerificationResult {
+  status: "passed" | "failed" | "skipped";
+  command: string;
+  exitCode: number | null;
+  outputExcerpt: string;
+  verifiedAt: number;
+}
+
 export interface TeamTaskItem {
   id: string;
   projectKey: string;
@@ -13,6 +21,22 @@ export interface TeamTaskItem {
   blockedBy: string[];
   notes: string;
   createdBySessionId: string | null;
+  /** High-level mission / goal ancestry summary inherited by assigned Bots to prevent drift. */
+  goalSummary?: string;
+  /** Optional parent goal or ticket ID forming a traceable Goal Ancestry chain. */
+  parentGoalId?: string | null;
+  /** Optional target Bot ID responsible for executing this ticket. */
+  assigneeBotId?: string | null;
+  /** Automatically wake `assigneeBotId` when assigned or when all `blockedBy` dependencies complete. */
+  autoWakeOnAssign?: boolean;
+  /** Epoch ms of the most recent autonomous wake attempt for this ticket. */
+  lastWakeAt?: number | null;
+  /** Last wake failure / skip reason (e.g. paused Bot, budget exceeded, file lock conflict). */
+  lastWakeError?: string | null;
+  /** Optional deterministic verification gate command required to exit 0 before closing ticket. */
+  verificationCommand?: string;
+  /** Latest deterministic verification execution record. */
+  verificationResult?: TeamTaskVerificationResult | null;
   createdAt: number;
   updatedAt: number;
 }

@@ -233,6 +233,50 @@ export function isDangerousAutoToolCall(
   );
 }
 
+const SAFE_READ_ONLY_APPROVAL_REASONS = new Set([
+  "read-only tool",
+  "read-only inspection command",
+  "read-only inspection command in plan mode",
+]);
+
+export function isSafeReadOnlyApproval(res: { decision: string; reason: string }): boolean {
+  return res.decision === "allow" && SAFE_READ_ONLY_APPROVAL_REASONS.has(res.reason);
+}
+
+/**
+ * Applies an explicit per-turn permission override (Bot ceiling / subagent / custom mode) on top of
+ * the Rust host-core decision. Plain sessions without an override (`turnOverride === null`) are left
+ * untouched so host-core stays the single authority for `ask` escalations, and declarative rule
+ * matches (`matchedRuleId`) are never re-approved.
+ */
+export function applyTurnPermissionOverride<
+  T extends { decision: "allow" | "deny" | "ask"; reason: string; matchedRuleId?: string },
+>(
+  res: T,
+  turnOverride: PermissionMode | null | undefined,
+  tool: { toolKind: string; toolTitle: string; rawInput?: Record<string, unknown> },
+): T {
+  const hasExplicitRuleMatch = Boolean(res.matchedRuleId);
+  if (turnOverride === "ask" && res.decision === "allow" && !isSafeReadOnlyApproval(res)) {
+    return { ...res, decision: "ask", reason: "Active subagent/mode requires ask permission" };
+  }
+  if (hasExplicitRuleMatch || res.decision !== "ask") return res;
+  if (turnOverride === "accept-edits") {
+    return isAcceptEditsAllowedToolCall(tool.toolKind, tool.toolTitle, tool.rawInput)
+      ? { ...res, decision: "allow", reason: "Active subagent/mode accept-edits policy" }
+      : res;
+  }
+  if (turnOverride === "auto") {
+    return isDangerousAutoToolCall(tool.toolKind, tool.toolTitle, tool.rawInput)
+      ? res
+      : { ...res, decision: "allow", reason: "Auto mode approved non-destructive tool" };
+  }
+  if (turnOverride === "full-access") {
+    return { ...res, decision: "allow", reason: "Active subagent/mode full-access policy" };
+  }
+  return res;
+}
+
 export function applyUsageUpdatedToTurnAccumulator(
   acc: TurnUsageAccumulatorTarget,
   event: Extract<AcpNormalizedEvent, { type: "usage_updated" }>,

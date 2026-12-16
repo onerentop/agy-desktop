@@ -1,7 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  buildCompanyBlueprintPreset,
   buildDevAutonomousSquadPreset,
+  COMPANY_BLUEPRINT_CATALOG,
+  exportCompanyBlueprintJson,
   MemoryBotProfileSchema,
+  parseCompanyBlueprintJson,
   VisualWorkflowSchema,
 } from "../src/domain/index.ts";
 
@@ -10,6 +14,8 @@ describe("buildDevAutonomousSquadPreset", () => {
     const bundle = buildDevAutonomousSquadPreset({
       projectId: "proj-agy",
       projectName: "agy-desktop",
+      projectRootPath: "D:\\workspace\\projects\\agy-desktop",
+      fixerUseWorktree: true,
       bankPrefix: "agy",
       now: 1_770_000_000_000,
       cachedModels: [
@@ -25,6 +31,7 @@ describe("buildDevAutonomousSquadPreset", () => {
       const parsed = MemoryBotProfileSchema.safeParse(bot);
       expect(parsed.success).toBe(true);
       expect(bot.isDefault).toBe(false);
+      expect(bot.knowledgePaths).toEqual(["D:\\workspace\\projects\\agy-desktop\\AGENTS.md"]);
     }
 
     const byId = new Map(bundle.bots.map((b) => [b.id, b]));
@@ -35,10 +42,13 @@ describe("buildDevAutonomousSquadPreset", () => {
     expect(byId.get("dev-qa-gatekeeper")?.modelId).toBe("gemini-4-hydrogen");
     expect(byId.get("dev-security-architect")?.modelId).toBe("claude-opus-5-5");
 
-    // Least-privilege separation
-    expect(byId.get("dev-bug-hunter")?.sandboxPolicy).toBe("read-only");
+    // Least-privilege separation + OWASP ASI03 minimal built-in MCP surface + optional worktree
+    expect(byId.get("dev-bug-hunter")?.maxPermissionMode).toBe("auto");
+    expect(byId.get("dev-bug-hunter")?.allowBuiltinMcp).toBe(false);
     expect(byId.get("dev-security-architect")?.sandboxPolicy).toBe("read-only");
+    expect(byId.get("dev-security-architect")?.allowBuiltinMcp).toBe(false);
     expect(byId.get("dev-fullstack-fixer")?.maxPermissionMode).toBe("auto");
+    expect(byId.get("dev-fullstack-fixer")?.sandboxPolicy).toBe("worktree");
     expect(byId.get("dev-arbiter")?.maxPermissionMode).toBe("auto");
 
     // Groups: 1 autonomous roundtable bugfix squad + 1 blind security review council
@@ -84,5 +94,42 @@ describe("buildDevAutonomousSquadPreset", () => {
 
     expect(bundle.bots.every((b) => b.modelId === null)).toBe(true);
     expect(bundle.groups.every((g) => g.projectId === null)).toBe(true);
+  });
+
+  it("builds all 3 industry company blueprints with Org Chart hierarchy and round-trips blueprint JSON", () => {
+    expect(COMPANY_BLUEPRINT_CATALOG).toHaveLength(3);
+    for (const meta of COMPANY_BLUEPRINT_CATALOG) {
+      const bp = buildCompanyBlueprintPreset(meta.id, {
+        projectId: "proj-x",
+        projectName: "demo-repo",
+      });
+      expect(bp.bots.length).toBe(meta.botCount);
+      expect(bp.groups.length).toBe(meta.groupCount);
+      // Every blueprint has 1 top-level executive (reportsToBotId === null) and direct reports
+      const execs = bp.bots.filter((b) => b.reportsToBotId === null);
+      expect(execs).toHaveLength(1);
+      const execId = execs[0]?.id;
+      expect(bp.bots.filter((b) => b.reportsToBotId === execId).length).toBe(bp.bots.length - 1);
+      expect(bp.bots.every((b) => Boolean(b.roleTitle && b.roleTitle.length > 0))).toBe(true);
+    }
+
+    const secBundle = buildCompanyBlueprintPreset("security-red-blue-audit", {
+      projectId: "proj-sec",
+      projectName: "sec-repo",
+    });
+    const exported = exportCompanyBlueprintJson(secBundle, {
+      name: "My Security Org",
+      description: "Custom red-blue team",
+    });
+    const imported = parseCompanyBlueprintJson(exported, { projectId: "proj-new" });
+    expect(imported.ok).toBe(true);
+    if (imported.ok) {
+      expect(imported.name).toBe("My Security Org");
+      expect(imported.bundle.bots).toHaveLength(4);
+      expect(imported.bundle.groups.every((g) => g.projectId === "proj-new")).toBe(true);
+    }
+
+    const bad = parseCompanyBlueprintJson('{"format":"wrong"}', { projectId: null });
+    expect(bad.ok).toBe(false);
   });
 });

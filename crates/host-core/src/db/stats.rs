@@ -25,7 +25,10 @@ impl Database {
                     COALESCE(s.model_id, 'default') AS model_id,
                     s.project_id,
                     COALESCE(p.name, 'Temporary') AS project_name,
-                    s.bot_id
+                    s.bot_id,
+                    t.status,
+                    t.ttft_ms,
+                    t.ended_at
              FROM turns t
              INNER JOIN sessions s ON s.id = t.session_id
              LEFT JOIN projects p ON p.id = s.project_id
@@ -44,7 +47,14 @@ impl Database {
         let mut model_map = std::collections::BTreeMap::<String, TokenUsageModelRow>::new();
         let mut proj_map =
             std::collections::BTreeMap::<String, TokenUsageProjectRow>::new();
-        let mut bot_map = std::collections::BTreeMap::<String, TokenUsageBotRow>::new();
+        struct BotClearAcc {
+            row: TokenUsageBotRow,
+            ttft_sum: i64,
+            ttft_count: i64,
+            dur_sum: i64,
+            dur_count: i64,
+        }
+        let mut bot_map = std::collections::BTreeMap::<String, BotClearAcc>::new();
 
         let rows = stmt.query_map(params![cutoff_ms], |row| {
             Ok((
@@ -57,6 +67,9 @@ impl Database {
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, String>(7)?,
                 row.get::<_, Option<String>>(8)?,
+                row.get::<_, String>(9)?,
+                row.get::<_, Option<i64>>(10)?,
+                row.get::<_, Option<i64>>(11)?,
             ))
         })?;
 
@@ -71,6 +84,9 @@ impl Database {
                 project_id,
                 project_name,
                 bot_id,
+                status,
+                ttft_ms,
+                ended_at,
             ) = row?;
             let cost = estimate_token_cost_usd(&model_id, inp, out, think, cached_read);
             total_in += inp;
@@ -146,23 +162,48 @@ impl Database {
                 .filter(|s| !s.is_empty())
                 .map(ToString::to_string)
             {
-                let bot_entry = bot_map
+                let bot_acc = bot_map
                     .entry(clean_bot_id.clone())
-                    .or_insert(TokenUsageBotRow {
-                        bot_id: Some(clean_bot_id),
-                        input_tokens: 0,
-                        output_tokens: 0,
-                        thinking_tokens: 0,
-                        cached_read_tokens: 0,
-                        turns: 0,
-                        estimated_cost_usd: 0.0,
+                    .or_insert_with(|| BotClearAcc {
+                        row: TokenUsageBotRow {
+                            bot_id: Some(clean_bot_id),
+                            input_tokens: 0,
+                            output_tokens: 0,
+                            thinking_tokens: 0,
+                            cached_read_tokens: 0,
+                            turns: 0,
+                            estimated_cost_usd: 0.0,
+                            completed_turns: 0,
+                            failed_turns: 0,
+                            cancelled_turns: 0,
+                            avg_ttft_ms: None,
+                            avg_duration_ms: None,
+                        },
+                        ttft_sum: 0,
+                        ttft_count: 0,
+                        dur_sum: 0,
+                        dur_count: 0,
                     });
-                bot_entry.input_tokens += inp;
-                bot_entry.output_tokens += out;
-                bot_entry.thinking_tokens += think;
-                bot_entry.cached_read_tokens += cached_read;
-                bot_entry.turns += 1;
-                bot_entry.estimated_cost_usd += cost;
+                bot_acc.row.input_tokens += inp;
+                bot_acc.row.output_tokens += out;
+                bot_acc.row.thinking_tokens += think;
+                bot_acc.row.cached_read_tokens += cached_read;
+                bot_acc.row.turns += 1;
+                bot_acc.row.estimated_cost_usd += cost;
+                match status.as_str() {
+                    "completed" => bot_acc.row.completed_turns += 1,
+                    "error" | "failed" => bot_acc.row.failed_turns += 1,
+                    "cancelled" => bot_acc.row.cancelled_turns += 1,
+                    _ => {}
+                }
+                if let Some(ttft) = ttft_ms.filter(|&v| v >= 0) {
+                    bot_acc.ttft_sum += ttft;
+                    bot_acc.ttft_count += 1;
+                }
+                if let Some(ended) = ended_at.filter(|&e| e >= started_at) {
+                    bot_acc.dur_sum += ended - started_at;
+                    bot_acc.dur_count += 1;
+                }
             }
         }
 
@@ -204,7 +245,18 @@ impl Database {
                 .cmp(&(a.input_tokens + a.output_tokens + a.thinking_tokens))
         });
 
-        let mut by_bot: Vec<TokenUsageBotRow> = bot_map.into_values().collect();
+        let mut by_bot: Vec<TokenUsageBotRow> = bot_map
+            .into_values()
+            .map(|mut acc| {
+                if acc.ttft_count > 0 {
+                    acc.row.avg_ttft_ms = Some(acc.ttft_sum / acc.ttft_count);
+                }
+                if acc.dur_count > 0 {
+                    acc.row.avg_duration_ms = Some(acc.dur_sum / acc.dur_count);
+                }
+                acc.row
+            })
+            .collect();
         by_bot.sort_by(|a, b| {
             (b.input_tokens + b.output_tokens + b.thinking_tokens)
                 .cmp(&(a.input_tokens + a.output_tokens + a.thinking_tokens))

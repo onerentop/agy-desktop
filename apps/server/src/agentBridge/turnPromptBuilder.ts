@@ -46,6 +46,7 @@ import {
   resolveFileLineReferences,
 } from "../promptContext.ts";
 import type { SecretStore } from "../secrets.ts";
+import { sharedCamelProvenanceGuard } from "../security/camelProvenanceGuard.ts";
 import {
   CUSTOM_SECRET_KEY_PREFIX,
   type CustomSecretEntry,
@@ -53,6 +54,7 @@ import {
 } from "../security/outboundSecretGuard.ts";
 import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
 import { buildSessionHandoffContext } from "../sessionContextHandoff.ts";
+import { sharedAgentLoopDiagnostics } from "../telemetry/agentLoopDiagnostics.ts";
 import type { BackendConfigVault } from "./backendConfigVault.ts";
 import { buildBotPersonaPromptBlock } from "./botTurnHelpers.ts";
 import type { RuntimePrewarmController } from "./runtimePrewarm.ts";
@@ -596,6 +598,8 @@ export async function buildTurnInitialPrompt(params: BuildTurnInitialPromptParam
     ? `${backendHandoffContextBlock}\n\n${effectivePrompt}`
     : effectivePrompt;
   sharedTurnTaintTracker.beginTurn(session.id);
+  sharedCamelProvenanceGuard.beginTurn(session.id, workingText);
+  sharedAgentLoopDiagnostics.beginTurn(session.id);
   if (workingText.includes("<untrusted_event_payload")) {
     sharedTurnTaintTracker.markTainted(session.id, "untrusted_event_payload");
   }

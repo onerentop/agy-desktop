@@ -205,6 +205,7 @@ export const REMOTE_READ_ONLY_RPC_METHODS: ReadonlySet<string> = new Set([
   "files:listTree",
   "files:readImageDataUrl",
   "files:readText",
+  "files:repoMap",
   "files:searchContent",
   "files:searchDirs",
   "files:searchNames",

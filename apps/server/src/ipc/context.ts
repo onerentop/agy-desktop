@@ -34,6 +34,7 @@ import type { McpOAuthService } from "../mcp/mcpOAuthService.ts";
 import type { McpRugPullGuard } from "../mcpRugPullGuard.ts";
 import type { A2aRemoteClient } from "../memory/a2aRemoteClient.ts";
 import type { LongTermMemoryService } from "../memory/longTermMemoryService.ts";
+import type { SleepTimeDreamerService } from "../memory/sleepTimeDreamerService.ts";
 import type { OrchestratorService } from "../orchestratorService.ts";
 import type { PrAutoFixService } from "../prAutoFixService.ts";
 import type { RelayTunnelClient } from "../relayClient.ts";
@@ -201,6 +202,7 @@ export interface IpcHandlerContext {
   issueTracker: IssueTrackerService;
   issueTriggerService: IssueTriggerService;
   reviewQueueService: ReviewQueueService;
+  sleepTimeDreamer: SleepTimeDreamerService;
 
   // Shared approval sets
   approvedImageAttachmentPaths: Set<string>;

@@ -56,7 +56,11 @@ export interface ReviewFileListProps {
   inlineCommentsCount: number;
   onDispatchInlineReview: (sendImmediately: boolean) => void;
   onClearInlineComments: () => void;
-  onForkTurn: (turnId: string, createWorktree: boolean) => void;
+  onForkTurn: (
+    turnId: string,
+    createWorktree: boolean,
+    snapshotTarget?: "pre_turn" | "post_turn",
+  ) => void;
   onRollbackTurn: (turnId: string) => void;
   onRollbackSnapshot: (snap: ReviewSnapshot) => void;
   showFloatingCommitDock: boolean;
@@ -237,16 +241,28 @@ export function ReviewFileList({
                           <span>分叉</span>
                         </button>
                         {isGitRepo && (
-                          <button
-                            type="button"
-                            disabled={busy || !sessionId}
-                            onClick={() => onForkTurn(group.turnId, true)}
-                            title="从该轮检查点创建独立 Git Worktree 并还原当时代码树"
-                            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--accent-neutral)]/15 hover:text-[var(--text-primary)] disabled:opacity-40"
-                          >
-                            <GitBranch className="h-2.5 w-2.5" />
-                            <span>Worktree分叉</span>
-                          </button>
+                          <>
+                            <button
+                              type="button"
+                              disabled={busy || !sessionId}
+                              onClick={() => onForkTurn(group.turnId, true, "pre_turn")}
+                              title="原子时光回拨：截取本轮前的干净对话 + 创建独立 Git Worktree 还原到本轮改动前的代码树，并将原提问回填输入框重跑"
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--status-accent-soft)] hover:text-[var(--status-accent)] disabled:opacity-40"
+                            >
+                              <GitBranch className="h-2.5 w-2.5" />
+                              <span>回拨本轮前</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy || !sessionId}
+                              onClick={() => onForkTurn(group.turnId, true, "post_turn")}
+                              title="从该轮检查点创建独立 Git Worktree 并还原当时代码树"
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] text-[var(--text-muted)] transition-colors hover:bg-[var(--accent-neutral)]/15 hover:text-[var(--text-primary)] disabled:opacity-40"
+                            >
+                              <GitBranch className="h-2.5 w-2.5" />
+                              <span>Worktree分叉</span>
+                            </button>
+                          </>
                         )}
                         {!allRolledBack && (
                           <button

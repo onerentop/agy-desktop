@@ -157,6 +157,14 @@ export const MemoryBotProfileSchema = z.object({
   pinnedNotes: z.array(z.string().trim().min(1).max(600)).max(12).optional().default([]),
   /** Local folders or document files (.md/.txt/.pdf/.json/.csv) mounted as this Bot's private knowledge base. */
   knowledgePaths: z.array(z.string().trim().min(1).max(512)).max(16).optional().default([]),
+  /** Organizational role title displayed in Org Chart (e.g. "CTO · Arbiter", "QA Gatekeeper"). */
+  roleTitle: z.string().trim().max(64).optional().default(""),
+  /** Direct reporting manager Bot ID for Org Chart hierarchy & escalation routing (`null` = reports to Board/User). */
+  reportsToBotId: z.string().trim().min(1).max(64).nullable().optional().default(null),
+  /** Optional monthly spend ceiling in USD (80% soft warning, 100% auto-pause circuit breaker). */
+  monthlyBudgetUsd: z.number().finite().positive().max(100000).nullable().optional().default(null),
+  /** Paused state (set manually by Board/User or automatically when monthlyBudgetUsd reaches 100%). */
+  paused: z.boolean().optional().default(false),
   pinned: z.boolean().default(false),
   isDefault: z.boolean().default(false),
   createdAt: z.number().int().default(0),
@@ -210,6 +218,10 @@ export const DEFAULT_MEMORY_BOT_PROFILE: MemoryBotProfile = {
   sandboxPolicy: "inherit",
   pinnedNotes: [],
   knowledgePaths: [],
+  roleTitle: "",
+  reportsToBotId: null,
+  monthlyBudgetUsd: null,
+  paused: false,
   pinned: true,
   isDefault: true,
   createdAt: 0,

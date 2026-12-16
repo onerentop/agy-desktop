@@ -132,6 +132,13 @@ export class CostGuardrailService {
     }
   }
 
+  getBotSpentTodayUsd(botId: string): number {
+    this.ensureCurrentDay();
+    const clean = botId.trim();
+    if (!clean) return 0;
+    return this.botSpentTodayUsd.get(clean) ?? 0;
+  }
+
   async evaluateBeforeTurn(input: EvaluateBeforeTurnInput): Promise<CostGuardrailDecision> {
     this.ensureCurrentDay();
     const config = await this.getConfig();

@@ -38,11 +38,14 @@ import type {
   PrAutoFixWatch,
   Project,
   ProjectMemory,
+  ProjectMemoryCategory,
+  RepoMapResult,
   ReviewQueueItem,
   ReviewSnapshot,
   Session,
   SessionMode,
   SkillEntry,
+  SleepTimeDreamResult,
   TrackedIssueItem,
   WorkspaceCheckDescriptor,
   WorkspaceChecksRunResult,
@@ -95,19 +98,30 @@ export interface AgyDesktopWorkspaceApi {
     }) => Promise<InstructionsSnapshot>;
   };
   memories: {
-    list: (projectId: string) => Promise<ProjectMemory[]>;
+    list: (projectId: string, includeInvalidated?: boolean) => Promise<ProjectMemory[]>;
     create: (input: {
       projectId: string;
       title: string;
       content: string;
       enabled?: boolean;
+      category?: ProjectMemoryCategory;
     }) => Promise<ProjectMemory>;
     update: (input: {
       id: string;
       title?: string;
       content?: string;
       enabled?: boolean;
+      category?: ProjectMemoryCategory;
+      invalidatedAt?: number | null;
     }) => Promise<ProjectMemory>;
+    supersede: (input: {
+      oldId: string;
+      title: string;
+      content: string;
+      category?: ProjectMemoryCategory;
+      enabled?: boolean;
+    }) => Promise<{ superseded: ProjectMemory; created: ProjectMemory }>;
+    dreamNow: (projectId: string) => Promise<SleepTimeDreamResult>;
     delete: (id: string) => Promise<void>;
   };
   mcp: {
@@ -285,6 +299,11 @@ export interface AgyDesktopWorkspaceApi {
     }) => Promise<{ ok: boolean; savedPath?: string; canceled?: boolean; error?: string }>;
     searchNames: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
     searchDirs: (projectPath: string, query: string, limit?: number) => Promise<string[]>;
+    repoMap: (input: {
+      projectPath: string;
+      focusFiles?: string[];
+      maxTokens?: number;
+    }) => Promise<RepoMapResult>;
     getPathForFile: (file: File) => string;
   };
   review: {

@@ -1,4 +1,6 @@
 import type { Session } from "@agy-desktop/shared";
+import { sharedTurnTaintTracker } from "../security/taintGuard.ts";
+import { runVerificationGate } from "../security/verificationGateService.ts";
 import {
   type IdleWakeupDelivery,
   resolveTeamProjectKey,
@@ -26,6 +28,24 @@ function requireTeamService(deps: SessionOrchestrationDeps): TeamCoordinationSer
   return deps.teamCoordination;
 }
 
+/**
+ * A session that has ingested external/untrusted content must not assign or auto-wake Bots: the woken
+ * Bot runs in its own untainted session (often `auto`), which would launder prompt injection past the
+ * taint guard. Assignment from tainted sessions requires a human via the Org board.
+ */
+function assertUntaintedForBotAssignment(callerSessionId: string, args: Record<string, unknown>) {
+  const touchesAssignment =
+    (args.assigneeBotId !== undefined &&
+      args.assigneeBotId !== null &&
+      args.assigneeBotId !== "") ||
+    args.autoWakeOnAssign === true;
+  if (touchesAssignment && sharedTurnTaintTracker.getState(callerSessionId).tainted) {
+    throw new Error(
+      "This session has read external content (taint guard active); assigning or auto-waking Bots is blocked. Ask the user to assign the ticket from the Org & Tickets board.",
+    );
+  }
+}
+
 export async function executeTeamTaskCreate(
   ctx: OrchestrationTeamContext,
   callerSessionId: string | null,
@@ -35,6 +55,7 @@ export async function executeTeamTaskCreate(
   const team = requireTeamService(ctx.deps);
   const title = asString(args.title)?.trim();
   if (!title) throw new Error("'title' is required.");
+  assertUntaintedForBotAssignment(caller.id, args);
   const claimForSelf = asBoolean(args.claimForSelf) ?? false;
   const files = asStringArray(args.files);
   const blockedBy = asStringArray(args.blockedBy);
@@ -48,6 +69,11 @@ export async function executeTeamTaskCreate(
     createdBySessionId: caller.id,
     ownerSessionId: null,
     ownerTitle: null,
+    goalSummary: asString(args.goalSummary) ?? "",
+    parentGoalId: asString(args.parentGoalId) ?? null,
+    assigneeBotId: asString(args.assigneeBotId) ?? null,
+    autoWakeOnAssign: asBoolean(args.autoWakeOnAssign),
+    verificationCommand: asString(args.verificationCommand) ?? "",
   });
 
   if (claimForSelf) {
@@ -113,9 +139,47 @@ export async function executeTeamTaskUpdate(
   const team = requireTeamService(ctx.deps);
   const taskId = asString(args.taskId)?.trim();
   if (!taskId) throw new Error("'taskId' is required.");
+  assertUntaintedForBotAssignment(caller.id, args);
   const status = asTeamTaskStatus(args.status);
   const files = args.files !== undefined ? asStringArray(args.files) : undefined;
   const blockedBy = args.blockedBy !== undefined ? asStringArray(args.blockedBy) : undefined;
+  const existingTask = team.getTask(taskId);
+  const effectiveVerificationCmd = (
+    asString(args.verificationCommand) ??
+    existingTask?.verificationCommand ??
+    ""
+  ).trim();
+
+  // Deterministic Verification Gate: block rubber-stamp `completed` transitions unless command exits 0
+  if (status === "completed" && effectiveVerificationCmd) {
+    let cwd = caller.worktreePath?.trim() || "";
+    if (!cwd && caller.projectId) {
+      const projects = await ctx.deps.listProjects().catch(() => []);
+      cwd = projects.find((p) => p.id === caller.projectId)?.rootPath?.trim() ?? "";
+    }
+    const gateResult = await runVerificationGate({
+      command: effectiveVerificationCmd,
+      cwd,
+    });
+    team.recordTaskVerificationResult(taskId, gateResult);
+    if (gateResult.status !== "passed") {
+      const heldTask = team.updateTask({
+        taskId,
+        expectedProjectKey: resolveTeamProjectKey(caller.projectId),
+        status: "in_progress",
+        notes: asString(args.notes),
+        verificationCommand:
+          args.verificationCommand !== undefined ? asString(args.verificationCommand) : undefined,
+      });
+      return {
+        verificationBlocked: true,
+        verificationResult: gateResult,
+        task: heldTask,
+        message: `Deterministic Verification Gate FAILED (command: "${gateResult.command}", exitCode: ${String(gateResult.exitCode)}). Ticket remains "in_progress" and downstream tickets stay locked. Fix the reported errors and re-run team_task_update(status="completed").`,
+      };
+    }
+  }
+
   const { task, unlockedTasks } = team.updateTaskWithEffects({
     taskId,
     expectedProjectKey: resolveTeamProjectKey(caller.projectId),
@@ -123,6 +187,14 @@ export async function executeTeamTaskUpdate(
     notes: asString(args.notes),
     files,
     blockedBy,
+    goalSummary: asString(args.goalSummary),
+    parentGoalId:
+      args.parentGoalId !== undefined ? (asString(args.parentGoalId) ?? null) : undefined,
+    assigneeBotId:
+      args.assigneeBotId !== undefined ? (asString(args.assigneeBotId) ?? null) : undefined,
+    autoWakeOnAssign: asBoolean(args.autoWakeOnAssign),
+    verificationCommand:
+      args.verificationCommand !== undefined ? asString(args.verificationCommand) : undefined,
     ownerSessionId: status === "in_progress" ? caller.id : undefined,
     ownerTitle: status === "in_progress" ? caller.title : undefined,
     releaseFilesOnComplete: true,
@@ -175,6 +247,29 @@ export async function executeTeamReleaseFiles(
     files,
   });
 }
+export async function executeWorkspaceRepoMap(
+  ctx: OrchestrationTeamContext,
+  callerSessionId: string | null,
+  args: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  const caller = await ctx.requireLiveCaller(callerSessionId);
+  if (!ctx.deps.buildRepoMap) {
+    throw new Error("RepoMap engine is unavailable in this runtime.");
+  }
+  let projectPath = caller.worktreePath?.trim() || "";
+  if (!projectPath && caller.projectId) {
+    const projects = await ctx.deps.listProjects();
+    projectPath = projects.find((p) => p.id === caller.projectId)?.rootPath?.trim() ?? "";
+  }
+  if (!projectPath) {
+    throw new Error("Calling session is not bound to a local workspace folder.");
+  }
+  const focusFiles = asStringArray(args.focusFiles);
+  const maxTokens = asNumber(args.maxTokens) ?? 1200;
+  const map = await ctx.deps.buildRepoMap({ projectPath, focusFiles, maxTokens });
+  return { ...map };
+}
+
 export async function dispatchIdleWakeupDeliveries(
   deps: SessionOrchestrationDeps,
   deliveries: IdleWakeupDelivery[],

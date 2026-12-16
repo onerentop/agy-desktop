@@ -370,6 +370,29 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
           type: "boolean",
           description: "Set true to immediately claim the task for the calling session.",
         },
+        goalSummary: {
+          type: "string",
+          description:
+            "Top-level mission / Goal Ancestry summary inherited by the assigned Bot to prevent drift.",
+        },
+        parentGoalId: {
+          type: "string",
+          description: "Optional parent goal/ticket ID forming a traceable Goal Ancestry chain.",
+        },
+        assigneeBotId: {
+          type: "string",
+          description: "Optional Bot ID responsible for executing this ticket.",
+        },
+        autoWakeOnAssign: {
+          type: "boolean",
+          description:
+            "Automatically wake `assigneeBotId` when the ticket is ready (defaults to true when an assignee is set).",
+        },
+        verificationCommand: {
+          type: "string",
+          description:
+            "Optional deterministic verification gate command (e.g. 'pnpm typecheck' or 'cargo test') that MUST exit 0 before this ticket can be closed as `completed`.",
+        },
       },
       additionalProperties: false,
     },
@@ -434,6 +457,49 @@ export const SESSION_ORCHESTRATION_MCP_TOOLS: McpToolSpec[] = [
           items: { type: "string" },
           description:
             "Optional updated list of prerequisite task IDs (validated against circular dependencies).",
+        },
+        goalSummary: {
+          type: "string",
+          description: "Updated Goal Ancestry summary inherited by the assigned Bot.",
+        },
+        parentGoalId: {
+          type: "string",
+          description: "Updated parent goal/ticket ID (empty string clears the link).",
+        },
+        assigneeBotId: {
+          type: "string",
+          description:
+            "Reassign the ticket to another Bot (empty string clears the assignee). An open, unblocked ticket wakes the new assignee automatically.",
+        },
+        autoWakeOnAssign: {
+          type: "boolean",
+          description: "Toggle autonomous wake-up for the assignee.",
+        },
+        verificationCommand: {
+          type: "string",
+          description:
+            "Optional updated deterministic verification command required to exit 0 before closing.",
+        },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: "workspace_repo_map",
+    description:
+      "Generate a high-signal structural Repository Map (exported symbol signatures ranked by Personalized PageRank over cross-file imports) for the current project within a compact token budget.",
+    inputSchema: {
+      type: "object",
+      properties: {
+        focusFiles: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            "Optional relative file paths to bias Personalized PageRank toward immediate dependencies.",
+        },
+        maxTokens: {
+          type: "number",
+          description: "Token budget for the structural map (default 1200, range 200..8000).",
         },
       },
       additionalProperties: false,

@@ -5,6 +5,7 @@ import type {
   CustomSubagent,
   PermissionMode,
   Project,
+  RepoMapResult,
   Session,
   SessionMode,
   TeamTaskStatus,
@@ -202,6 +203,11 @@ export interface SessionOrchestrationDeps {
     timeoutMs: number,
   ) => Promise<{ settled: boolean; status?: string; error?: string }>;
   teamCoordination?: TeamCoordinationService;
+  buildRepoMap?: (input: {
+    projectPath: string;
+    focusFiles?: string[];
+    maxTokens?: number;
+  }) => Promise<RepoMapResult>;
   emitEvent: (event: AcpNormalizedEvent) => void;
 }
 

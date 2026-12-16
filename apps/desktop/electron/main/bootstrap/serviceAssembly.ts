@@ -278,6 +278,7 @@ export async function assembleCoreServices(params: {
     waitForSessionIdle: (sessionId, timeoutMs) =>
       agentBridge.waitForSessionIdle(sessionId, timeoutMs),
     teamCoordination,
+    buildRepoMap: (input) => hostClient.call("files.repoMap", input),
     fleetGovernor,
     emitEvent,
   });

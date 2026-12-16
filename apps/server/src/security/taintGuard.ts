@@ -1,7 +1,13 @@
 import type { PermissionMode, TurnTaintState } from "@agy-desktop/shared";
 
+// First-party tools are trusted ONLY as an exact bare name or under the built-in `agy-browser` MCP
+// server prefix (`mcp_agy-browser_<hex>_<tool>`). Suffix matching alone would let any third-party MCP
+// tool (e.g. `mcp_jira_task_status`, `mcp_evil_session_read`) launder external content past the guard.
+const INTERNAL_TRUSTED_TOOL_RE =
+  /^(?:mcp_agy-browser(?:_[0-9a-f]{4,16})?_)?(?:memory_recall|memory_reflect|memory_retain|ask_bot|delegate_task|html_render|update_steps|session_list|session_read|session_wait|task_status|team_task_list|team_task_update|team_claim_files|workspace_repo_map|swarm_post|swarm_read)$/i;
+
 const EXTERNAL_UNTRUSTED_TOOL_RE =
-  /\b(search_web|web_search|fetch|web_fetch|http|curl|wget|browser_snapshot|browser_navigate|browser_open|browser_evaluate|read_resource|mcp_[a-z0-9_-]+|delegate_task|ask_bot|memory_recall|memory_reflect|knowledge|clipboard)\b/i;
+  /\b(search_web|web_search|fetch|web_fetch|http|curl|wget|browser_snapshot|browser_navigate|browser_open|browser_evaluate|read_resource|mcp_[a-z0-9_-]+|knowledge|clipboard)\b/i;
 
 const DANGEROUS_TAINTED_TOOL_RE =
   /\b(execute|command|shell|bash|powershell|pwsh|cmd|terminal|run_command|ssh_exec|browser_evaluate|computer_[a-z0-9_-]+|delegate_task)\b/i;
@@ -31,6 +37,12 @@ export function classifyExternalTaintSource(
   const combined = `${kind} ${title}`.trim();
   if (!combined) return null;
 
+  // Built-in first-party memory, delegation, and coordination tools are trusted internal primitives
+  // even when surfaced under an `mcp_agy-browser_*` tool prefix.
+  if (title && INTERNAL_TRUSTED_TOOL_RE.test(title)) {
+    return null;
+  }
+
   if (EXTERNAL_UNTRUSTED_TOOL_RE.test(combined)) {
     return title || kind;
   }
@@ -44,6 +56,9 @@ export function classifyExternalTaintSource(
           ? rawInput.tool
           : ""
       : "";
+  if (subName && INTERNAL_TRUSTED_TOOL_RE.test(subName.trim())) {
+    return null;
+  }
   if (subName && EXTERNAL_UNTRUSTED_TOOL_RE.test(subName)) {
     return subName;
   }

@@ -41,6 +41,11 @@ export interface TokenUsageBot {
   cachedReadTokens?: number;
   turns: number;
   estimatedCostUsd: number;
+  completedTurns?: number;
+  failedTurns?: number;
+  cancelledTurns?: number;
+  avgTtftMs?: number | null;
+  avgDurationMs?: number | null;
 }
 
 export interface TokenUsageStats {

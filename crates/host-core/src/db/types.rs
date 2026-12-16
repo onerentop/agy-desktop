@@ -123,6 +123,10 @@ pub struct ProjectMemoryRow {
     pub title: String,
     pub content: String,
     pub enabled: bool,
+    pub category: String,
+    pub valid_from: i64,
+    pub invalidated_at: Option<i64>,
+    pub superseded_by_id: Option<String>,
     pub created_at: i64,
     pub updated_at: i64,
 }
@@ -402,6 +406,11 @@ pub struct TokenUsageBotRow {
     pub cached_read_tokens: i64,
     pub turns: i64,
     pub estimated_cost_usd: f64,
+    pub completed_turns: i64,
+    pub failed_turns: i64,
+    pub cancelled_turns: i64,
+    pub avg_ttft_ms: Option<i64>,
+    pub avg_duration_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

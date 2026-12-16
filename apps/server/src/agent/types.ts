@@ -129,6 +129,7 @@ export interface TurnAccumulator {
   planApprovalId: string | null;
   modeRunId: string | null;
   overridePermissionMode: PermissionMode | null;
+  effectivePermissionMode?: PermissionMode;
   activeSubagentTools: string[] | null;
   orchestratorState?: OrchestratorTurnState;
   textBlockId: string | null;
@@ -166,6 +167,8 @@ export interface TurnAccumulator {
   memoryAttribution?: MemoryAttribution | null;
   memoryAttributionBlockId?: string | null;
   speakerBotId?: string | null;
+  /** Bot billed for this turn (active Bot of the session, including plain single-Bot chats). */
+  billingBotId?: string | null;
   speakerBotName?: string | null;
   startedAt?: number;
   cancelled?: boolean;

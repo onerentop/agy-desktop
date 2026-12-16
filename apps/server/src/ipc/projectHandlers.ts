@@ -45,6 +45,7 @@ export function registerProjectHandlers(ctx: IpcHandlerContext): void {
     agent,
     extensions,
     issueTracker,
+    sleepTimeDreamer,
     handleTrusted,
     pickFolderDialog,
     collectAllowedHookProjectRoots,
@@ -192,19 +193,52 @@ export function registerProjectHandlers(ctx: IpcHandlerContext): void {
     },
   );
 
-  // Project Memories
-  handleTrusted("memories:list", (_ev, projectId: string) =>
-    host.call("memory.list", { projectId }),
+  // Project Memories (Bi-Temporal Validity & Sleep-Time Consolidation)
+  handleTrusted("memories:list", (_ev, projectId: string, includeInvalidated = true) =>
+    host.call("memory.list", { projectId, includeInvalidated }),
   );
   handleTrusted(
     "memories:create",
-    (_ev, input: { projectId: string; title: string; content: string; enabled?: boolean }) =>
-      host.call("memory.create", input),
+    (
+      _ev,
+      input: {
+        projectId: string;
+        title: string;
+        content: string;
+        enabled?: boolean;
+        category?: import("@agy-desktop/shared").ProjectMemoryCategory;
+      },
+    ) => host.call("memory.create", input),
   );
   handleTrusted(
     "memories:update",
-    (_ev, input: { id: string; title?: string; content?: string; enabled?: boolean }) =>
-      host.call("memory.update", input),
+    (
+      _ev,
+      input: {
+        id: string;
+        title?: string;
+        content?: string;
+        enabled?: boolean;
+        category?: import("@agy-desktop/shared").ProjectMemoryCategory;
+        invalidatedAt?: number | null;
+      },
+    ) => host.call("memory.update", input),
+  );
+  handleTrusted(
+    "memories:supersede",
+    (
+      _ev,
+      input: {
+        oldId: string;
+        title: string;
+        content: string;
+        category?: import("@agy-desktop/shared").ProjectMemoryCategory;
+        enabled?: boolean;
+      },
+    ) => host.call("memory.supersede", input),
+  );
+  handleTrusted("memories:dreamNow", (_ev, projectId: string) =>
+    sleepTimeDreamer.dreamProject(projectId),
   );
   handleTrusted("memories:delete", async (_ev, id: string) => {
     await host.call("memory.delete", { id });

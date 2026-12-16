@@ -29,16 +29,56 @@ export const ProjectSchema = z.object({
 });
 export type Project = z.infer<typeof ProjectSchema>;
 
+export const ProjectMemoryCategorySchema = z.enum([
+  "convention",
+  "architecture",
+  "pitfall",
+  "status",
+]);
+export type ProjectMemoryCategory = z.infer<typeof ProjectMemoryCategorySchema>;
+
 export const ProjectMemorySchema = z.object({
   id: z.string(),
   projectId: z.string(),
   title: z.string(),
   content: z.string(),
   enabled: z.boolean(),
+  category: ProjectMemoryCategorySchema.optional(),
+  validFrom: z.number().int().optional(),
+  invalidatedAt: z.number().int().nullable().optional(),
+  supersededById: z.string().nullable().optional(),
   createdAt: z.number().int(),
   updatedAt: z.number().int(),
 });
 export type ProjectMemory = z.infer<typeof ProjectMemorySchema>;
+
+export interface RepoMapFileEntry {
+  relPath: string;
+  score: number;
+  symbols: string[];
+  importsCount: number;
+  importedByCount: number;
+}
+
+export interface RepoMapResult {
+  rootPath: string;
+  scannedFiles: number;
+  edgeCount: number;
+  tokenBudget: number;
+  estimatedTokens: number;
+  entries: RepoMapFileEntry[];
+  markdown: string;
+}
+
+export interface SleepTimeDreamResult {
+  projectId: string;
+  dreamedAt: number;
+  dedupedCount: number;
+  supersededCount: number;
+  createdCount: number;
+  mentalModelsSeeded: number;
+  summary: string;
+}
 
 export interface InstructionsSnapshot {
   globalPath: string;
